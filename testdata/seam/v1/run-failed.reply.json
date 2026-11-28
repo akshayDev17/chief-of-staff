@@ -1,0 +1,9 @@
+{
+  "seam": 1,
+  "image": "agent-v0.1.0-1",
+  "prompts": "prompts-v1",
+  "outcome": "failed",
+  "text": null,
+  "waiting": null,
+  "error": { "kind": "model_refused", "message": "budget_spent: this month's budget is spent; calls resume 1 December" }
+}

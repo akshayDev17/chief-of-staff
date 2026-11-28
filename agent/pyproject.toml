@@ -1,10 +1,20 @@
 [project]
 name = "chief-of-staff-agent"
 version = "0.1.0"
-description = "The chief-of-staff agent: one container served by ADK's HTTP server."
+description = "The chief-of-staff agent: one container image, ADK behind the versioned seam the shell Worker calls."
 requires-python = "==3.13.*"
+# Every package the agent's own code imports is named here at an exact
+# version; uv.lock pins it and everything beneath it with hashes.
 dependencies = [
     "google-adk==2.15.0",
+    # ADK's model connector for every model call (design-v3 2.7): ADK's
+    # LiteLlm, pointed at models.cos. Inside ADK 2.15's own supported range
+    # (its "extensions" extra: >=1.84,<1.106.3), well past the two bad
+    # releases (1.82.7 and 1.82.8).
+    "litellm==1.106.2",
+    "fastapi==0.165.0",
+    "uvicorn==0.54.0",
+    "httpx==0.28.1",
 ]
 
 [dependency-groups]
@@ -18,3 +28,4 @@ required-version = "==0.11.29"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]

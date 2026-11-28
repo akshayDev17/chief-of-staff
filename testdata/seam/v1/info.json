@@ -1,0 +1,6 @@
+{
+  "seam": 1,
+  "image": "agent-v0.1.0-1",
+  "prompts": "prompts-v1",
+  "adk": "2.15.0"
+}

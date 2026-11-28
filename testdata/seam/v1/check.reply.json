@@ -1,0 +1,15 @@
+{
+  "seam": 1,
+  "image": "agent-v0.1.0-1",
+  "prompts": "prompts-v1",
+  "names": {
+    "sessions.cos": { "status": 200, "error": null },
+    "hub.cos": { "status": 200, "error": null },
+    "vault.cos": { "status": 200, "error": null },
+    "models.cos": { "status": 200, "error": null },
+    "files.cos": { "status": 200, "error": null }
+  },
+  "internet": {
+    "example.com": { "status": null, "error": "ConnectError: [Errno -2] Name or service not known" }
+  }
+}
