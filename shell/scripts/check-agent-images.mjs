@@ -1,14 +1,15 @@
 #!/usr/bin/env node
 // `make release-deploy-check` (part of `make test`): runs scripts/agent-images.mjs
 // for real with a stand-in `npx` that answers `wrangler d1 execute` from a
-// canned table, and checks that a release's config carries every kept tag in
+// canned table (and, for recording, from a real SQLite database holding
+// migration 0018), and checks that a release's config carries every kept tag in
 // the agent image map, that a kept tag in a seam this Worker does not speak
 // stops the release, that an image in such a seam is never recorded, that
 // recording the same image again passes and another under its tag does not,
 // and that a live check passes for a release only on its own Worker version.
 // No account is touched.
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,13 +66,56 @@ try {
   if (unspoken.status === 0 || !unspoken.stderr.includes("release the Worker that speaks it first")) fail(`an image in seam 2 was recorded: ${unspoken.stderr}`);
   if (existsSync(sqlLog)) fail("it ran SQL for an image it refused");
 
-  // A re-run records the same image again: nothing changes, and it passes.
-  // A different image under a kept tag is refused.
-  const image = ["agent-v0.1.0-1", `sha256:${"a".repeat(64)}`, "1", "prompts-v1", "a".repeat(40), by];
-  const same = run(["record", ...image], [{ digest: `sha256:${"a".repeat(64)}`, seam: 1, prompts: "prompts-v1" }]);
-  if (same.status !== 0) fail(`recording the same image again failed: ${same.stderr}`);
-  const other = run(["record", ...image], [{ digest: `sha256:${"b".repeat(64)}`, seam: 1, prompts: "prompts-v1" }]);
-  if (other.status === 0 || !other.stderr.includes("agent-v0.1.0-1 is already kept as another image")) fail(`another image under a kept tag was recorded: ${other.stderr}`);
+  // Recording, on a real SQLite database holding migration 0018: a second
+  // stand-in npx runs each statement there, so its constraints hold as on
+  // D1. A re-run records the same image again and passes, leaving one row;
+  // a different image under a kept tag is refused and changes nothing.
+  const d1 = join(dir, "d1.sqlite");
+  const d1Bin = join(dir, "d1-bin");
+  mkdirSync(d1Bin);
+  const DatabaseSync = (await import("node:sqlite")).DatabaseSync;
+  const db = new DatabaseSync(d1);
+  db.exec(readFileSync(join(shell, "migrations", "0018_create_agent_images.sql"), "utf8"));
+  db.close();
+  writeFileSync(
+    join(d1Bin, "d1.mjs"),
+    `import { DatabaseSync } from "node:sqlite";
+const db = new DatabaseSync(${JSON.stringify(d1)});
+const results = db.prepare(process.argv.at(-1)).all();
+process.stdout.write(JSON.stringify([{ results, success: true }]));
+`,
+  );
+  writeFileSync(join(d1Bin, "npx"), `#!/usr/bin/env bash
+exec node --no-warnings "${join(d1Bin, "d1.mjs")}" "$@"
+`);
+  chmodSync(join(d1Bin, "npx"), 0o755);
+  const record = (digest, prompts) =>
+    spawnSync("node", [script, "record", "agent-v0.1.0-1", digest, "1", prompts, "a".repeat(40), by], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: `${d1Bin}:${process.env.PATH}`, CLOUDFLARE_ACCOUNT_ID: ACCOUNT },
+    });
+  const keptRows = () => {
+    const read = new DatabaseSync(d1);
+    const rows = read.prepare("SELECT tag, digest, prompts FROM agent_images").all();
+    read.close();
+    return JSON.stringify(rows);
+  };
+  const digestA = `sha256:${"a".repeat(64)}`;
+  const first = record(digestA, "prompts-v1");
+  if (first.status !== 0) fail(`recording an image failed: ${first.stderr}`);
+  const recorded = keptRows();
+  const again = record(digestA, "prompts-v1");
+  if (again.status !== 0) fail(`recording the same image again failed: ${again.stderr}`);
+  if (keptRows() !== recorded) fail(`recording the same image again changed the kept images: ${keptRows()}`);
+  for (const [digest, prompts] of [
+    [`sha256:${"b".repeat(64)}`, "prompts-v1"],
+    [digestA, "prompts-v2"],
+  ]) {
+    const other = record(digest, prompts);
+    if (other.status === 0 || !other.stderr.includes("agent-v0.1.0-1 is already kept as another image")) fail(`another image under a kept tag was recorded: ${other.stderr}`);
+    if (keptRows() !== recorded) fail(`refusing another image changed the kept images: ${keptRows()}`);
+  }
 
   // A live check answered by a Worker version: it passes only on the
   // version the release names, when it names one.
