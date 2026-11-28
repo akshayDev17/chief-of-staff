@@ -1,0 +1,113 @@
+#!/usr/bin/env node
+// The release pipelines' reads and writes of the agent image tags on the
+// deployed D1 (migration 0018; src/release/agent-images.ts). Needs
+// CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; run in shell/.
+//
+//   node scripts/agent-images.mjs release-config <out>
+//       Writes the config a Worker release deploys: wrangler.jsonc with every
+//       kept tag in the agent container's image map. Refuses when a kept tag
+//       speaks a seam this Worker does not (src/agent/accepted-seams.json).
+//       Prints {"container": bool, "tags": [...]}.
+//   node scripts/agent-images.mjs record <tag> <digest> <seam> <prompts> <commit> <run url>
+//       Records a pushed image as kept. Refuses a seam this Worker does not speak.
+//   node scripts/agent-images.mjs point <tag> release|rollback <run url>
+//       Points new runs at a kept tag.
+//   node scripts/agent-images.mjs current | previous
+//       Prints the tag new runs start on, or the tag they started on before it.
+//   node scripts/agent-images.mjs check <tag> <run url>
+//       Asks the deployed Worker to check the tag live (its every-minute cron
+//       runs it, src/agent/image-checks.ts) and waits for the answer, at most
+//       CHECK_TIMEOUT_S (default 300) seconds. Exits 1 unless it passed.
+//
+// `wrangler d1 execute` takes no bound parameters, so every value written
+// into SQL is first checked against its exact form.
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { experimental_readRawConfig } from "wrangler";
+import { isImageTag, isRunUrl, releaseConfig, seamsRefused } from "../src/release/agent-images.ts";
+
+const DATABASE = "chief-of-staff";
+const accepted = JSON.parse(readFileSync(new URL("../src/agent/accepted-seams.json", import.meta.url), "utf8"));
+const wrangler = (args) => execFileSync("npx", ["wrangler", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+const query = (sql) => JSON.parse(wrangler(["d1", "execute", DATABASE, "--remote", "--json", "--command", sql])).at(-1).results;
+const fail = (message) => {
+  console.error(`agent-images: ${message}`);
+  process.exit(1);
+};
+const need = (ok, what) => ok || fail(what);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const keptImages = () => query("SELECT tag, digest, seam FROM agent_images WHERE retired_at IS NULL ORDER BY pushed_at, tag");
+const releases = () => query("SELECT r.tag FROM agent_image_releases r ORDER BY r.id DESC");
+
+const commands = {
+  "release-config": (out) => {
+    need(out, "release-config needs the file to write");
+    const kept = keptImages();
+    const refused = seamsRefused(kept, accepted);
+    need(!refused.length, `this Worker speaks seams ${accepted.join(", ")}, but kept tags speak others: ${refused.map((k) => `${k.tag} (seam ${k.seam})`).join(", ")}`);
+    const { rawConfig } = experimental_readRawConfig({ config: "wrangler.jsonc" });
+    const config = releaseConfig(rawConfig, kept, process.env.CLOUDFLARE_ACCOUNT_ID ?? "");
+    writeFileSync(out, `${JSON.stringify(config, null, 2)}\n`);
+    const container = (config.containers ?? []).some((c) => c.name === "agent");
+    console.log(JSON.stringify({ container, tags: container ? kept.map((k) => k.tag) : [] }));
+  },
+
+  record: (tag, digest, seam, prompts, commit, by) => {
+    need(isImageTag(tag), `not an image tag: ${tag}`);
+    need(/^sha256:[0-9a-f]{64}$/.test(digest), `not a digest: ${digest}`);
+    need(accepted.includes(Number(seam)), `the image speaks seam ${seam}; this Worker speaks ${accepted.join(", ")}: release the Worker that speaks it first`);
+    need(/^prompts-v\d+$/.test(prompts), `not a prompt label: ${prompts}`);
+    need(/^[0-9a-f]{40}$/.test(commit), `not a commit: ${commit}`);
+    need(isRunUrl(by), `not a pipeline run: ${by}`);
+    query(
+      `INSERT INTO agent_images (tag, digest, seam, prompts, commit_sha, pushed_at) VALUES ('${tag}', '${digest}', ${Number(seam)}, '${prompts}', '${commit}', '${new Date().toISOString()}')`,
+    );
+    console.log(`recorded ${tag} (${digest}) as kept`);
+  },
+
+  point: (tag, kind, by) => {
+    need(isImageTag(tag), `not an image tag: ${tag}`);
+    need(kind === "release" || kind === "rollback", `not release or rollback: ${kind}`);
+    need(isRunUrl(by), `not a pipeline run: ${by}`);
+    need(keptImages().some((k) => k.tag === tag), `${tag} is not a kept tag`);
+    query(`INSERT INTO agent_image_releases (tag, kind, at, by) VALUES ('${tag}', '${kind}', '${new Date().toISOString()}', '${by}')`);
+    console.log(`new runs now start on ${tag} (${kind})`);
+  },
+
+  current: () => console.log(releases()[0]?.tag ?? ""),
+
+  // The tag new runs started on before the current one: a rollback's target.
+  previous: () => {
+    const [current, ...earlier] = releases().map((r) => r.tag);
+    console.log(earlier.find((t) => t !== current) ?? "");
+  },
+
+  check: async (tag, by) => {
+    need(isImageTag(tag), `not an image tag: ${tag}`);
+    need(isRunUrl(by), `not a pipeline run: ${by}`);
+    const [{ id }] = query(`INSERT INTO agent_image_checks (tag, requested_at, requested_by) VALUES ('${tag}', '${new Date().toISOString()}', '${by}') RETURNING id`);
+    const deadline = Date.now() + Number(process.env.CHECK_TIMEOUT_S ?? 300) * 1000;
+    while (Date.now() < deadline) {
+      await sleep(10_000);
+      const [row] = query(`SELECT done_at, ok, worker_version, worker_tag, result FROM agent_image_checks WHERE id = ${Number(id)}`);
+      if (!row?.done_at) continue;
+      const result = { check: Number(id), tag, ok: row.ok === 1, worker_version: row.worker_version, worker_tag: row.worker_tag, result: JSON.parse(row.result) };
+      console.log(JSON.stringify(result, null, 2));
+      if (process.env.GITHUB_STEP_SUMMARY) {
+        writeFileSync(process.env.GITHUB_STEP_SUMMARY, `Live check ${id} of \`${tag}\` on Worker version \`${row.worker_version}\` (\`${row.worker_tag}\`): ${result.ok ? "passed" : "FAILED"}\n\n`, { flag: "a" });
+      }
+      if (!result.ok) process.exit(1);
+      return;
+    }
+    fail(`check ${id} of ${tag} was not answered in time: is the Worker's every-minute cron running?`);
+  },
+};
+
+const [command, ...args] = process.argv.slice(2);
+if (!commands[command]) fail(`no such command: ${command}; one of ${Object.keys(commands).join(", ")}`);
+try {
+  await commands[command](...args);
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error));
+}

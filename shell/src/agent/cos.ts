@@ -1,0 +1,158 @@
+// The five names' entrypoints (names.ts): what a run's container reaches,
+// each answering only for the run in its props.
+//
+//   answerModels(request, props, deps) -> Response     models.cos
+//   answerSessions(request, props, run) -> Response    sessions.cos
+//   answerNotYet(name, request, props) -> Response     hub.cos, vault.cos, files.cos
+//
+// Every name answers GET /v1/ping with itself and its run (the image's
+// /v1/check). A run with no user (an image check) gets nothing else.
+//
+// models.cos: every model call the agent makes, through M2's pipeline
+// (design-v3 1.4; src/proxy/README.md). The container sends OpenAI's chat-
+// completions format, the format OpenRouter takes, to
+// POST /v1/chat/completions, naming the task in `model` (agent/cos_agent/
+// models.py). The shell routes it with `callTask` to the model the run's user
+// chose for that task: OpenRouter only, with the user's own key from their
+// vault, the monthly budget stop, the task's one fallback and a ledger row
+// per call carrying the run. The reply is OpenRouter's own, untouched. The
+// container never names a model, holds no key, and cannot steer routing:
+// `model`, `models`, `route`, `provider` and `plugins` are the shell's.
+// Streamed calls are not served yet (T118 makes them honest first).
+//
+// sessions.cos: the run's ADK session, kept and served by its own `Run`
+// object (`Run.sessions`, src/objects/sessions.ts, whose header is the
+// contract), reached by the object id in the props, so the container's
+// requests reach that run's object and no other; the object answers only for
+// its run's own user.
+
+import { WorkerEntrypoint } from "cloudflare:workers";
+import { callTask, taskById } from "../models/tasks";
+import type { PluginRegistry } from "../proxy/plugin";
+import type { CallOutcome } from "../proxy/proxy";
+import { readProviderPlugins, type ProvidersEnv } from "../providers/index";
+import type { Run } from "../objects/run";
+import type { CosName, CosProps } from "./names";
+
+// What sessions.cos needs of a `Run` object (src/objects/run.ts).
+export type RunSessions = Pick<Run, "sessions">;
+
+export interface CosEnv extends ProvidersEnv {
+  DB: D1Database;
+  // The `Run` objects, one per run (src/objects/run.ts).
+  RUN: DurableObjectNamespace<Run>;
+}
+
+const json = (body: unknown, status = 200): Response => Response.json(body, { status });
+// OpenAI's error shape, which the image's LiteLLM connector reads.
+const refuse = (status: number, type: string, message: string): Response => json({ error: { message, type, code: status } }, status);
+
+const ping = (name: CosName, props: CosProps): Response => json({ name, run: props.run });
+
+const isPing = (request: Request): boolean => request.method === "GET" && new URL(request.url).pathname === "/v1/ping";
+
+async function readJson(request: Request): Promise<Record<string, unknown> | undefined> {
+  try {
+    const body: unknown = await request.json();
+    return typeof body === "object" && body !== null && !Array.isArray(body) ? (body as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+const STEERING = ["model", "models", "route", "provider", "plugins"];
+
+// Each refusal of the proxy, as the HTTP status the connector reads.
+const REFUSAL_STATUS: Record<string, number> = {
+  no_budget: 402,
+  budget_spent: 402,
+  not_connected: 401,
+  credential_failed: 401,
+  not_callable: 409,
+  no_price: 409,
+  no_cap: 409,
+  no_plugin: 409,
+};
+
+export function modelsReply(outcome: CallOutcome | { kind: "no_model"; detail: string }): Response {
+  switch (outcome.kind) {
+    case "answered":
+      return json(outcome.body, outcome.status);
+    case "provider_error":
+      return json(outcome.body ?? { error: { message: "the provider did not reply", type: "no_reply", code: 502 } }, outcome.status || 502);
+    case "refused":
+      return refuse(REFUSAL_STATUS[outcome.reason] ?? 409, outcome.reason, `${outcome.reason}: ${outcome.detail}`);
+    case "no_model":
+      return refuse(409, "no_model", `no_model: ${outcome.detail}`);
+  }
+}
+
+export interface ModelsDeps {
+  db: D1Database;
+  plugins: () => Promise<PluginRegistry>;
+  now?: () => Date;
+}
+
+export async function answerModels(request: Request, props: CosProps, deps: ModelsDeps): Promise<Response> {
+  if (isPing(request)) return ping("models.cos", props);
+  const path = new URL(request.url).pathname;
+  if (request.method !== "POST" || path !== "/v1/chat/completions") return refuse(404, "not_found", `models.cos has no ${request.method} ${path}`);
+  if (!props.user) return refuse(403, "no_user", "this run belongs to no user, so it makes no model calls");
+  const body = await readJson(request);
+  if (!body || !Array.isArray(body.messages)) return refuse(400, "bad_request", "a chat-completions request with messages");
+  const task = typeof body.model === "string" ? taskById(body.model) : undefined;
+  if (!task) return refuse(400, "no_such_task", `model names the call's task, one of the app's tasks; got ${JSON.stringify(body.model)}`);
+  if (body.stream === true) return refuse(400, "no_streaming", "streamed calls are not served yet (T118)");
+  const request_ = Object.fromEntries(Object.entries(body).filter(([k]) => !STEERING.includes(k)));
+  const outcome = await callTask(deps.db, await deps.plugins(), { userId: props.user, task: task.id, runId: props.run, request: () => request_ }, deps.now);
+  return modelsReply(outcome);
+}
+
+export async function answerSessions(request: Request, props: CosProps, run: RunSessions): Promise<Response> {
+  if (isPing(request)) return ping("sessions.cos", props);
+  if (!props.user) return refuse(403, "no_user", "this run belongs to no user, so it keeps no session");
+  return run.sessions(request);
+}
+
+// The names no run uses yet: each answers its ping, and says what it is for.
+const NOT_YET: Record<"hub.cos" | "vault.cos" | "files.cos", string> = {
+  "hub.cos": "the user's knowledge hub",
+  "vault.cos": "a credential, at the moment it is typed",
+  "files.cos": "the user's files",
+};
+
+export function answerNotYet(name: keyof typeof NOT_YET, request: Request, props: CosProps): Response {
+  if (isPing(request)) return ping(name, props);
+  return refuse(501, "not_served_yet", `${name} (${NOT_YET[name]}) serves nothing yet`);
+}
+
+export class ModelsCos extends WorkerEntrypoint<CosEnv, CosProps> {
+  override fetch(request: Request): Promise<Response> {
+    return answerModels(request, this.ctx.props, { db: this.env.DB, plugins: () => readProviderPlugins(this.env, this.env.DB) });
+  }
+}
+
+export class SessionsCos extends WorkerEntrypoint<CosEnv, CosProps> {
+  override fetch(request: Request): Promise<Response> {
+    const { RUN } = this.env;
+    return answerSessions(request, this.ctx.props, RUN.get(RUN.idFromString(this.ctx.props.object)));
+  }
+}
+
+export class HubCos extends WorkerEntrypoint<CosEnv, CosProps> {
+  override fetch(request: Request): Response {
+    return answerNotYet("hub.cos", request, this.ctx.props);
+  }
+}
+
+export class VaultCos extends WorkerEntrypoint<CosEnv, CosProps> {
+  override fetch(request: Request): Response {
+    return answerNotYet("vault.cos", request, this.ctx.props);
+  }
+}
+
+export class FilesCos extends WorkerEntrypoint<CosEnv, CosProps> {
+  override fetch(request: Request): Response {
+    return answerNotYet("files.cos", request, this.ctx.props);
+  }
+}

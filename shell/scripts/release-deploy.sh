@@ -4,6 +4,12 @@
 #
 #   TAG=... GITHUB_SHA=... ACCESS_TEAM_DOMAIN=... ACCESS_AUD=... scripts/release-deploy.sh
 #
+# It deploys wrangler.release.json: wrangler.jsonc with every kept agent
+# image tag in the agent container's image map, which the step before writes
+# (`node scripts/agent-images.mjs release-config wrangler.release.json`), so
+# every Worker release still starts the previous image (design-v3 2.4). It
+# refuses to deploy without that file.
+#
 # A deploy replaces every Worker variable with the ones it is given, so each
 # value the Worker reads comes from the GitHub environment `production`:
 # ACCESS_TEAM_DOMAIN and ACCESS_AUD (the release stops earlier without them).
@@ -14,5 +20,10 @@
 # stand-in for npx.
 set -euo pipefail
 
-exec npx wrangler deploy --tag "$TAG" --message "$TAG from ${GITHUB_SHA}" \
+if [ ! -f wrangler.release.json ]; then
+  echo "release-deploy: no wrangler.release.json; write it with scripts/agent-images.mjs release-config first" >&2
+  exit 1
+fi
+
+exec npx wrangler deploy --config wrangler.release.json --tag "$TAG" --message "$TAG from ${GITHUB_SHA}" \
   --var "ACCESS_TEAM_DOMAIN:${ACCESS_TEAM_DOMAIN}" --var "ACCESS_AUD:${ACCESS_AUD}"

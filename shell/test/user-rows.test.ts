@@ -18,6 +18,9 @@ const APP_WIDE: Record<string, string> = {
   model_price_figures: "each model's typical price at its OpenRouter hosts, per snapshot",
   strength_lines: "the month's strength lines drawn from the public list",
   price_host_reads: "the hosts still to be read for the current snapshot",
+  agent_images: "the agent image tags the shell may start, one image for every user (0018)",
+  agent_image_releases: "which agent image tag new runs start on, and each release and rollback (0018)",
+  agent_image_checks: "the pipelines' live checks of an image tag, run with no user (0018)",
 };
 
 // D1's and SQLite's own bookkeeping.

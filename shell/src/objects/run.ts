@@ -9,14 +9,18 @@
 // resumes on the tag it started on (T22). The prompt version label is
 // recorded at `begin` when the caller knows it, or once afterwards with
 // `recordPromptVersion` when the container reports it; a different label for
-// the same run is refused. The container side (T21 part B) decides where
-// both come from; this object records what it is given.
+// the same run is refused. A new run's tag is the current one
+// (src/agent/start-run.ts); `step` starts the run's container on the tag its
+// record holds and records the label the image reports.
 //
 // States: running -> parked -> running -> ... -> finished. Each change is a
 // row in `run_moves` with its time. What a parked run waits on is the
 // `waiting` key of its session state (design-v3 2.5), written by the agent.
 
 import { DurableObject } from "cloudflare:workers";
+import { checkAgentImage, NO_BROWSER_SIZE, sendStep, startAgent, stopAgent, type ImageCheck } from "../agent/container";
+import { cosFetchers } from "../agent/names";
+import type { RunReply, RunStep } from "../agent/seam";
 import { handleSessionRequest } from "./sessions";
 import { appliedSteps, upgradeStorage, wakeStorage, type AppliedStep, type StorageStep, type StorageUpgrade } from "./storage";
 
@@ -149,6 +153,8 @@ export interface StorageCheckSeed {
 
 export class Run extends DurableObject<unknown> {
   private readonly woke: Promise<StorageUpgrade>;
+  // A step is in its container (step): a second one is refused, never run beside it.
+  private stepping = false;
 
   constructor(ctx: DurableObjectState, env: unknown) {
     super(ctx, env);
@@ -255,6 +261,48 @@ export class Run extends DurableObject<unknown> {
   // The `sessions.cos` API for this run's container (sessions.ts).
   sessions(request: Request): Promise<Response> {
     return handleSessionRequest(this.ctx.storage, this.held().user_id, request);
+  }
+
+  // One step of this run, in a container on the run's own image tag
+  // (src/agent/container.ts): a start while the run is running, or the result
+  // of the call it waits on once it is parked. The prompt label the image
+  // reports is recorded before the step is sent; a step that leaves a call
+  // waiting parks the run, one that finishes it finishes it, and a failed
+  // step leaves the state as it is, for its caller to decide (T22, T24). The
+  // container is stopped when the step ends, whatever happened.
+  async step(step: RunStep): Promise<RunReply> {
+    const row = this.held();
+    const resuming = "resume" in step;
+    if (resuming ? row.state !== "parked" : row.state !== "running") {
+      throw new Error(`run ${row.run_id} is ${row.state}: ${resuming ? "only a parked run is resumed" : "a start goes to a running run"}`);
+    }
+    if (this.stepping) throw new Error(`run ${row.run_id} is already in a step`);
+    this.stepping = true;
+    try {
+      const props = { run: row.run_id, user: row.user_id, object: this.ctx.id.toString() };
+      const started = await startAgent(this.ctx, { tag: row.image_tag, size: NO_BROWSER_SIZE, props, fetchers: cosFetchers(this.ctx.exports as unknown as Record<string, unknown>, props) });
+      try {
+        this.recordPromptVersion(started.prompts);
+        if (resuming) this.resume();
+        const reply = await sendStep(this.ctx, started, { id: row.run_id, user: row.user_id, type: row.type }, step);
+        if (reply.outcome === "waiting") this.park();
+        if (reply.outcome === "finished") this.finish();
+        return reply;
+      } finally {
+        await stopAgent(this.ctx);
+      }
+    } finally {
+      this.stepping = false;
+    }
+  }
+
+  // A live check of one agent image tag (src/agent/image-checks.ts), in an
+  // object of its own that holds no run, named for the check: the five names
+  // answer its ping and nothing else, since a check has no user.
+  async checkImage(tag: string): Promise<ImageCheck> {
+    if (this.row()) throw new Error("a run's own object checks no image");
+    const props = { run: this.ctx.id.name ?? this.ctx.id.toString(), object: this.ctx.id.toString() };
+    return checkAgentImage(this.ctx, { tag, size: NO_BROWSER_SIZE, props, fetchers: cosFetchers(this.ctx.exports as unknown as Record<string, unknown>, props) });
   }
 
   // The storage check only (storage-check.ts): empties this object and

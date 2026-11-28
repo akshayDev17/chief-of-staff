@@ -2,11 +2,12 @@
 // `make release-deploy-check` (part of `make test`): runs the release's
 // deploy step, scripts/release-deploy.sh, for real with a stand-in `npx` that
 // records its arguments, and checks that `wrangler deploy` gets exactly the
-// tag, the message and the two Access variables, and none of the removed
-// provider plug-ins' variables even when the environment still holds them.
-// No account is touched.
+// release config (the one with the agent image map), the tag, the message and
+// the two Access variables, and none of the removed provider plug-ins'
+// variables even when the environment still holds them; and that it refuses
+// to deploy without the release config. No account is touched.
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,7 +32,7 @@ const REMOVED = {
   GOOGLE_WIF_PROVIDER: "//iam.googleapis.com/projects/1/locations/global/workloadIdentityPools/p/providers/w",
 };
 const DEPLOY_ARGS = [
-  "wrangler", "deploy", "--tag", BASE.TAG, "--message", `${BASE.TAG} from ${BASE.GITHUB_SHA}`,
+  "wrangler", "deploy", "--config", "wrangler.release.json", "--tag", BASE.TAG, "--message", `${BASE.TAG} from ${BASE.GITHUB_SHA}`,
   "--var", `ACCESS_TEAM_DOMAIN:${BASE.ACCESS_TEAM_DOMAIN}`, "--var", `ACCESS_AUD:${BASE.ACCESS_AUD}`,
 ];
 
@@ -40,14 +41,22 @@ try {
   const record = join(dir, "npx-args");
   writeFileSync(join(dir, "npx"), `#!/usr/bin/env bash\nprintf '%s\\0' "$@" > "${record}"\n`);
   chmodSync(join(dir, "npx"), 0o755);
-  const deploy = (env) => {
+  const run = (env) => {
     rmSync(record, { force: true });
-    const run = spawnSync("bash", [script], { encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, ...BASE, ...env } });
-    if (run.status !== 0) fail(`the deploy step failed: ${run.stderr}`);
-    if (run.stderr) fail(`the deploy step printed an error: ${run.stderr}`);
+    return spawnSync("bash", [script], { cwd: dir, encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, ...BASE, ...env } });
+  };
+  const deploy = (env) => {
+    const done = run(env);
+    if (done.status !== 0) fail(`the deploy step failed: ${done.stderr}`);
+    if (done.stderr) fail(`the deploy step printed an error: ${done.stderr}`);
     return readFileSync(record, "utf8").split("\0").slice(0, -1);
   };
 
+  const refused = run({});
+  if (refused.status === 0 || !refused.stderr.includes("no wrangler.release.json")) fail("it deployed without the release config");
+  if (existsSync(record)) fail("it called npx without the release config");
+
+  writeFileSync(join(dir, "wrangler.release.json"), "{}\n");
   const cases = [
     ["nothing else set", {}],
     ["the removed providers' variables still set", REMOVED],
@@ -56,7 +65,7 @@ try {
     const got = deploy(env);
     if (!isDeepStrictEqual(got, DEPLOY_ARGS)) fail(`${name}: wrangler got ${JSON.stringify(got)}`);
   }
-  console.log(`check-release-deploy: ${cases.length} cases passed`);
+  console.log(`check-release-deploy: ${cases.length + 1} cases passed`);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
