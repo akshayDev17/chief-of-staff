@@ -49,8 +49,11 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Only from main: a manual run on any other branch does nothing (the jobs
+  # below need this one, or check the same), so no branch's image is ever
+  # pushed and no branch's Worker deployed. Pull requests never run this.
   image:
-    if: github.event_name == 'push' || inputs.rollback_to == ''
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.rollback_to == '')
     runs-on: ubuntu-24.04
     environment: production
     outputs:
@@ -219,7 +222,7 @@ jobs:
           gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file release-notes.md
 
   rollback:
-    if: github.event_name == 'workflow_dispatch' && inputs.rollback_to != ''
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.rollback_to != ''
     runs-on: ubuntu-24.04
     environment: production
     defaults:

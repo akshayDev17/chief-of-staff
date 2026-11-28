@@ -295,7 +295,8 @@ for the answer and fails unless it passed.
 
 **Rolling the image back** is pointing new runs at an earlier kept tag, with
 no Worker deploy, since every kept tag is already in the image map: run
-"Release agent image" by hand (Actions, Run workflow) with `rollback_to`
+"Release agent image" by hand on `main` (Actions, Run workflow; on any other
+branch both release pipelines do nothing) with `rollback_to`
 set to `previous` (the tag new runs started on before the current one) or a
 kept tag. It checks that tag live on the deployed Worker, then points new
 runs at it. The newer tag stays kept, so a run that started on it still
