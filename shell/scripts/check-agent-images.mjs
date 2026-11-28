@@ -3,7 +3,8 @@
 // for real with a stand-in `npx` that answers `wrangler d1 execute` from a
 // canned table, and checks that a release's config carries every kept tag in
 // the agent image map, that a kept tag in a seam this Worker does not speak
-// stops the release, and that an image in such a seam is never recorded.
+// stops the release, that an image in such a seam is never recorded, and
+// that a live check passes for a release only on its own Worker version.
 // No account is touched.
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -63,7 +64,19 @@ try {
   if (unspoken.status === 0 || !unspoken.stderr.includes("release the Worker that speaks it first")) fail(`an image in seam 2 was recorded: ${unspoken.stderr}`);
   if (existsSync(sqlLog)) fail("it ran SQL for an image it refused");
 
-  console.log("check-agent-images: 3 cases passed");
+  // A live check answered by a Worker version: it passes only on the
+  // version the release names, when it names one.
+  const answered = [{ id: 7, done_at: "2026-11-29T00:01:00Z", ok: 1, worker_version: "v-old", worker_tag: "shell-v0.1.0-6", result: "{}" }];
+  const anyVersion = run(["check", "agent-v0.1.0-1", by], answered);
+  if (anyVersion.status !== 0) fail(`a passed check failed: ${anyVersion.stderr}`);
+  const sameVersion = run(["check", "agent-v0.1.0-1", by, "shell-v0.1.0-6"], answered);
+  if (sameVersion.status !== 0) fail(`a check on the named Worker version failed: ${sameVersion.stderr}`);
+  const otherVersion = run(["check", "agent-v0.1.0-1", by, "shell-v0.1.0-7"], answered);
+  if (otherVersion.status === 0 || !otherVersion.stderr.includes("ran on Worker version shell-v0.1.0-6, not shell-v0.1.0-7")) {
+    fail(`a check another Worker version ran passed for the release: ${otherVersion.stderr}`);
+  }
+
+  console.log("check-agent-images: 4 cases passed");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

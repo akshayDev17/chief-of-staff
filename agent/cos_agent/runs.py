@@ -67,6 +67,17 @@ async def run_step(
     make_agent = run_types.get(run.type)
     if make_agent is None:
         return failed(info, "bad_request", f"this image has no run type {run.type!r}")
+    try:
+        return await _step(request, sessions, info, make_agent)
+    except openai.APIError as e:
+        # models.cos's own words: why the shell refused or failed the call.
+        return failed(info, "model_refused", str(getattr(e, "message", e))[:500])
+    except Exception as e:
+        return failed(info, "agent_error", f"{type(e).__name__}: {e}"[:500])
+
+
+async def _step(request: RunRequest, sessions: BaseSessionService, info: Info, make_agent: Callable[[], BaseAgent]) -> RunReply:
+    run = request.run
     app = App(name=APP_NAME, root_agent=make_agent(), resumability_config=ResumabilityConfig(is_resumable=True))
     runner = Runner(app=app, session_service=sessions)
 
@@ -87,15 +98,11 @@ async def run_step(
 
     waiting: Waiting | None = None
     text: str | None = None
-    try:
-        async for event in runner.run_async(
-            user_id=run.user, session_id=run.id, invocation_id=invocation_id, new_message=message
-        ):
-            waiting = _waiting_call(event) or waiting
-            text = _final_text(event) or text
-    except openai.APIError as e:
-        # models.cos's own words: why the shell refused or failed the call.
-        return failed(info, "model_refused", str(getattr(e, "message", e))[:500])
+    async for event in runner.run_async(
+        user_id=run.user, session_id=run.id, invocation_id=invocation_id, new_message=message
+    ):
+        waiting = _waiting_call(event) or waiting
+        text = _final_text(event) or text
     if waiting:
         return _reply(info, outcome="waiting", waiting=waiting)
     return _reply(info, outcome="finished", text=text)

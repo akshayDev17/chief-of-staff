@@ -8,9 +8,9 @@
 -- Worker reads none of them, so it keeps working on this schema.
 
 -- Each pushed image. A kept tag (retired_at NULL) is in every Worker
--- release's image map (scripts/agent-image-map.mjs), so a Worker release
--- always still starts the previous image, and any tag a parked run started
--- on (T22 retires a tag once no parked run uses it).
+-- release's image map (scripts/agent-images.mjs release-config), so a
+-- Worker release always still starts the previous image, and any tag a
+-- parked run started on (T22 retires a tag once no parked run uses it).
 CREATE TABLE agent_images (
   tag TEXT PRIMARY KEY,                -- e.g. agent-v0.1.0-12: its registry tag, and its key in the image map
   digest TEXT NOT NULL UNIQUE,         -- sha256:<hex>, the registry digest the map pins

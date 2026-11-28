@@ -268,8 +268,10 @@ export class Run extends DurableObject<unknown> {
   // of the call it waits on once it is parked. The prompt label the image
   // reports is recorded before the step is sent; a step that leaves a call
   // waiting parks the run, one that finishes it finishes it, and a failed
-  // step leaves the state as it is, for its caller to decide (T22, T24). The
-  // container is stopped when the step ends, whatever happened.
+  // step leaves the state as it was before it, for its caller to decide
+  // (T22, T24): a failed resume parks the run again, so the same resume can
+  // be sent again. The container is stopped when the step ends, whatever
+  // happened.
   async step(step: RunStep): Promise<RunReply> {
     const row = this.held();
     const resuming = "resume" in step;
@@ -284,8 +286,14 @@ export class Run extends DurableObject<unknown> {
       try {
         this.recordPromptVersion(started.prompts);
         if (resuming) this.resume();
-        const reply = await sendStep(this.ctx, started, { id: row.run_id, user: row.user_id, type: row.type }, step);
-        if (reply.outcome === "waiting") this.park();
+        let reply: RunReply;
+        try {
+          reply = await sendStep(this.ctx, started, { id: row.run_id, user: row.user_id, type: row.type }, step);
+        } catch (error) {
+          if (resuming) this.park();
+          throw error;
+        }
+        if (reply.outcome === "waiting" || (resuming && reply.outcome === "failed")) this.park();
         if (reply.outcome === "finished") this.finish();
         return reply;
       } finally {

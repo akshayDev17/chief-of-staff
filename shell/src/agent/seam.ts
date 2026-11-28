@@ -19,8 +19,10 @@
 // of its version, is a SeamMismatch, never guessed at.
 
 // accepted-seams.json is the one list: the release pipelines read it too
-// (scripts/check-agent-seams.mjs), refusing a Worker that would not speak a
-// kept image's seam, and an image whose seam this Worker does not speak.
+// (`seamsRefused` in scripts/agent-images.mjs release-config, and the seam
+// check in .github/workflows/release-agent.yml), refusing a Worker that would
+// not speak a kept image's seam, and an image whose seam this Worker does not
+// speak.
 import accepted from "./accepted-seams.json";
 
 export type SeamVersion = 1;

@@ -9,10 +9,11 @@
 //   checkAgentImage(ctx, start) -> ImageCheck       a live check of one tag, start to stop
 //
 // Starting: the image is the tag's entry in this Worker version's image map
-// (`ctx.container.images`, written at release from the kept tags,
-// scripts/agent-image-map.mjs), so a tag no kept image has cannot start. The
-// five names are routed to their entrypoints, bound to this run, and the
-// public internet is switched off, so they are all the container can reach.
+// (`ctx.container.images`, written at release from the kept tags by
+// `scripts/agent-images.mjs release-config`), so a tag no kept image has
+// cannot start. The five names are routed to their entrypoints, bound to
+// this run, and the public internet is switched off, so they are all the
+// container can reach.
 // The image's own /v1/info must then name the tag it was started as and a
 // seam version this Worker speaks; anything else stops it.
 //

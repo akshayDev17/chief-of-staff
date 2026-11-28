@@ -4,16 +4,17 @@ name: Release agent image
 # "Releasing the agent image"). On main, when agent/ or the seam's contract
 # changes: test the image and run it on an internal network with no
 # internet; push it to the account's Cloudflare registry by its version tag;
-# record it as kept; deploy the shell Worker through the shell's own
-# pipeline, so the Worker that starts the tag is live before any run uses it
-# (schema, then Worker, then image), with every kept tag in its image map;
-# check the new tag live on that Worker; and only then point new runs at it.
+# run the shell's own pipeline, which migrates, records the tag as kept and
+# deploys the Worker with every kept tag in its image map, so the Worker that
+# starts the tag is live before any run uses it (schema, then Worker, then
+# image); check the new tag live on that Worker version; and only then point
+# new runs at it.
 #
-# Rollback: run this workflow by hand with `rollback_to` set to a kept tag,
-# or to `previous` for the tag new runs started on before the current one.
-# It checks that tag live on the deployed Worker and points new runs back at
-# it. No Worker deploy: every kept tag is already in the image map. A run
-# that started on the newer tag still resumes on it (T22).
+# Rollback: run this workflow by hand with `rollback` ticked. It points new
+# runs back at the previous tag, the one they started on before the current
+# one, after checking it live on the deployed Worker. No Worker deploy: every
+# kept tag is already in the image map. A run that started on the newer tag
+# still resumes on it (T22).
 #
 # Its Cloudflare and GitHub setup is the shell's: the GitHub environment
 # `production` with CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID. Until
@@ -35,10 +36,11 @@ on:
       - '.github/workflows/release-agent.yml'
   workflow_dispatch:
     inputs:
-      rollback_to:
-        description: 'Roll back new runs to a kept tag (agent-v<version>-<run>), or "previous". Leave empty to release this commit.'
+      rollback:
+        description: 'Roll back new runs to the previous tag. Leave unticked to release this commit.'
+        type: boolean
         required: false
-        default: ''
+        default: false
 
 permissions:
   contents: read
@@ -53,12 +55,13 @@ jobs:
   # below need this one, or check the same), so no branch's image is ever
   # pushed and no branch's Worker deployed. Pull requests never run this.
   image:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.rollback_to == '')
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || !inputs.rollback)
     runs-on: ubuntu-24.04
     environment: production
     outputs:
       go: ${{ steps.gate.outputs.go }}
       tag: ${{ steps.tag.outputs.tag }}
+      digest: ${{ steps.push.outputs.digest }}
       seam: ${{ steps.labels.outputs.seam }}
       prompts: ${{ steps.labels.outputs.prompts }}
     env:
@@ -153,25 +156,21 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "Pushed \`$TAG\` as \`$digest\`." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Record it as kept
-        if: steps.gate.outputs.go == 'true'
-        working-directory: shell
-        env:
-          TAG: ${{ steps.tag.outputs.tag }}
-          DIGEST: ${{ steps.push.outputs.digest }}
-          SEAM: ${{ steps.labels.outputs.seam }}
-          PROMPTS: ${{ steps.labels.outputs.prompts }}
-        run: node scripts/agent-images.mjs record "$TAG" "$DIGEST" "$SEAM" "$PROMPTS" "$GITHUB_SHA" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
-
-  # The shell's own pipeline, at this commit: its tests, its migrations, then
-  # the Worker with every kept tag (this one too) in its image map, and its
-  # own live checks of the current and the previous tag on that release.
+  # The shell's own pipeline, at this commit: its tests, its migrations, this
+  # image recorded as kept, then the Worker with every kept tag (this one
+  # too) in its image map, and its own live checks of the current and the
+  # previous tag on that release.
   worker:
     needs: image
     if: needs.image.outputs.go == 'true'
     uses: ./.github/workflows/release-shell.yml
     with:
       image_tag: ${{ needs.image.outputs.tag }}
+      image_digest: ${{ needs.image.outputs.digest }}
+      image_seam: ${{ needs.image.outputs.seam }}
+      image_prompts: ${{ needs.image.outputs.prompts }}
+      image_commit: ${{ github.sha }}
+      image_run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     secrets: inherit
     permissions:
       contents: write
@@ -190,6 +189,7 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       TAG: ${{ needs.image.outputs.tag }}
+      WORKER_TAG: ${{ needs.worker.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -197,8 +197,8 @@ jobs:
           node-version: 22
       - run: make check
 
-      - name: Check the new tag live on the deployed Worker
-        run: node scripts/agent-images.mjs check "$TAG" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+      - name: Check the new tag live on the Worker version just deployed
+        run: node scripts/agent-images.mjs check "$TAG" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" "$WORKER_TAG"
 
       - name: Point new runs at it
         id: point
@@ -217,12 +217,12 @@ jobs:
             echo "Agent image \`${TAG}\`, from ${GITHUB_SHA}: seam ${SEAM}, prompts \`${PROMPTS}\`."
             echo
             echo "New runs start on it. Before it they started on \`${PREVIOUS:-none}\`."
-            echo "Roll back: run \"Release agent image\" with rollback_to \`previous\`."
+            echo "Roll back: run \"Release agent image\" with \`rollback\` ticked."
           } > release-notes.md
           gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file release-notes.md
 
   rollback:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.rollback_to != ''
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.rollback
     runs-on: ubuntu-24.04
     environment: production
     defaults:
@@ -231,7 +231,6 @@ jobs:
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      ROLLBACK_TO: ${{ inputs.rollback_to }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -243,8 +242,7 @@ jobs:
         id: target
         run: |
           current="$(node scripts/agent-images.mjs current)"
-          target="$ROLLBACK_TO"
-          if [ "$target" = previous ]; then target="$(node scripts/agent-images.mjs previous)"; fi
+          target="$(node scripts/agent-images.mjs previous)"
           if [ -z "$target" ] || [ "$target" = "$current" ]; then
             echo "::error::Nothing to roll back to: the target is '${target:-none}' and new runs start on '${current:-none}'."
             exit 1

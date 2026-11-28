@@ -14,10 +14,11 @@
 //       Points new runs at a kept tag.
 //   node scripts/agent-images.mjs current | previous
 //       Prints the tag new runs start on, or the tag they started on before it.
-//   node scripts/agent-images.mjs check <tag> <run url>
+//   node scripts/agent-images.mjs check <tag> <run url> [worker tag]
 //       Asks the deployed Worker to check the tag live (its every-minute cron
 //       runs it, src/agent/image-checks.ts) and waits for the answer, at most
-//       CHECK_TIMEOUT_S (default 300) seconds. Exits 1 unless it passed.
+//       CHECK_TIMEOUT_S (default 300) seconds. Exits 1 unless it passed, and,
+//       given a Worker version tag, unless that version ran it.
 //
 // `wrangler d1 execute` takes no bound parameters, so every value written
 // into SQL is first checked against its exact form.
@@ -83,21 +84,24 @@ const commands = {
     console.log(earlier.find((t) => t !== current) ?? "");
   },
 
-  check: async (tag, by) => {
+  check: async (tag, by, workerTag) => {
     need(isImageTag(tag), `not an image tag: ${tag}`);
     need(isRunUrl(by), `not a pipeline run: ${by}`);
     const [{ id }] = query(`INSERT INTO agent_image_checks (tag, requested_at, requested_by) VALUES ('${tag}', '${new Date().toISOString()}', '${by}') RETURNING id`);
     const deadline = Date.now() + Number(process.env.CHECK_TIMEOUT_S ?? 300) * 1000;
     while (Date.now() < deadline) {
-      await sleep(10_000);
       const [row] = query(`SELECT done_at, ok, worker_version, worker_tag, result FROM agent_image_checks WHERE id = ${Number(id)}`);
-      if (!row?.done_at) continue;
+      if (!row?.done_at) {
+        await sleep(10_000);
+        continue;
+      }
       const result = { check: Number(id), tag, ok: row.ok === 1, worker_version: row.worker_version, worker_tag: row.worker_tag, result: JSON.parse(row.result) };
       console.log(JSON.stringify(result, null, 2));
       if (process.env.GITHUB_STEP_SUMMARY) {
         writeFileSync(process.env.GITHUB_STEP_SUMMARY, `Live check ${id} of \`${tag}\` on Worker version \`${row.worker_version}\` (\`${row.worker_tag}\`): ${result.ok ? "passed" : "FAILED"}\n\n`, { flag: "a" });
       }
       if (!result.ok) process.exit(1);
+      need(workerTag === undefined || row.worker_tag === workerTag, `check ${id} of ${tag} ran on Worker version ${row.worker_tag}, not ${workerTag}, the release just deployed`);
       return;
     }
     fail(`check ${id} of ${tag} was not answered in time: is the Worker's every-minute cron running?`);

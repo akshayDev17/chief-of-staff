@@ -9,8 +9,11 @@ name: Release shell
 # the rules, the rollback and the restore steps.
 #
 # The agent image's pipeline (release-agent.yml) runs this same pipeline for
-# each new image tag (`image_tag`), so the Worker whose map holds the tag is
-# deployed before any run starts on it.
+# each new image tag it pushed (`image_tag` and the image's digest, seam and
+# prompt label): it records the image as kept once the migrations are
+# applied, so the Worker whose map holds the tag is deployed before any run
+# starts on it (schema, then Worker, then image). Its output `tag` is the
+# Worker version tag it deployed.
 #
 # Its Cloudflare and GitHub setup is the portfolio-app tool's, as for every
 # app on akshayprabhakant.com: the route's Access application and the
@@ -40,10 +43,39 @@ on:
   workflow_call:
     inputs:
       image_tag:
-        description: The new agent image tag this release deploys the Worker for.
+        description: The new agent image tag this release records as kept and deploys the Worker for.
         type: string
         required: false
         default: ''
+      image_digest:
+        description: The new image's registry digest (sha256:<hex>).
+        type: string
+        required: false
+        default: ''
+      image_seam:
+        description: The seam version the new image speaks.
+        type: string
+        required: false
+        default: ''
+      image_prompts:
+        description: The new image's prompt label (prompts-v<N>).
+        type: string
+        required: false
+        default: ''
+      image_commit:
+        description: The commit the new image was built from.
+        type: string
+        required: false
+        default: ''
+      image_run_url:
+        description: The image pipeline's run that pushed it.
+        type: string
+        required: false
+        default: ''
+    outputs:
+      tag:
+        description: The Worker version tag this release deployed.
+        value: ${{ jobs.release.outputs.tag }}
 
 permissions:
   contents: read
@@ -62,6 +94,8 @@ jobs:
     environment: production
     permissions:
       contents: write # the release and its tag
+    outputs:
+      tag: ${{ steps.gate.outputs.tag }}
     defaults:
       run:
         working-directory: shell
@@ -129,6 +163,20 @@ jobs:
         if: steps.gate.outputs.go == 'true'
         run: npx wrangler d1 migrations apply chief-of-staff --remote
 
+      # The agent image's pipeline's new image, on the schema just migrated
+      # and before the release config reads the kept tags, so this Worker's
+      # map holds it.
+      - name: Record the new agent image as kept
+        if: steps.gate.outputs.go == 'true' && inputs.image_tag != ''
+        env:
+          TAG: ${{ inputs.image_tag }}
+          DIGEST: ${{ inputs.image_digest }}
+          SEAM: ${{ inputs.image_seam }}
+          PROMPTS: ${{ inputs.image_prompts }}
+          COMMIT: ${{ inputs.image_commit }}
+          BY: ${{ inputs.image_run_url }}
+        run: node scripts/agent-images.mjs record "$TAG" "$DIGEST" "$SEAM" "$PROMPTS" "$COMMIT" "$BY"
+
       # Every kept agent image tag, read from the just-migrated database, in
       # the agent container's image map. Stops the release when a kept tag
       # speaks a seam this Worker does not (src/agent/accepted-seams.json).
@@ -151,16 +199,19 @@ jobs:
 
       # The release's live proof that it still starts what runs use: the tag
       # new runs start on, and the one before it, each started once on this
-      # Worker version and stopped (scripts/agent-images.mjs check).
+      # Worker version, and on no other, and stopped
+      # (scripts/agent-images.mjs check).
       - name: Check the current and the previous agent image live on it
         if: steps.gate.outputs.go == 'true' && steps.images.outputs.container == 'true'
+        env:
+          TAG: ${{ steps.gate.outputs.tag }}
         run: |
           by="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           current="$(node scripts/agent-images.mjs current)"
           previous="$(node scripts/agent-images.mjs previous)"
           if [ -z "$current" ]; then echo "No agent image is released yet: nothing to check."; exit 0; fi
-          node scripts/agent-images.mjs check "$current" "$by"
-          if [ -n "$previous" ]; then node scripts/agent-images.mjs check "$previous" "$by"; fi
+          node scripts/agent-images.mjs check "$current" "$by" "$TAG"
+          if [ -n "$previous" ]; then node scripts/agent-images.mjs check "$previous" "$by" "$TAG"; fi
 
       - name: Record the release
         if: steps.gate.outputs.go == 'true'

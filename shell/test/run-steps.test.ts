@@ -73,6 +73,23 @@ describe("a run's step", () => {
     expect(fake.isRunning()).toBe(false);
   });
 
+  it("parks a run again when its resume fails or the image's reply is not in the seam, so the same resume can be sent again", async () => {
+    const { stub, fake, inObject } = await runWith([v1Waiting, v1Failed, { ...v1Finished, outcome: "lost" }, v1Finished]);
+    await inObject((run) => run.step({ start: { text: "x" } }));
+    const resume = resumeOf(v1Waiting.waiting);
+
+    expect(await inObject((run) => run.step(resume))).toMatchObject({ outcome: "failed", error: { kind: "model_refused" } });
+    expect(await stub.record()).toMatchObject({ state: "parked" });
+    expect(fake.isRunning()).toBe(false);
+
+    expect(await refusal(inObject((run) => run.step(resume)))).toContain("no such outcome lost");
+    expect(await stub.record()).toMatchObject({ state: "parked" });
+    expect(fake.isRunning()).toBe(false);
+
+    expect(await inObject((run) => run.step(resume))).toMatchObject({ outcome: "finished" });
+    expect((await stub.moves()).map((m) => m.to)).toEqual(["running", "parked", "running", "parked", "running", "parked", "running", "finished"]);
+  });
+
   it("is refused for a tag not in this Worker version's image map, recording nothing", async () => {
     const { stub, fake, inObject } = await runWith([v1Finished], "agent-v0.0.9-1");
     expect(await refusal(inObject((run) => run.step({ start: { text: "x" } })))).toContain("not in this Worker version's image map");

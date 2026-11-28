@@ -3,6 +3,7 @@ start, finish, park on a long-running call, and resume in a fresh container."""
 
 import asyncio
 
+import httpx
 from google.adk.agents import LlmAgent
 from google.adk.tools import LongRunningFunctionTool
 
@@ -109,3 +110,20 @@ def test_a_request_the_image_cannot_serve_fails_as_a_bad_request():
         {"seam": 1, "run": {"id": "never", "user": "user-1", "type": "proof"}, "resume": {"invocation_id": "i", "call_id": "c", "name": "ask_owner", "response": {}}}
     )
     assert step(store, resume, {"proof": lambda: make_proof_agent(llm)}).error.kind == "bad_request"
+
+
+class FailingSessionStore(FakeSessionStore):
+    def handle(self, request):
+        return httpx.Response(503, json={"error": "sessions.cos is down"})
+
+
+def test_anything_else_the_step_raises_ends_it_failed_as_an_agent_error_with_its_type_and_words():
+    llm = ScriptedLlm(model="scripted", script=[ValueError("the agent tripped")])
+    reply = step(FakeSessionStore(), start(), {"proof": lambda: make_proof_agent(llm)})
+    assert reply.outcome == "failed"
+    assert reply.error.kind == "agent_error"
+    assert reply.error.message == "ValueError: the agent tripped"
+
+    down = step(FailingSessionStore(), start(), {"proof": lambda: make_proof_agent(llm)})
+    assert down.error.kind == "agent_error"
+    assert down.error.message.startswith("SessionStoreError:")

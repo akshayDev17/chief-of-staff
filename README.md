@@ -148,6 +148,8 @@ push to `main` that touches `shell/`, it runs in the GitHub environment
    (`scripts/release-migrations.mjs`); with no bookmark it stops;
 4. runs `wrangler d1 migrations apply chief-of-staff --remote`; a failed file
    is rolled back by D1 and stops the release, so the Worker is not deployed;
+   run for a new image, it then records that image as kept, on the schema
+   just migrated (`node scripts/agent-images.mjs record`);
 5. writes `wrangler.release.json`: `shell/wrangler.jsonc` with every kept
    agent image tag (`agent_images`, migration 0018) in the agent container's
    image map, each pinned by its registry digest
@@ -165,7 +167,8 @@ push to `main` that touches `shell/`, it runs in the GitHub environment
    after the next release: set them in the `production` environment;
 7. checks the current and the previous agent image tag live on the new
    version (`node scripts/agent-images.mjs check`, below), once an image is
-   released: the release's own proof that it still serves the previous image;
+   released, and fails a check another Worker version ran: the release's own
+   proof that it still serves the previous image;
 8. creates a GitHub release with that tag naming the migrations applied, the
    restore bookmark and the image tags it starts.
 
@@ -274,16 +277,17 @@ environment `production` (the shell's `CLOUDFLARE_API_TOKEN` and
 3. stops there, with a plain message, while the token or account id is not
    set, having pushed and deployed nothing;
 4. pushes the image to the account's registry by its tag
-   (`wrangler containers push`) and records it as kept, with its digest,
-   seam and prompt label (`node scripts/agent-images.mjs record`);
-5. runs the shell's own pipeline at this commit (`release-shell.yml`), so its
-   migrations apply and a Worker with the new tag in its map deploys, with
-   that release's own checks of the current and the previous tag: schema,
-   then Worker, then image;
-6. checks the new tag live on that Worker and only then points new runs at
-   it (`agent_image_releases`), and creates a GitHub release with the tag.
+   (`wrangler containers push`);
+5. runs the shell's own pipeline at this commit (`release-shell.yml`) with
+   the image's tag, digest, seam and prompt label, so its migrations apply,
+   then it records the image as kept, then a Worker with the new tag in its
+   map deploys, with that release's own checks of the current and the
+   previous tag: schema, then Worker, then image;
+6. checks the new tag live on that Worker version (a check another version
+   ran fails) and only then points new runs at it (`agent_image_releases`),
+   and creates a GitHub release with the tag.
 
-**A live check** (`node scripts/agent-images.mjs check <tag> <run url>`) is
+**A live check** (`node scripts/agent-images.mjs check <tag> <run url> [worker tag]`) is
 how a pipeline sees the deployed Worker serve an image, with every app path
 behind Cloudflare Access: it inserts a request row in `agent_image_checks`;
 the Worker's every-minute cron takes it and, in a `Run` object of its own
@@ -291,15 +295,15 @@ with no user, starts a container on the tag, asks it which of the five names
 answer and whether anything outside them does, stops it, and writes the
 result with the Worker version id and tag that ran it
 (`shell/src/agent/image-checks.ts`). The pipeline waits up to five minutes
-for the answer and fails unless it passed.
+for the answer and fails unless it passed and, given the Worker version tag
+a release just deployed, unless that version ran it.
 
-**Rolling the image back** is pointing new runs at an earlier kept tag, with
-no Worker deploy, since every kept tag is already in the image map: run
-"Release agent image" by hand on `main` (Actions, Run workflow; on any other
-branch both release pipelines do nothing) with `rollback_to`
-set to `previous` (the tag new runs started on before the current one) or a
-kept tag. It checks that tag live on the deployed Worker, then points new
-runs at it. The newer tag stays kept, so a run that started on it still
+**Rolling the image back** is pointing new runs at the previous tag, the
+one they started on before the current one, with no Worker deploy, since
+every kept tag is already in the image map: run "Release agent image" by
+hand on `main` (Actions, Run workflow; on any other branch both release
+pipelines do nothing) with `rollback` ticked. It checks that tag live on the
+deployed Worker, then points new runs at it. The newer tag stays kept, so a run that started on it still
 resumes on it.
 
 **Retiring a tag** (setting `retired_at`, then deleting it from the
