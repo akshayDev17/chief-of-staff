@@ -126,7 +126,8 @@ Third-party actions are pinned to full commit SHAs.
 
 The shell Worker is its own release unit with its own pipeline,
 `.github/workflows/release-shell.yml` (design-v3 2.4, 8.4, ADR-017). On a
-push to `main` that touches `shell/`, it runs in the GitHub environment
+push to `main` that touches `shell/` or `testdata/seam/`, and for each new
+agent image (below), it runs in the GitHub environment
 `production`, where the `portfolio-app` tool (above) puts the secrets
 `CLOUDFLARE_API_TOKEN` (the narrow deploy token, no Access permission) and
 `CLOUDFLARE_ACCOUNT_ID` and the variables `ACCESS_AUD` and
