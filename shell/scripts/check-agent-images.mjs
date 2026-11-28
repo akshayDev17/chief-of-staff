@@ -3,8 +3,9 @@
 // for real with a stand-in `npx` that answers `wrangler d1 execute` from a
 // canned table, and checks that a release's config carries every kept tag in
 // the agent image map, that a kept tag in a seam this Worker does not speak
-// stops the release, that an image in such a seam is never recorded, and
-// that a live check passes for a release only on its own Worker version.
+// stops the release, that an image in such a seam is never recorded, that
+// recording the same image again passes and another under its tag does not,
+// and that a live check passes for a release only on its own Worker version.
 // No account is touched.
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -64,6 +65,14 @@ try {
   if (unspoken.status === 0 || !unspoken.stderr.includes("release the Worker that speaks it first")) fail(`an image in seam 2 was recorded: ${unspoken.stderr}`);
   if (existsSync(sqlLog)) fail("it ran SQL for an image it refused");
 
+  // A re-run records the same image again: nothing changes, and it passes.
+  // A different image under a kept tag is refused.
+  const image = ["agent-v0.1.0-1", `sha256:${"a".repeat(64)}`, "1", "prompts-v1", "a".repeat(40), by];
+  const same = run(["record", ...image], [{ digest: `sha256:${"a".repeat(64)}`, seam: 1, prompts: "prompts-v1" }]);
+  if (same.status !== 0) fail(`recording the same image again failed: ${same.stderr}`);
+  const other = run(["record", ...image], [{ digest: `sha256:${"b".repeat(64)}`, seam: 1, prompts: "prompts-v1" }]);
+  if (other.status === 0 || !other.stderr.includes("agent-v0.1.0-1 is already kept as another image")) fail(`another image under a kept tag was recorded: ${other.stderr}`);
+
   // A live check answered by a Worker version: it passes only on the
   // version the release names, when it names one.
   const answered = [{ id: 7, done_at: "2026-11-29T00:01:00Z", ok: 1, worker_version: "v-old", worker_tag: "shell-v0.1.0-6", result: "{}" }];
@@ -76,7 +85,7 @@ try {
     fail(`a check another Worker version ran passed for the release: ${otherVersion.stderr}`);
   }
 
-  console.log("check-agent-images: 4 cases passed");
+  console.log("check-agent-images: 5 cases passed");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

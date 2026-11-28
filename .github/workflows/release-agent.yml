@@ -11,8 +11,10 @@ name: Release agent image
 # new runs at it.
 #
 # Rollback: run this workflow by hand with `rollback` ticked. It points new
-# runs back at the previous tag, the one they started on before the current
-# one, after checking it live on the deployed Worker. No Worker deploy: every
+# runs back at the previous tag, the release before the current tag,
+# rollbacks left out (so a second rollback steps further back, and is
+# refused when no release came before), after checking it live on the
+# deployed Worker. No Worker deploy: every
 # kept tag is already in the image map. A run that started on the newer tag
 # still resumes on it (T22).
 #
@@ -243,8 +245,8 @@ jobs:
         run: |
           current="$(node scripts/agent-images.mjs current)"
           target="$(node scripts/agent-images.mjs previous)"
-          if [ -z "$target" ] || [ "$target" = "$current" ]; then
-            echo "::error::Nothing to roll back to: the target is '${target:-none}' and new runs start on '${current:-none}'."
+          if [ -z "$target" ]; then
+            echo "::error::Nothing to roll back to: new runs start on '${current:-none}', and no release came before it."
             exit 1
           fi
           echo "current=$current" >> "$GITHUB_OUTPUT"

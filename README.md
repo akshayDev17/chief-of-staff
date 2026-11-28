@@ -299,12 +299,15 @@ for the answer and fails unless it passed and, given the Worker version tag
 a release just deployed, unless that version ran it.
 
 **Rolling the image back** is pointing new runs at the previous tag, the
-one they started on before the current one, with no Worker deploy, since
-every kept tag is already in the image map: run "Release agent image" by
-hand on `main` (Actions, Run workflow; on any other branch both release
-pipelines do nothing) with `rollback` ticked. It checks that tag live on the
-deployed Worker, then points new runs at it. The newer tag stays kept, so a run that started on it still
-resumes on it.
+release before the current tag in release order, rollbacks left out
+(`previousRelease` in `shell/src/release/agent-images.ts`), with no Worker
+deploy, since every kept tag is already in the image map: run "Release
+agent image" by hand on `main` (Actions, Run workflow; on any other branch
+both release pipelines do nothing) with `rollback` ticked. It checks that
+tag live on the deployed Worker, then points new runs at it. A second
+rollback steps further back, never forward to the tag just rolled back
+from, and is refused once no release came before the current tag. The newer
+tag stays kept, so a run that started on it still resumes on it.
 
 **Retiring a tag** (setting `retired_at`, then deleting it from the
 registry with `wrangler containers images delete`) waits until no parked run

@@ -4,6 +4,7 @@
 //
 //   releaseConfig(raw, kept, accountId) -> config   wrangler.jsonc with the image map
 //   seamsRefused(kept, accepted) -> KeptImage[]      kept tags this Worker would not speak
+//   previousRelease(pointers) -> tag | null          a rollback's target
 //   isImageTag(tag) / isRunUrl(url)                  what the pipelines may write into SQL
 //
 // The image map. With Cloudflare's `durable_object` scheduling, the images a
@@ -61,3 +62,21 @@ export function releaseConfig(raw: Raw, kept: KeptImage[], accountId: string): R
 // Every Worker release still speaks every kept image's seam (ADR-017): a
 // Worker that would not is refused before it deploys.
 export const seamsRefused = (kept: KeptImage[], accepted: readonly number[]): KeptImage[] => kept.filter((k) => !accepted.includes(k.seam));
+
+export interface ImagePointer {
+  tag: string;
+  kind: "release" | "rollback";
+}
+
+// The previous tag: the release before the one new runs start on, in
+// release order, rollbacks left out. `pointers` is agent_image_releases,
+// newest first; the newest names the current tag. So a second rollback steps
+// further back, never forward to the tag just rolled back from, and there is
+// none once the current tag is the first release.
+export function previousRelease(pointers: readonly ImagePointer[]): string | null {
+  const current = pointers[0]?.tag;
+  const released = pointers.filter((p) => p.kind === "release").map((p) => p.tag);
+  const at = current === undefined ? -1 : released.indexOf(current);
+  if (at < 0) return null;
+  return released.slice(at + 1).find((t) => t !== current) ?? null;
+}

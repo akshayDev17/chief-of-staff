@@ -2,7 +2,7 @@
 // Worker release's image map, and the refusal of a Worker that would not
 // speak a kept image's seam.
 import { describe, expect, it } from "vitest";
-import { isImageTag, isRunUrl, releaseConfig, seamsRefused, type KeptImage } from "../src/release/agent-images";
+import { isImageTag, isRunUrl, previousRelease, releaseConfig, seamsRefused, type ImagePointer, type KeptImage } from "../src/release/agent-images";
 import { ACCEPTED_SEAMS } from "../src/agent/seam";
 
 const ACCOUNT = "0123456789abcdef0123456789abcdef";
@@ -45,6 +45,25 @@ describe("every Worker release still speaks every kept image", () => {
   it("names the kept tags whose seam it does not speak", () => {
     expect(seamsRefused(kept, ACCEPTED_SEAMS)).toEqual([]);
     expect(seamsRefused([...kept, { tag: "agent-v0.2.0-3", digest: `sha256:${"c".repeat(64)}`, seam: 2 }], ACCEPTED_SEAMS).map((k) => k.tag)).toEqual(["agent-v0.2.0-3"]);
+  });
+});
+
+describe("a rollback's target", () => {
+  // agent_image_releases, newest first, after each pointer is added.
+  const after = (...pointers: Array<[string, ImagePointer["kind"]]>) => pointers.map(([tag, kind]) => ({ tag, kind })).reverse();
+
+  it("is the release before the current tag, and a second rollback steps further back, never forward", () => {
+    expect(previousRelease(after(["A", "release"], ["B", "release"]))).toBe("A");
+    expect(previousRelease(after(["A", "release"], ["B", "release"], ["A", "rollback"]))).toBeNull();
+    expect(previousRelease(after(["Z", "release"], ["A", "release"], ["B", "release"], ["A", "rollback"]))).toBe("Z");
+    expect(previousRelease(after(["Z", "release"], ["A", "release"], ["B", "release"], ["A", "rollback"], ["Z", "rollback"]))).toBeNull();
+  });
+
+  it("is none before a second release, and the release before a new one released after a rollback", () => {
+    expect(previousRelease([])).toBeNull();
+    expect(previousRelease(after(["A", "release"]))).toBeNull();
+    expect(previousRelease(after(["A", "release"], ["A", "release"]))).toBeNull();
+    expect(previousRelease(after(["A", "release"], ["B", "release"], ["A", "rollback"], ["C", "release"]))).toBe("B");
   });
 });
 

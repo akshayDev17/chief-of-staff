@@ -9,11 +9,14 @@
 //       speaks a seam this Worker does not (src/agent/accepted-seams.json).
 //       Prints {"container": bool, "tags": [...]}.
 //   node scripts/agent-images.mjs record <tag> <digest> <seam> <prompts> <commit> <run url>
-//       Records a pushed image as kept. Refuses a seam this Worker does not speak.
+//       Records a pushed image as kept. Refuses a seam this Worker does not
+//       speak. Recording the same image again (a re-run) changes nothing; a
+//       different image under a kept tag is refused.
 //   node scripts/agent-images.mjs point <tag> release|rollback <run url>
 //       Points new runs at a kept tag.
 //   node scripts/agent-images.mjs current | previous
-//       Prints the tag new runs start on, or the tag they started on before it.
+//       Prints the tag new runs start on, or the release before it, rollbacks
+//       left out (previousRelease): a rollback's target. Empty when none.
 //   node scripts/agent-images.mjs check <tag> <run url> [worker tag]
 //       Asks the deployed Worker to check the tag live (its every-minute cron
 //       runs it, src/agent/image-checks.ts) and waits for the answer, at most
@@ -25,7 +28,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { experimental_readRawConfig } from "wrangler";
-import { isImageTag, isRunUrl, releaseConfig, seamsRefused } from "../src/release/agent-images.ts";
+import { isImageTag, isRunUrl, previousRelease, releaseConfig, seamsRefused } from "../src/release/agent-images.ts";
 
 const DATABASE = "chief-of-staff";
 const accepted = JSON.parse(readFileSync(new URL("../src/agent/accepted-seams.json", import.meta.url), "utf8"));
@@ -39,7 +42,7 @@ const need = (ok, what) => ok || fail(what);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const keptImages = () => query("SELECT tag, digest, seam FROM agent_images WHERE retired_at IS NULL ORDER BY pushed_at, tag");
-const releases = () => query("SELECT r.tag FROM agent_image_releases r ORDER BY r.id DESC");
+const releases = () => query("SELECT tag, kind FROM agent_image_releases ORDER BY id DESC");
 
 const commands = {
   "release-config": (out) => {
@@ -62,8 +65,10 @@ const commands = {
     need(/^[0-9a-f]{40}$/.test(commit), `not a commit: ${commit}`);
     need(isRunUrl(by), `not a pipeline run: ${by}`);
     query(
-      `INSERT INTO agent_images (tag, digest, seam, prompts, commit_sha, pushed_at) VALUES ('${tag}', '${digest}', ${Number(seam)}, '${prompts}', '${commit}', '${new Date().toISOString()}')`,
+      `INSERT INTO agent_images (tag, digest, seam, prompts, commit_sha, pushed_at) VALUES ('${tag}', '${digest}', ${Number(seam)}, '${prompts}', '${commit}', '${new Date().toISOString()}') ON CONFLICT(tag) DO NOTHING`,
     );
+    const [row] = query(`SELECT digest, seam, prompts FROM agent_images WHERE tag = '${tag}'`);
+    need(row?.digest === digest && row.seam === Number(seam) && row.prompts === prompts, `${tag} is already kept as another image: ${JSON.stringify(row)}`);
     console.log(`recorded ${tag} (${digest}) as kept`);
   },
 
@@ -78,11 +83,7 @@ const commands = {
 
   current: () => console.log(releases()[0]?.tag ?? ""),
 
-  // The tag new runs started on before the current one: a rollback's target.
-  previous: () => {
-    const [current, ...earlier] = releases().map((r) => r.tag);
-    console.log(earlier.find((t) => t !== current) ?? "");
-  },
+  previous: () => console.log(previousRelease(releases()) ?? ""),
 
   check: async (tag, by, workerTag) => {
     need(isImageTag(tag), `not an image tag: ${tag}`);
