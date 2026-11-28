@@ -31,12 +31,16 @@ jobs:
             shared: &shared
               - 'Makefile'
               - '.github/workflows/ci.yml'
+            # The seam's contract examples are read by both sides' tests.
             agent:
               - *shared
               - 'agent/**'
+              - 'testdata/seam/**'
+              - '.github/workflows/release-agent.yml'
             shell:
               - *shared
               - 'shell/**'
+              - 'testdata/seam/**'
               - '.github/workflows/release-shell.yml'
 
   agent:
@@ -51,6 +55,9 @@ jobs:
           enable-cache: false
       - run: make check COMPONENTS=agent
       - run: make test COMPONENTS=agent
+      # The image itself, run on an internal network with no internet beside
+      # a stand-in for the five names (agent/smoke/run.sh). No account.
+      - run: make -C agent smoke TAG=agent-ci
 
   shell:
     needs: changes
