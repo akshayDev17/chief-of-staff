@@ -78,8 +78,8 @@ no key in the vault) records the connection as revoked, for T49's alert
    its check is first due an hour later, past any stream. When the stream
    ends, or the caller closes it, which also stops the call at OpenRouter,
    the same row is updated in place: its usage is the stream's last chunk, a
-   failure after the stream began (OpenRouter's mid-stream error chunk) is
-   the row's status, and its check is due 30 seconds after the end. A reply
+   failure after output reached the caller (OpenRouter's mid-stream error
+   chunk) is the row's status, and its check is due 30 seconds after the end. A reply
    with no readable usage (a stream cut before its last chunk, or an
    unstreamed generation that failed after it began, a 200 with an error in
    its body) is never $0; a refusal before any generation (a 4xx) stays $0
@@ -110,9 +110,8 @@ no key in the vault) records the connection as revoked, for T49's alert
    the caller is handed the stream at all.
 6. Falls back once, to the task's fallback, another model, when the provider
    refuses or fails the main call (any refusal of the call, no reply, or a
-   stream that failed or ended before any output, within the same call, so
-   the agent sees one reply, the fallback's): a
-   free fallback answers where a paid main model needs credit, and another
+   stream that failed or ended before any output), within the same call, so
+   the agent sees one reply, the fallback's: a free fallback answers where a paid main model needs credit, and another
    model where the account's settings refuse this one. The fallback passes
    every check above, and its ledger row carries `fallback` 1 and the reason;
    the outcome carries the main model's own (`fellBackFrom`), which marks its

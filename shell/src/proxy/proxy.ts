@@ -62,8 +62,8 @@
 // it sent to the caller; nothing falls back once output has been handed to
 // the caller, since the fallback is decided before the caller gets the
 // stream at all (the owner, 2026-11-29: a mid-stream failure or an empty
-// streamed reply goes once to the fallback within the same step). A reply that carried no
-// usage the plug-in can read (a stream cut short, a generation that failed
+// streamed reply goes once to the fallback within the same step). A reply
+// that carried no usage the plug-in can read (a stream cut short, a generation that failed
 // after it began) is never recorded as $0: the plug-in's upper bound on its
 // tokens is costed at list price (`boundCost`) and the row says so
 // (`usage_source` 'none') until the provider's own record of the call
@@ -394,8 +394,8 @@ async function attempt(
     // output (`begun`). One that fails, is cut or ends first never reaches
     // the caller: its row takes the end's usage and the failure's status
     // (the provider's mid-stream error, else an empty reply as a 502), named
-    // EMPTY_STREAM either way, and it is returned as the provider failing the call, which hands it to the
-    // fallback (handOver). Once the stream is handed over, a later failure
+    // EMPTY_STREAM either way, and it is returned as the provider failing the
+    // call, which hands it to the fallback (handOver). Once the stream is handed over, a later failure
     // (OpenRouter's mid-stream error chunk) is only the row's status: the
     // caller already has the 2xx and the stream's output.
     if (!(await (reply.begun ?? true))) {
