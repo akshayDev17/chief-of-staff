@@ -24,9 +24,12 @@ method (`connect`, see `src/providers/README.md`), its price source
   reached long-prompt prices, and the cost the reply reports. A streamed
   reply comes back as the provider's bytes, untouched, for the caller
   (`stream`), and how the stream ended (`ended`: its usage from the last
-  chunk, or why it had none); a 2xx reply with no usage the plug-in can read
-  comes with the plug-in's upper bound on its tokens instead (`unread`), and
-  whether it could bound the output (`outputBounded`);
+  chunk, or why it had none); a reply with no usage the plug-in can read (a
+  2xx reply, or a generation that failed after it began) comes with the
+  plug-in's upper bound on its tokens instead (`unread`), and whether it
+  could bound the output (`outputBounded`); a streamed reply always carries
+  one, bounded from the request alone, which its row holds until the stream
+  ends;
 - `readCallRecord(credential, callId)`: the provider's own record of a call
   after it (OpenRouter's generation record), for the check below;
 - `version`: recorded on every ledger row.
