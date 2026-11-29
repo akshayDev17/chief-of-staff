@@ -9,7 +9,7 @@
 # and the same commit: when TAG already names GITHUB_SHA the release is
 # already recorded, so its notes are brought up to date (or the release is
 # created on the existing tag) and the step succeeds. When TAG names a
-# different commit it fails, naming both. `make release-deploy-check` runs
+# different commit (or is not a plain commit ref) it fails, naming both. `make release-deploy-check` runs
 # this with a stand-in for gh (scripts/check-release-record.mjs).
 set -euo pipefail
 
@@ -25,11 +25,7 @@ if [ -z "$ref" ]; then
 fi
 
 read -r type sha <<<"$ref"
-if [ "$type" = "tag" ]; then
-  sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${sha}" --jq .object.sha)"
-fi
-
-if [ "$sha" != "$GITHUB_SHA" ]; then
+if [ "$type" != "commit" ] || [ "$sha" != "$GITHUB_SHA" ]; then
   echo "::error::release-record: tag ${TAG} already exists on ${sha}, not on this run's commit ${GITHUB_SHA}; it is not this run's release, so nothing was recorded" >&2
   exit 1
 fi

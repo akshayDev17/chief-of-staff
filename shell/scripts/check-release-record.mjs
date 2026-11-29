@@ -3,8 +3,8 @@
 // "Record the release" step, scripts/release-record.sh, for real with a
 // stand-in `gh` that answers the tag lookup from a fixture and records every
 // call, and checks what it does when the tag is new, when it already names
-// this commit (a re-run: with and without its release, lightweight and
-// annotated), and when it names another commit (it fails, naming both, and
+// this commit (a re-run: with and without its release), and when it names
+// another commit or is not a lightweight tag (it fails, naming both, and
 // records nothing). No account is touched.
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -27,13 +27,12 @@ const REPO = "owner/repo";
 const NOTES = "release-notes.md";
 
 // The stand-in gh: `api .../matching-refs/...` prints $REF (what the real
-// --jq filter yields), `api .../git/tags/...` prints $DEREF, `release view`
-// succeeds only when $RELEASE=1; every call is appended to the record.
+// --jq filter yields), `release view` succeeds only when $RELEASE=1; every
+// call is appended to the record.
 const GH = `#!/usr/bin/env bash
 printf '%s\\0' "$@" >> "$RECORD"; printf '\\n' >> "$RECORD"
 case "$1 $2" in
   "api repos/${REPO}/git/matching-refs/"*) [ -n "$REF" ] && printf '%s\\n' "$REF"; exit 0 ;;
-  "api repos/${REPO}/git/tags/"*) printf '%s\\n' "$DEREF"; exit 0 ;;
   "release view") [ "$RELEASE" = 1 ]; exit $? ;;
   *) exit 0 ;;
 esac
@@ -49,7 +48,7 @@ try {
     const done = spawnSync("bash", [script, NOTES], {
       cwd: dir,
       encoding: "utf8",
-      env: { PATH: `${dir}:${process.env.PATH}`, RECORD: record, TAG, GITHUB_SHA: SHA, GITHUB_REPOSITORY: REPO, REF: "", DEREF: "", RELEASE: "0", ...fixture },
+      env: { PATH: `${dir}:${process.env.PATH}`, RECORD: record, TAG, GITHUB_SHA: SHA, GITHUB_REPOSITORY: REPO, REF: "", RELEASE: "0", ...fixture },
     });
     const calls = existsSync(record) ? readFileSync(record, "utf8").split("\n").filter(Boolean).map((line) => line.split("\0").slice(0, -1)) : [];
     return { ...done, calls };
@@ -70,15 +69,14 @@ try {
   if (!isDeepStrictEqual(lookup.slice(0, 2), ["api", `repos/${REPO}/git/matching-refs/tags/${TAG}`])) fail(`it looked the tag up as ${JSON.stringify(lookup)}`);
   succeeds("a re-run whose release exists", { REF: `commit ${SHA}`, RELEASE: "1" }, edit);
   succeeds("a re-run whose tag exists without a release", { REF: `commit ${SHA}` }, createOnTag);
-  succeeds("a re-run on an annotated tag", { REF: `tag ${ANNOTATION}`, DEREF: SHA, RELEASE: "1" }, edit);
 
-  for (const [name, fixture] of [
-    ["a tag on another commit", { REF: `commit ${OTHER}`, RELEASE: "1" }],
-    ["an annotated tag on another commit", { REF: `tag ${ANNOTATION}`, DEREF: OTHER, RELEASE: "1" }],
+  for (const [name, fixture, found] of [
+    ["a tag on another commit", { REF: `commit ${OTHER}`, RELEASE: "1" }, OTHER],
+    ["an annotated tag", { REF: `tag ${ANNOTATION}`, RELEASE: "1" }, ANNOTATION],
   ]) {
     const done = run(fixture);
     if (done.status === 0) fail(`${name}: it succeeded`);
-    if (!done.stderr.includes(OTHER) || !done.stderr.includes(SHA)) fail(`${name}: the error does not name both commits: ${done.stderr}`);
+    if (!done.stderr.includes(found) || !done.stderr.includes(SHA)) fail(`${name}: the error does not name both ${found} and ${SHA}: ${done.stderr}`);
     if (done.calls.some((call) => call[0] === "release")) fail(`${name}: it touched the release: ${JSON.stringify(done.calls)}`);
   }
 
