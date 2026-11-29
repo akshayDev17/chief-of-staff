@@ -127,9 +127,11 @@ runs it itself (`checks.ts`):
   OpenRouter's. The record has no cache-write count, so cache writes are
   checked only within every input token. A row with no usage from its reply
   takes the record's figures (`filled`; `usage_source` `generation`), so the
-  budget counts what OpenRouter billed. With no record yet the check tries
-  again (after 1, 5 and 30 minutes, then 2 and 12 hours), then ends
-  `missing`; with no key or a refusal it ends `failed`.
+  budget counts what OpenRouter billed. With no record yet, or when the app
+  could not ask, the check tries again (after 1, 5 and 30 minutes, then 2
+  and 12 hours), then ends `missing`, or `failed` when the last attempt
+  could not ask (no key, a refusal, or the request timed out or failed,
+  each recorded as such).
 - **The bill over a period.** OpenRouter's figure for the current key since
   it was made (`GET /api/v1/key`, `usage` plus `byok_usage`: the credit drawn
   for the key's calls) against the app's count since that Connect, which
