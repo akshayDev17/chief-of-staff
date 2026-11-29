@@ -15,7 +15,7 @@ import { browserStateKey, putUserFile, userFileKey, type FileStore } from "../sr
 import { importVaultKey } from "../src/vault";
 import { readCurrentImage } from "../src/agent/images";
 import { NoImageReleased, startAgentRun } from "../src/agent/start-run";
-import { type Run } from "../src/objects/run";
+import { RUN_STEPS, runObjectName, type Run } from "../src/objects/run";
 import { WAIT_POLICIES } from "../src/objects/waits";
 import v1Check from "../../testdata/seam/v1/check.reply.json";
 import { fakeContainer, IMAGE_MAP } from "./fake-container";
@@ -137,6 +137,43 @@ describe("a run that waits", () => {
     expect(second).toMatchObject({ changed: false, wait: { result: { answer: "one month" } } });
     expect(await stub.steps()).toHaveLength(2);
     expect((await stub.moves()).map((m) => m.to)).toEqual(["running", "parked", "running", "finished"]);
+  });
+
+  it("parked on storage step 3, wakes on step 4 (its steps' container size and start time) and goes on: its answer is delivered in a new container", async () => {
+    const { runId, stub: before, fake, begin } = await runWith(asksThenFinishes());
+    await begin();
+    await parked(before);
+    // Its storage as the previous Worker left it: step 3's, without step 4's
+    // two columns or its row.
+    expect(RUN_STEPS[3]!.name).toBe("step container size and start time");
+    await runInDurableObject(before, (_run, state) => {
+      state.storage.sql.exec("ALTER TABLE run_steps DROP COLUMN ready_ms");
+      state.storage.sql.exec("ALTER TABLE run_steps DROP COLUMN size");
+      state.storage.sql.exec("DELETE FROM _sql_schema_migrations WHERE step = 4");
+    });
+    expect(await refusal(before.evict())).toContain("wake this object again");
+
+    // A new instance applies step 4 before anything reaches it; its
+    // container is attached again, as Cloudflare attaches it to every instance.
+    const stub = env.RUN.getByName(runObjectName(USER, runId));
+    expect(await stub.wakeUpgrade()).toEqual({ from: 3, to: RUN_STEPS.length });
+    await runInDurableObject(stub, (_run, state) => {
+      Object.defineProperty(state, "container", { value: fake.container, configurable: true });
+    });
+    expect(await stub.record()).toMatchObject({ state: "parked" });
+    expect(await stub.waits()).toMatchObject([{ callId: "adk-call-1", state: "open" }]);
+
+    expect((await stub.answer("adk-call-1", { status: "answered", answer: "one month" }, "reply")).changed).toBe(true);
+    const { record, steps } = await finished(stub);
+    expect(record).toMatchObject({ state: "finished", imageTag: TAG });
+    // The step taken before the upgrade has no figures; the one after has both.
+    expect(steps.map((s) => [s.kind, s.outcome, s.size, typeof s.readyMs])).toEqual([
+      ["start", "waiting", null, "object"],
+      ["resume", "finished", "basic", "number"],
+    ]);
+    expect(steps[1]).toMatchObject({ callId: "adk-call-1", detail: "one month" });
+    expect(starts(fake)).toEqual([IMAGE_MAP[TAG], IMAGE_MAP[TAG]]);
+    expect(fake.isRunning()).toBe(false);
   });
 
   it("takes its timeout path by itself when nobody answers: the defined next step is its function response", async () => {
