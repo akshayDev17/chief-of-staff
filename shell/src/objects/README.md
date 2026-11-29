@@ -207,6 +207,14 @@ waits, its steps with the image tag each ran on, its model calls from the
 usage ledger with the step each fell in, and its moves. A run's page
 refreshes itself while a step is under way.
 
+The Record card also shows the run object's storage version (M3 step 10),
+read only: "Storage step 4 of 4, the last applied at …", from the object's
+`_sql_schema_migrations` rows (`Run.storageSteps`) against the code's
+`RUN_STEPS`. Before a release that adds a step, a parked run's page shows
+"step 3 of 3"; after it, the page's own read wakes the object, which applies
+the new step first, so it shows "step 4 of 4" with that step's time, after
+the release.
+
 Each step's row also shows its container's start time and memory (M3 step
 7), in the "Container start" and "Memory" columns:
 

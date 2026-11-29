@@ -32,7 +32,8 @@ import { instanceType } from "../meter/prices";
 import { REPLY_CONTROL_PATH } from "../paths";
 import { CONTROLS_CSS, esc, PAGE_CSS } from "../prices/page";
 import type { Chief, RunListing } from "./chief";
-import { MIN_WAIT_TIMEOUT_SECONDS, runObjectName, type Run, type RunMove, type RunRecord, type RunStepRecord } from "./run";
+import { MIN_WAIT_TIMEOUT_SECONDS, RUN_STEPS, runObjectName, type Run, type RunMove, type RunRecord, type RunStepRecord } from "./run";
+import type { AppliedStep } from "./storage";
 import { HOLD_SECONDS, LONGEST_WAIT_SECONDS, WAIT_POLICIES, type WaitRecord } from "./waits";
 
 export interface ReplyControlEnv {
@@ -74,6 +75,10 @@ export interface RunView {
   steps: RunStepRecord[];
   moves: RunMove[];
   calls: ModelCallRow[];
+  // The storage steps the run's object has applied (its
+  // _sql_schema_migrations rows), against RUN_STEPS: a release that adds a
+  // step shows here as the version moving up one.
+  storageSteps: AppliedStep[];
 }
 
 class Refused extends Error {}
@@ -93,16 +98,25 @@ export async function readRunView(env: ReplyControlEnv, userId: string, runId: s
   const stub = runStubFor(env, userId, runId);
   const record = await stub.record();
   if (!record) throw new Refused("That run holds nothing yet.");
-  const [waits, steps, moves, calls] = await Promise.all([
+  const [waits, steps, moves, storageSteps, calls] = await Promise.all([
     stub.waits(),
     stub.steps(),
     stub.moves(),
+    stub.storageSteps(),
     env.DB.prepare("SELECT at, task, model, status, input_tokens, cached_input_tokens, output_tokens, cost_usd FROM model_calls WHERE user_id = ? AND run_id = ? ORDER BY at, id")
       .bind(userId, runId)
       .all<ModelCallRow>()
       .then((r) => r.results),
   ]);
-  return { record, waits, steps, moves, calls };
+  return { record, waits, steps, moves, calls, storageSteps };
+}
+
+// "Storage step 4 of 4, the last applied at …": the object's own storage
+// version, read only.
+export function storageVersion(applied: AppliedStep[]): string {
+  const last = applied.at(-1);
+  if (!last) return `Storage step 0 of ${RUN_STEPS.length}.`;
+  return `Storage step ${last.step} of ${RUN_STEPS.length}, the last applied at ${when(last.appliedAt)}.`;
 }
 
 type FormValue = ReturnType<FormData["get"]>;
@@ -378,7 +392,7 @@ function renderAnswerForm(runId: string, w: WaitRecord): string {
 }
 
 function renderRun(view: RunView, addresses: string[]): string {
-  const { record, waits, steps, moves, calls } = view;
+  const { record, waits, steps, moves, calls, storageSteps } = view;
   const runId = record.runId;
   const open = waits.filter((w) => w.state === "open");
   const lastStep = steps.at(-1);
@@ -437,7 +451,7 @@ function renderRun(view: RunView, addresses: string[]): string {
   return `<p><a href="${REPLY_CONTROL_PATH}">All runs</a></p>
 <h2>${typeName(record.type)} <span class="small muted mono">${esc(runId)}</span></h2>
 ${status}${stuck}${asks}
-<section class="card"><h2>Record</h2><p class="small">Started on image tag <span class="mono">${esc(record.imageTag)}</span>, prompts <span class="mono">${esc(record.promptVersion ?? "not yet reported")}</span>, at ${when(record.createdAt)}. It resumes on this tag whatever tag new runs start on.</p>
+<section class="card"><h2>Record</h2><p class="small">Started on image tag <span class="mono">${esc(record.imageTag)}</span>, prompts <span class="mono">${esc(record.promptVersion ?? "not yet reported")}</span>, at ${when(record.createdAt)}. It resumes on this tag whatever tag new runs start on.</p><p class="small">${storageVersion(storageSteps)}</p>
 <h2>What it waited on</h2>${table(["Tool", "What", "Opened", "Gives up", "State", "Result"], waitRows, "Nothing yet.")}
 <h2>Its steps, each in its own container</h2><p class="small muted">Container start: from the start request to the image's first answer, timed by the Worker. Memory: the instance type the step asked for, at Cloudflare's published size. Cloudflare's container API reports neither to the Worker.</p>${table(["Step", "Image tag", "Prompts", "Started", "Ended", "Container start", "Memory", "Outcome", "Detail"], stepRows, "None yet.")}
 <h2>Its model calls</h2><p class="small muted">From the usage ledger. A resumed step replays the earlier calls from the run's record; it does not make them again.</p>${table(["At", "In step", "Task", "Model", "Status", "Input tokens", "Output tokens", "Cost"], callRows, "None yet.")}

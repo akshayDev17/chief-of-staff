@@ -7,7 +7,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { containerMemory, containerStart, EMAIL_START_TEXT, PROOF_TYPES } from "../src/objects/reply-control";
-import type { RunStepRecord } from "../src/objects/run";
+import { RUN_STEPS, type RunStepRecord } from "../src/objects/run";
 import { ENV, generateKey, serveCerts, signToken, type TestKey } from "./access-fixture";
 import { addUser } from "./objects-fixture";
 import { finished, finishedWith, openWaitIn, parked, runWith, TAG, waiting, type Agent } from "./run-fixture";
@@ -225,6 +225,22 @@ describe("the reply control", () => {
     expect(html).toContain("<th>Container start</th><th>Memory</th>");
     expect(html).toContain("Container start: from the start request to the image's first answer, timed by the Worker.");
     expect(html).toContain("Memory: the instance type the step asked for, at Cloudflare's published size. Cloudflare's container API reports neither to the Worker.");
+  });
+
+  it("shows the run object's storage version against the code's, so a release's new step shows as the version moving up one", async () => {
+    const { runId, stub } = await startedRun(asks);
+    await parked(stub);
+    const last = RUN_STEPS.length;
+    const applied = (await stub.storageSteps()).at(-1)!;
+    expect(await (await send(`${BASE}?run=${runId}`)).text()).toContain(`Storage step ${last} of ${last}, the last applied at ${applied.appliedAt.replace("T", " ").replace(/\.\d+Z$/, " UTC")}.`);
+    // One step behind, as a run parked before the release is until it wakes.
+    const row = await runInDurableObject(stub, (_run, state) => {
+      const kept = state.storage.sql.exec<{ name: string; applied_at: string }>("SELECT name, applied_at FROM _sql_schema_migrations WHERE step = ?", last).one();
+      state.storage.sql.exec("DELETE FROM _sql_schema_migrations WHERE step = ?", last);
+      return kept;
+    });
+    expect(await (await send(`${BASE}?run=${runId}`)).text()).toContain(`Storage step ${last - 1} of ${last}, the last applied at`);
+    await runInDurableObject(stub, (_run, state) => state.storage.sql.exec("INSERT INTO _sql_schema_migrations (step, name, applied_at) VALUES (?, ?, ?)", last, row.name, row.applied_at));
   });
 
   it("shows the run's model calls from the usage ledger, each with the step it fell in", async () => {
