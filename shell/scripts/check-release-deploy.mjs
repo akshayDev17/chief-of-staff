@@ -68,14 +68,20 @@ try {
     if (!isDeepStrictEqual(got, DEPLOY_ARGS)) fail(`${name}: wrangler got ${JSON.stringify(got)}`);
   }
 
-  // Without the account id it deploys nothing, rather than a Worker that
-  // cannot read Cloudflare's figures.
-  rmSync(record, { force: true });
+  // Without the account id, unset or empty as a missing GitHub secret is, it
+  // deploys nothing, rather than a Worker that cannot read Cloudflare's figures.
   const { CLOUDFLARE_ACCOUNT_ID: _, ...noAccount } = BASE;
-  const noId = spawnSync("bash", [script], { cwd: dir, encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, ...noAccount } });
-  if (noId.status === 0 || !noId.stderr.includes("CLOUDFLARE_ACCOUNT_ID")) fail("it deployed without CLOUDFLARE_ACCOUNT_ID");
-  if (existsSync(record)) fail("it called npx without CLOUDFLARE_ACCOUNT_ID");
-  console.log(`check-release-deploy: ${cases.length + 2} cases passed`);
+  const noIds = [
+    ["unset", noAccount],
+    ["empty", { ...noAccount, CLOUDFLARE_ACCOUNT_ID: "" }],
+  ];
+  for (const [name, env] of noIds) {
+    rmSync(record, { force: true });
+    const noId = spawnSync("bash", [script], { cwd: dir, encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, ...env } });
+    if (noId.status === 0 || !noId.stderr.includes("CLOUDFLARE_ACCOUNT_ID is not set")) fail(`it deployed with CLOUDFLARE_ACCOUNT_ID ${name}`);
+    if (existsSync(record)) fail(`it called npx with CLOUDFLARE_ACCOUNT_ID ${name}`);
+  }
+  console.log(`check-release-deploy: ${cases.length + 1 + noIds.length} cases passed`);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

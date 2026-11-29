@@ -27,6 +27,10 @@ if [ ! -f wrangler.release.json ]; then
   echo "release-deploy: no wrangler.release.json; write it with scripts/agent-images.mjs release-config first" >&2
   exit 1
 fi
+if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+  echo "release-deploy: CLOUDFLARE_ACCOUNT_ID is not set; set it in the production environment" >&2
+  exit 1
+fi
 
 exec npx wrangler deploy --config wrangler.release.json --tag "$TAG" --message "$TAG from ${GITHUB_SHA}" \
   --var "ACCESS_TEAM_DOMAIN:${ACCESS_TEAM_DOMAIN}" --var "ACCESS_AUD:${ACCESS_AUD}" --var "CF_ACCOUNT_ID:${CLOUDFLARE_ACCOUNT_ID}"
