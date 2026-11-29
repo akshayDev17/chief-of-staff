@@ -3,21 +3,31 @@
 Runs in a plain Python container (standard library only) on port 80, with a
 network alias for each of the five names, so the image under test reaches
 it at http://sessions.cos/ and so on exactly as it reaches the shell on
-Cloudflare. It keeps the sessions.cos contract in memory, answers a
-models.cos call with a made-up reply, and records every request it got at
-GET /recorded (on any alias) for the driver to read.
+Cloudflare. It keeps the sessions.cos contract in memory, waiting records
+included (shell/src/objects/waits.ts), answers a models.cos call with a
+made-up reply (or, when the run's question is one no fact answers, a call
+to the run's waiting tool), and records every request it got at
+GET /recorded (on any alias) for the driver to read. The driver answers a
+held wait with POST /answer {callId, result}, as the owner would.
 """
 
 import json
 import re
+import threading
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 NAMES = ("sessions.cos", "hub.cos", "vault.cos", "models.cos", "files.cos")
 SESSION_PATH = re.compile(r"^/apps/([^/]+)/users/([^/]+)/sessions(?:/([^/]+)(/events)?)?$")
+WAIT_PATH = re.compile(r"^/v1/waits(?:/([^/]+))?$")
 SESSIONS: dict[str, dict] = {}
 RECORDED: list[dict] = []
+WAITS: dict[str, dict] = {}
+ANSWERED = threading.Condition()
+# A held wait's hold: short, so a smoke run that is not answered goes cold soon.
+HOLD_S = 6
 
 # A run whose first message holds these words gets this answer from models.cos.
 REFUSALS = (
@@ -34,6 +44,28 @@ REPLY = {
     "choices": [{"index": 0, "message": {"role": "assistant", "content": "Used SQL daily for 4 years"}, "finish_reason": "stop"}],
     "usage": {"prompt_tokens": 20, "completion_tokens": 6, "total_tokens": 26},
 }
+
+
+def _reply_with(message: dict, finish: str) -> dict:
+    return {**REPLY, "choices": [{"index": 0, "message": {"role": "assistant", **message}, "finish_reason": finish}]}
+
+
+def model_reply(body: dict) -> dict:
+    """The made-up model: with a tool result in hand, the answer it carries;
+    asked a question no fact answers, or to wait for mail, a call to the
+    run's waiting tool; otherwise the fact."""
+    messages = body.get("messages") or []
+    tools = {t["function"]["name"] for t in body.get("tools") or []}
+    last = messages[-1] if messages else {}
+    if last.get("role") == "tool":
+        result = json.loads(last.get("content") or "{}")
+        return _reply_with({"content": str(result.get("answer") or result.get("code") or result.get("status"))}, "stop")
+    said = json.dumps(messages)
+    for tool, words, args in (("ask_owner", "Notice period?", {"question": "Notice period?"}), ("await_email", "verification code", {"kind": "code"})):
+        if tool in tools and words in said:
+            call = {"id": f"call_{uuid.uuid4().hex}", "type": "function", "function": {"name": tool, "arguments": json.dumps(args)}}
+            return _reply_with({"content": None, "tool_calls": [call]}, "tool_calls")
+    return REPLY
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -53,6 +85,13 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(length)) if length else {}
         if url.path == "/recorded":
             return self._send(200, RECORDED)
+        if url.path == "/waits":
+            return self._send(200, WAITS)
+        if url.path == "/answer":
+            with ANSWERED:
+                WAITS[body["callId"]]["result"] = body["result"]
+                ANSWERED.notify_all()
+            return self._send(200, {"answered": body["callId"]})
         RECORDED.append({"host": host, "method": self.command, "path": url.path, "authorization": self.headers.get("authorization"), "body": body})
         if host not in NAMES:
             return self._send(404, {"error": f"not one of the five names: {host}"})
@@ -65,10 +104,32 @@ class Handler(BaseHTTPRequestHandler):
             for words, status, kind in REFUSALS:
                 if words in said:
                     return self._send(status, {"error": {"message": f"{kind}: {words}", "type": kind, "code": status}})
-            return self._send(200, REPLY)
+            return self._send(200, model_reply(body))
+        if host == "sessions.cos" and (wait := WAIT_PATH.match(url.path)):
+            return self._waits(wait.group(1), q, body)
         if host == "sessions.cos":
             return self._sessions(url.path, q, body)
         return self._send(404, {"error": "no such route"})
+
+    # The waiting records (shell/src/objects/waits.ts), kept in memory: a
+    # held poll waits for the driver's answer, at most its waitSeconds and
+    # the hold.
+    def _waits(self, call_id: str | None, q: dict, body: dict) -> None:
+        if call_id is None and self.command == "POST":
+            wait = WAITS.setdefault(body["callId"], {**body, "opened": time.time(), "result": None})
+            hold_until = wait["opened"] + HOLD_S if wait.get("hold") else None
+            return self._send(200, {"wait": {"callId": wait["callId"], "name": wait["name"], "state": "open" if wait["result"] is None else "answered", "holdUntil": hold_until, "timeoutAt": "2026-12-06T10:00:00.000Z", "nextStep": "stop"}})
+        wait = WAITS.get(call_id or "")
+        if not wait or self.command != "GET":
+            return self._send(404, {"error": "no such wait"})
+        hold_until = wait["opened"] + HOLD_S if wait.get("hold") else 0
+        deadline = min(time.time() + float(q.get("waitSeconds", 0)), hold_until)
+        with ANSWERED:
+            while wait["result"] is None and time.time() < deadline:
+                ANSWERED.wait(timeout=deadline - time.time())
+        if wait["result"] is not None:
+            return self._send(200, {"closed": True, "result": wait["result"]})
+        return self._send(200, {"closed": False, "holding": time.time() < hold_until})
 
     # sessions.cos's routes (shell/src/objects/sessions.ts), kept in memory.
     def _sessions(self, path: str, q: dict, body: dict) -> None:

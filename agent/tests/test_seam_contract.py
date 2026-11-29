@@ -43,7 +43,7 @@ def test_what_the_server_sends_has_the_examples_shape(monkeypatch):
     monkeypatch.setenv("COS_IMAGE_TAG", "agent-v0.1.0-1")
     store = FakeSessionStore()
     llm = ScriptedLlm(model="scripted", script=["Used SQL daily for 4 years", refused_by_models_cos("budget_spent")])
-    client = TestClient(make_app(store.client(), {"proof": lambda: make_proof_agent(llm)}))
+    client = TestClient(make_app(store.client(), {"proof": lambda client: make_proof_agent(client, llm)}))
 
     assert keys(client.get("/v1/info").json()) == keys(example("info"))
     start = example("run-start.request")

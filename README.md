@@ -28,11 +28,19 @@ file and version, so a component's CI job sees only its own changes:
   It keeps the owner-cost meter on every account: each run's container
   seconds by size, at Cloudflare's published prices, on Platform Usage and
   Admin · Users (see `shell/src/meter/README.md`).
-  It holds the Durable Objects: each user's `Chief`, each run's `Run` with
-  the run's record and its ADK session, served to the run's container as
-  `sessions.cos`, and the one `Owner`, each upgrading its own storage (see
-  `shell/src/objects/README.md`). Each user's files go in R2 under that
-  user's own prefix, sealed with that user's own key (`shell/src/files.ts`).
+  It holds the Durable Objects: each user's `Chief` with the user's waiting
+  list, each run's `Run` with the run's record, its ADK session and its
+  waiting records, served to the run's container as `sessions.cos`, and the
+  one `Owner`, each upgrading its own storage; a parked run resumes by itself
+  in a new container on the image tag it started on when its answer, its
+  mail or its timeout comes; and Admin · Runs, M3's reply control (see
+  `shell/src/objects/README.md`). A mail from any source wakes the run
+  waiting for it (`shell/src/mail/`); one source, Cloudflare Email Routing
+  to the Worker's email handler, is built but not set up: no app address or
+  Email Routing is configured in M3, and the live email check is M6 step 10,
+  by the route T117 chooses. Each user's files go in
+  R2 under that user's own prefix, sealed with that user's own key
+  (`shell/src/files.ts`).
   D1 migrations are in `shell/migrations/`. Managed with
   npm 11 (pinned in `packageManager`); `package-lock.json` pins every
   dependency with integrity hashes. Version in `shell/package.json`.
@@ -289,7 +297,8 @@ environment `production` (the shell's `CLOUDFLARE_API_TOKEN` and
    previous tag: schema, then Worker, then image;
 6. checks the new tag live on that Worker version (a check another version
    ran fails) and only then points new runs at it (`agent_image_releases`),
-   and creates a GitHub release with the tag.
+   retires the tags no run needs any more (below), and creates a GitHub
+   release with the tag.
 
 **A live check** (`node scripts/agent-images.mjs check <tag> <run url> [worker tag]`) is
 how a pipeline sees the deployed Worker serve an image, with every app path
@@ -313,10 +322,18 @@ rollback steps further back, never forward to the tag just rolled back
 from, and is refused once no release came before the current tag. The newer
 tag stays kept, so a run that started on it still resumes on it.
 
-**Retiring a tag** (setting `retired_at`, then deleting it from the
-registry with `wrangler containers images delete`) waits until no parked run
-uses it (T22). Until then it is in every release's map; deleting a tag a
-Worker version still names breaks that version's starts and its rollback.
+**Retiring a tag** (`node scripts/agent-images.mjs retire`, run by each
+image release after it points new runs at the new tag) sets `retired_at` on
+every kept tag that is neither the current one, nor the previous one (a
+rollback's target), nor one an unfinished run uses: each `Run` object writes
+its run and tag to D1's `agent_runs` when it begins and marks it finished
+when it ends (migration 0021), since a parked run resumes on the tag it
+started on (T22). Every wait has a timeout, the longest three weeks, so a
+tag is retired at most that long after it stops being the newest. A retired
+tag leaves the image map of the next Worker release. It stays in the
+registry, since the Worker versions already deployed, rollback targets
+among them, still name it; deleting it (`wrangler containers images delete`)
+breaks their starts and is not done.
 
 **What it costs to run** (Cloudflare's pricing page, updated 2026-11-13, a
 docs figure): a container is billed only while it runs, "for every 10ms that
@@ -333,6 +350,20 @@ for a few seconds, and a release runs three, well inside the included hours.
 Images in the registry are not billed (50 GB per account). With the internet
 switched off, a container's traffic goes only to the five names, inside
 Cloudflare: no egress.
+
+**A run that waits** runs no container while it waits: its `Run` object
+sleeps until its one alarm (its timeout) or an answer wakes it, and each
+resume is one more `basic` container for the seconds its step takes. A proof
+run from Admin · Runs is one or two model calls on the user's own OpenRouter
+key, through the model proxy and its budget stop, and a few seconds of
+`basic` per step; the one that holds its container for the answer holds it
+at most the hold time (L17, 10 minutes: about half a cent at the rates
+above). No mail source is set up in M3, so mail costs nothing here. The one
+built, Cloudflare Email Routing, is "Available on Free and Paid plans"
+(developers.cloudflare.com/email-routing/, read 2026-11-29) if T117 chooses
+it; its pages do not say how the Worker's email handler is billed, and
+counted as a Worker request, a few test mails would sit far inside Workers
+Paid's 10 million requests a month.
 
 ### Secret scan
 

@@ -5,6 +5,7 @@
 //   releaseConfig(raw, kept, accountId) -> config   wrangler.jsonc with the image map
 //   seamsRefused(kept, accepted) -> KeptImage[]      kept tags this Worker would not speak
 //   previousRelease(pointers) -> tag | null          a rollback's target
+//   tagsToRetire(kept, pointers, inUse) -> tags      kept tags nothing needs any more
 //   isImageTag(tag) / isRunUrl(url)                  what the pipelines may write into SQL
 //
 // The image map. With Cloudflare's `durable_object` scheduling, the images a
@@ -79,4 +80,18 @@ export function previousRelease(pointers: readonly ImagePointer[]): string | nul
   const at = current === undefined ? -1 : released.indexOf(current);
   if (at < 0) return null;
   return released.slice(at + 1).find((t) => t !== current) ?? null;
+}
+
+// The kept tags that can be retired (T22): neither the one new runs start
+// on, nor the previous one (a rollback's target), nor one an unfinished run
+// uses (`inUse`, from agent_runs: a parked run resumes on the tag it started
+// on). Every wait has a timeout, the longest three weeks, so a tag is
+// retired at most that long after it stops being the newest. A retired tag
+// leaves the image map of the next Worker release; the Worker versions
+// already deployed keep it, so its image stays in the registry.
+export function tagsToRetire(kept: readonly KeptImage[], pointers: readonly ImagePointer[], inUse: ReadonlySet<string>): string[] {
+  // Before the first release, a kept tag is the one being released.
+  if (!pointers.length) return [];
+  const keep = new Set([pointers[0]?.tag, previousRelease(pointers)].filter((t): t is string => typeof t === "string"));
+  return kept.map((k) => k.tag).filter((tag) => !keep.has(tag) && !inUse.has(tag));
 }

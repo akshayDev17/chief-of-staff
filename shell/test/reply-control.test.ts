@@ -1,0 +1,245 @@
+// Admin · Runs, M3's reply control (src/objects/reply-control.ts), through
+// the Worker with Access: the signed-in user's app mail address, starting
+// proof runs, a parked run's question answered once and a second answer
+// changing nothing, the run's record (its waits, its steps and their image
+// tags, its model calls), and the refusals.
+import { env, runInDurableObject } from "cloudflare:test";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import worker from "../src/index";
+import { EMAIL_START_TEXT, PROOF_TYPES } from "../src/objects/reply-control";
+import { ENV, generateKey, serveCerts, signToken, type TestKey } from "./access-fixture";
+import { addUser } from "./objects-fixture";
+import { finished, finishedWith, openWaitIn, parked, runWith, TAG, waiting, type Agent } from "./run-fixture";
+import { userFor } from "./test-plugin";
+
+const BASE = "https://shell.test/chief-of-staff/admin/runs";
+let key: TestKey;
+let userId: string;
+
+beforeAll(async () => {
+  key = await generateKey("kid-reply-control");
+});
+beforeEach(async () => {
+  userId = (await userFor("test-sub")).id;
+});
+afterEach(() => vi.restoreAllMocks());
+
+const send = async (url: string, init: RequestInit = {}, token = true): Promise<Response> => {
+  serveCerts(() => [key]);
+  const headers = new Headers(init.headers);
+  if (token) headers.set("cf-access-jwt-assertion", await signToken(key));
+  return worker.fetch(new Request(url, { ...init, headers, redirect: "manual" }), { ...env, ...ENV });
+};
+const post = (fields: Record<string, string>, headers: Record<string, string> = {}) =>
+  send(BASE, { method: "POST", body: new URLSearchParams(fields), headers: { "content-type": "application/x-www-form-urlencoded", origin: "https://shell.test", ...headers } });
+
+const release = (tag = TAG) =>
+  env.DB.batch([
+    env.DB.prepare("INSERT OR IGNORE INTO agent_images (tag, digest, seam, prompts, commit_sha, pushed_at) VALUES (?, ?, 1, 'prompts-v1', 'abc', '2026-11-29T00:00:00Z')").bind(tag, `sha256:${tag}`),
+    env.DB.prepare("INSERT INTO agent_image_releases (tag, kind, at, by) VALUES (?, 'release', '2026-11-29T00:00:00Z', 'https://github.com/o/r/actions/runs/1')").bind(tag),
+  ]);
+
+// A run of the signed-in user started through their Chief, with the stand-in
+// container attached to its object before its alarm takes the first step.
+async function startedRun(agent: Agent, type: string = PROOF_TYPES.ask) {
+  const runId = crypto.randomUUID();
+  const { stub } = await runWith(agent, {}, { userId, runId });
+  const uuid = vi.spyOn(crypto, "randomUUID").mockReturnValue(runId as ReturnType<typeof crypto.randomUUID>);
+  await env.CHIEF.getByName(userId).startRun({ userId, type, imageTag: TAG, text: "A form asks: \"Notice period?\" Facts: \"Speaks French\"." });
+  uuid.mockRestore();
+  return { runId, stub };
+}
+
+const asks: Agent = async (body, run) => {
+  if (body.start) {
+    await openWaitIn(run, { callId: "adk-q", name: "ask_owner", args: { question: "Notice period?" } });
+    return waiting("adk-q");
+  }
+  return finishedWith(String((body.resume as { response: { answer: string } }).response.answer));
+};
+
+describe("the reply control", () => {
+  it("opens on a page that says what it does, with the proof runs to start and no runs yet", async () => {
+    const response = await send(BASE);
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain("<title>Runs · Admin · Chief of staff</title>");
+    expect(html).toContain("Start a proof run");
+    expect(html).toContain("Hold the container open for my answer for 10 minutes first");
+    expect(html).toContain("A run that waits for an email needs your app mail address first");
+    expect(html).toContain("<h2>Your runs</h2><p class=\"small muted\">None yet.</p>");
+  });
+
+  it("keeps the signed-in user's app mail address, one user's only", async () => {
+    expect((await post({ action: "add-address", address: "Cos@App.example" })).status).toBe(303);
+    let html = await (await send(BASE)).text();
+    expect(html).toContain("cos@app.example");
+    expect(html).toContain("Waits for an email");
+    const other = await addUser();
+    await env.DB.prepare("INSERT INTO app_mail_addresses (address, user_id, added_at) VALUES ('taken@app.example', ?, '2026-11-29T00:00:00Z')").bind(other).run();
+    const taken = await post({ action: "add-address", address: "taken@app.example" });
+    expect(taken.status).toBe(400);
+    expect(await taken.text()).toContain("That address delivers to another user.");
+    expect((await post({ action: "add-address", address: "not an address" })).status).toBe(400);
+    expect((await post({ action: "remove-address", address: "cos@app.example" })).status).toBe(303);
+    html = await (await send(BASE)).text();
+    expect(html).not.toContain("cos@app.example");
+    expect(await env.DB.prepare("SELECT user_id FROM app_mail_addresses WHERE address = 'taken@app.example'").first()).toEqual({ user_id: other });
+  });
+
+  it("says so when no image is released, and starts nothing", async () => {
+    const refused = await post({ action: "start", kind: "ask", question: "Notice period?", facts: "Speaks French" });
+    expect(refused.status).toBe(400);
+    expect(await refused.text()).toContain("No agent image is released yet, so no run can start.");
+    expect(await env.CHIEF.getByName(userId).runs(userId)).toEqual([]);
+  });
+
+  it("starts each proof run on the current tag with what the form says, and shows a run whose first step failed", async () => {
+    await release();
+    const ask = await post({ action: "start", kind: "hot", question: "Notice period?", facts: "Used SQL daily for 4 years\nSpeaks French", timeout: "2" });
+    expect(ask.status).toBe(303);
+    const location = ask.headers.get("location")!;
+    expect(location).toMatch(/\?run=[0-9a-f-]{36}&said=started$/);
+    const runId = new URL(location).searchParams.get("run")!;
+    const run = env.RUN.getByName(`${userId}/${runId}`);
+    expect(await run.record()).toMatchObject({ type: PROOF_TYPES.hot, imageTag: TAG, waitTimeoutSeconds: 120 });
+    // The test Worker has no container: the first step fails and the run ends.
+    await finished(run);
+    const page = await (await send(location)).text();
+    expect(page).toContain("Finished, its last step failed: AgentNotReady: this object has no container attached.");
+    expect(page).toContain("Asks you, holding the container");
+
+    await post({ action: "add-address", address: "cos@app.example" });
+    const email = await post({ action: "start", kind: "email", from: "Owner@Example.com example.org", subject: "test code" });
+    expect(email.status).toBe(303);
+    const emailRun = env.RUN.getByName(`${userId}/${new URL(email.headers.get("location")!).searchParams.get("run")}`);
+    expect(await emailRun.record()).toMatchObject({ type: PROOF_TYPES.email, mail: { from: ["owner@example.com", "example.org"], subject: "test code" } });
+    expect((await emailRun.steps())[0] ?? { kind: "start" }).toMatchObject({ kind: "start" });
+    const startText = await runInDurableObject(emailRun, (_, state) => state.storage.sql.exec<{ start_text: string }>("SELECT start_text FROM run").one().start_text);
+    expect(startText).toBe(EMAIL_START_TEXT);
+  });
+
+  it("refuses a proof run the form cannot make", async () => {
+    await release();
+    for (const [fields, words] of [
+      [{ kind: "ask", question: "" }, "The question is 1 to 300 characters."],
+      [{ kind: "ask", question: "q", timeout: "0" }, "Give up after a whole number of minutes"],
+      [{ kind: "email", from: "owner@example.com" }, "Add your app mail address first"],
+      [{ kind: "fax" }, "Choose a kind of proof run."],
+    ] as const) {
+      const response = await post({ action: "start", ...fields });
+      expect(response.status).toBe(400);
+      expect(await response.text()).toContain(words);
+    }
+    await post({ action: "add-address", address: "cos@app.example" });
+    expect(await (await post({ action: "start", kind: "email", from: "nobody" })).text()).toContain("The senders: &quot;nobody&quot; is not an email address or a domain.");
+  });
+
+  it("answers a parked run's question once: it resumes in a new container on its own tag and finishes; the same answer again changes nothing", async () => {
+    const { runId, stub } = await startedRun(asks);
+    await parked(stub);
+    const runPage = `${BASE}?run=${runId}`;
+    let html = await (await send(runPage)).text();
+    expect(html).toContain("<h2>It asks you</h2>");
+    expect(html).toContain("Your answer to “Notice period?”");
+    expect(html).toContain("If no answer comes by");
+    expect(html).toContain("the run stops, unanswered");
+    expect(html).not.toContain('http-equiv="refresh"');
+    const home = await (await send(BASE)).text();
+    expect(home).toContain("asks: “Notice period?”");
+
+    const answered = await post({ action: "answer", run: runId, call: "adk-q", answer: "one month" });
+    expect(answered.headers.get("location")).toBe(`https://shell.test/chief-of-staff/admin/runs?run=${runId}&said=answered`);
+    await finished(stub);
+    html = await (await send(answered.headers.get("location")!)).text();
+    expect(html).toContain("Finished, saying: “one month”.");
+    expect(html).toContain("answered; delivered in a new container");
+    expect(html).toContain(`1. start</td><td data-l="Image tag" class="mono nowrap">${TAG}`);
+    expect(html).toContain(`2. resume <span class="mono">adk-q</span></td><td data-l="Image tag" class="mono nowrap">${TAG}`);
+    // A finished run's page no longer says the answer is on its way.
+    expect(html).not.toContain("this page refreshes until it does");
+
+    const again = await post({ action: "answer", run: runId, call: "adk-q", answer: "one month" });
+    expect(again.headers.get("location")).toContain("said=already");
+    expect(await (await send(again.headers.get("location")!)).text()).toContain("That question was already answered, so this answer changed nothing.");
+    expect(await stub.steps()).toHaveLength(2);
+  });
+
+  it("asks nothing for a run that finished with its question still open, and an answer to it changes nothing", async () => {
+    const { runId, stub } = await startedRun(async (_body, run) => {
+      await openWaitIn(run, { callId: "adk-q", name: "ask_owner", args: { question: "Notice period?" } });
+      return { outcome: "failed", error: { kind: "agent_error", message: "the reply was lost" } };
+    });
+    await finished(stub);
+    const html = await (await send(`${BASE}?run=${runId}`)).text();
+    expect(html).not.toContain("<h2>It asks you</h2>");
+    expect(html).not.toContain("Deliver again");
+    expect(html).toContain("ended: the run finished before it was answered");
+    const late = await post({ action: "answer", run: runId, call: "adk-q", answer: "one month" });
+    expect(late.status).toBe(303);
+    expect(late.headers.get("location")).toContain("said=ended");
+    const latePage = await (await send(late.headers.get("location")!)).text();
+    expect(latePage).toContain("The run finished before this was answered, so the answer changed nothing.");
+    expect(latePage).not.toContain("already answered");
+    expect((await stub.waits())[0]).toMatchObject({ state: "ended", result: { status: "run_finished" } });
+  });
+
+  it("shows an answer the run finished before taking as never delivered, with no Deliver again and none due", async () => {
+    const { runId, stub } = await startedRun(async (_body, run) => {
+      await openWaitIn(run, { callId: "adk-q", name: "ask_owner", args: { question: "Notice period?" } });
+      await run.answer("adk-q", { status: "answered", answer: "one month" }, "reply");
+      return { outcome: "failed", error: { kind: "agent_error", message: "the reply was lost" } };
+    });
+    await finished(stub);
+    expect((await stub.waits())[0]).toMatchObject({ state: "answered", deliveredAt: null, nextDeliveryAt: null });
+    const html = await (await send(`${BASE}?run=${runId}`)).text();
+    expect(html).toContain("answered; never delivered: the run finished first");
+    expect(html).not.toContain("delivery due");
+    expect(html).not.toContain("Deliver again");
+    const again = await post({ action: "deliver-again", run: runId, call: "adk-q" });
+    expect(again.status).toBe(400);
+    expect((await stub.waits())[0]!.nextDeliveryAt).toBeNull();
+  });
+
+  it("refreshes a run's page while a step is under way", async () => {
+    let release_: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => (release_ = resolve));
+    const { runId, stub } = await startedRun(async () => {
+      await held;
+      return finishedWith("done");
+    });
+    expect(await (await send(`${BASE}?run=${runId}`)).text()).toContain('http-equiv="refresh"');
+    release_();
+    await finished(stub);
+    expect(await (await send(`${BASE}?run=${runId}`)).text()).not.toContain('http-equiv="refresh"');
+  });
+
+  it("shows the run's model calls from the usage ledger, each with the step it fell in", async () => {
+    const { runId, stub } = await startedRun(asks);
+    await parked(stub);
+    const [step] = await stub.steps();
+    await env.DB.prepare(
+      "INSERT INTO model_calls (user_id, at, task, run_id, provider, model, region, plugin_version, status, fallback, input_tokens, output_tokens, duration_ms, cost_usd) VALUES (?, ?, 'match', ?, 'openrouter', 'made-up/model', 'global', 'v1', 200, 0, 120, 8, 900, 0.000042)",
+    )
+      .bind(userId, step!.startedAt, runId)
+      .run();
+    const html = await (await send(`${BASE}?run=${runId}`)).text();
+    expect(html).toContain('<td data-l="In step">1</td><td data-l="Task" class="mono nowrap">match</td><td data-l="Model" class="mono">made-up/model</td>');
+    expect(html).toContain("$0.000042");
+  });
+
+  it("serves only the signed-in user's own runs, and refuses a post from another site or with no sign-in", async () => {
+    const other = await addUser();
+    const theirs = await runWith(asks, {}, { userId: other });
+    await theirs.begin();
+    await parked(theirs.stub);
+    expect((await send(`${BASE}?run=${theirs.runId}`)).status).toBe(404);
+    expect((await post({ action: "answer", run: theirs.runId, call: "adk-q", answer: "x" })).status).toBe(400);
+    expect((await theirs.stub.waits())[0]!.state).toBe("open");
+    expect((await send(`${BASE}?run=not-a-run`)).status).toBe(404);
+    expect((await post({ action: "start", kind: "ask" }, { origin: "https://elsewhere.example" })).status).toBe(403);
+    expect((await post({ action: "delete" })).status).toBe(400);
+    expect((await send(BASE, {}, false)).status).toBe(403);
+    expect((await send(BASE, { method: "PUT" })).status).toBe(405);
+  });
+});

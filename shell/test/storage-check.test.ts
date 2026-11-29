@@ -7,6 +7,7 @@ import worker from "../src/index";
 import { RUN_STEPS, runObjectName, STORAGE_CHECK_USER_PREFIX } from "../src/objects/run";
 import { answerStorageCheck, readStorageCheck } from "../src/objects/storage-check";
 import { ENV, generateKey, serveCerts, signToken, type TestKey } from "./access-fixture";
+import { addUser } from "./objects-fixture";
 import { dumpEveryTable } from "./test-plugin";
 
 const BASE = "https://shell.test/chief-of-staff/admin/checks/run-storage";
@@ -89,7 +90,7 @@ describe("the run storage check", () => {
   });
 
   it("accepts only its own test runs' ids", async () => {
-    const realUser = crypto.randomUUID();
+    const realUser = await addUser();
     const runId = crypto.randomUUID();
     await env.RUN.getByName(runObjectName(realUser, runId)).begin({ userId: realUser, runId, type: "proof", imageTag: "agent-v0.1.0-7" });
     expect((await send(`${BASE}?user=${realUser}&run=${runId}`)).status).toBe(400);

@@ -9,7 +9,14 @@ internet. Checks, against the real image:
 - /v1/check reaches all five names and nothing outside them;
 - a proof run makes its one model call through models.cos, by task, with no
   key, keeps its record in sessions.cos, and finishes with the reply;
-- a call models.cos refuses ends the step failed, and is never retried.
+- a call models.cos refuses ends the step failed, and is never retried;
+- a proof run whose question no fact answers opens an ask_owner wait with
+  sessions.cos and parks after one model call; resumed with the answer, it
+  finishes with it, the earlier call not made again;
+- held for an answer (proof_hot), it takes an answer given during the hold
+  and finishes in the same step;
+- an email proof run opens an await_email wait and finishes with the code
+  its resume delivers.
 
 Exits non-zero on the first thing that is not so. Usage:
   python drive.py <expected image tag>
@@ -17,6 +24,7 @@ Exits non-zero on the first thing that is not so. Usage:
 
 import json
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -79,6 +87,64 @@ def main(tag: str) -> None:
         recorded = call("GET", "http://models.cos/recorded")
         asked = [r for r in recorded if r["path"] == "/v1/chat/completions" and words in json.dumps(r["body"])]
         expect(len(asked) == 1, f"{kind}: the call is never asked again", len(asked))
+
+    waits(tag)
+
+
+def model_calls_since(before: int) -> list[dict]:
+    recorded = call("GET", "http://models.cos/recorded")
+    return [r for r in recorded[before:] if r["host"] == "models.cos" and r["path"] == "/v1/chat/completions"]
+
+
+def recorded_count() -> int:
+    return len(call("GET", "http://models.cos/recorded"))
+
+
+def resume_of(run: dict, waiting: dict, response: dict) -> dict:
+    return {"seam": 1, "run": run, "resume": {"invocation_id": waiting["invocation_id"], "call_id": waiting["call_id"], "name": waiting["name"], "response": response}}
+
+
+def waits(tag: str) -> None:
+    question = 'A form asks: "Notice period?" Facts: "Used SQL daily for 4 years"; "Speaks French".'
+
+    # Cold: one model call, the wait opened, the run parked.
+    run = {"id": "run-smoke-ask", "user": "user-smoke", "type": "proof"}
+    before = recorded_count()
+    parked = call("POST", f"{AGENT}/v1/run", {"seam": 1, "run": run, "start": {"text": question}})
+    expect(parked["outcome"] == "waiting" and parked["waiting"]["name"] == "ask_owner", "a question no fact answers parks on ask_owner", parked)
+    expect(parked["waiting"]["args"] == {"question": "Notice period?"}, "ask_owner names the form's question", parked["waiting"])
+    expect(len(model_calls_since(before)) == 1, "the run parks after one model call", model_calls_since(before))
+    opened = call("GET", "http://sessions.cos/waits").get(parked["waiting"]["call_id"])
+    expect(opened is not None and opened["name"] == "ask_owner" and opened["invocationId"] == parked["waiting"]["invocation_id"], "the tool opened the call's waiting record", opened)
+
+    before = recorded_count()
+    finished = call("POST", f"{AGENT}/v1/run", resume_of(run, parked["waiting"], {"status": "answered", "answer": "one month"}))
+    expect(finished["outcome"] == "finished" and finished["text"] == "one month", "resumed with the answer, it finishes with it", finished)
+    expect(len(model_calls_since(before)) == 1, "the resume makes one new call, not the earlier one again", model_calls_since(before))
+
+    # Hot: the answer comes during the hold, in the same step.
+    hot_run = {"id": "run-smoke-hot", "user": "user-smoke", "type": "proof_hot"}
+    replies: list[dict] = []
+    step = threading.Thread(target=lambda: replies.append(call("POST", f"{AGENT}/v1/run", {"seam": 1, "run": hot_run, "start": {"text": question}})))
+    step.start()
+    deadline = time.monotonic() + 60
+    held = None
+    while held is None and time.monotonic() < deadline:
+        held = next((w for w in call("GET", "http://sessions.cos/waits").values() if w.get("hold") and w["result"] is None), None)
+        time.sleep(0.2)
+    expect(held is not None, "the held run opened its wait with hold", held)
+    call("POST", "http://sessions.cos/answer", {"callId": held["callId"], "result": {"status": "answered", "answer": "two weeks"}})
+    step.join(timeout=60)
+    expect(replies and replies[0]["outcome"] == "finished" and replies[0]["text"] == "two weeks", "an answer during the hold reaches the live container, and the run finishes in the same step", replies)
+
+    # Email: the wait opened with its kind, the code delivered on resume.
+    mail_run = {"id": "run-smoke-mail", "user": "user-smoke", "type": "proof_email"}
+    waiting = call("POST", f"{AGENT}/v1/run", {"seam": 1, "run": mail_run, "start": {"text": "Wait for the email with your verification code, then reply with the code."}})
+    expect(waiting["outcome"] == "waiting" and waiting["waiting"]["name"] == "await_email" and waiting["waiting"]["args"] == {"kind": "code"}, "an email proof run waits on await_email for a code", waiting)
+    mail = {"status": "received", "code": "4821", "from": "owner@example.com", "received_at": "2026-11-29T10:05:00.000Z"}
+    done = call("POST", f"{AGENT}/v1/run", resume_of(mail_run, waiting["waiting"], mail))
+    expect(done["outcome"] == "finished" and done["text"] == "4821", "the email proof run finishes with the code", done)
+    expect(done["image"] == tag, "every reply names the image's tag", done)
 
 
 if __name__ == "__main__":

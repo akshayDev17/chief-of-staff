@@ -11,12 +11,14 @@ import { handleProviders, isProvidersPath } from "./providers/page";
 import { handleTaskModels, isTaskModelsPath } from "./models/picker-page";
 import { handleBudgets } from "./proxy/budgets-page";
 import { handleUsage, isUsagePath } from "./models/usage-page";
-import { ADD_MODEL_PATH, BUDGETS_PATH, HEALTH_PATH, isAppPath, isHomePath, PRICE_TABLE_PATH, PROVIDERS_PATH, STORAGE_CHECK_PATH } from "./paths";
+import { ADD_MODEL_PATH, BUDGETS_PATH, HEALTH_PATH, isAppPath, isHomePath, PRICE_TABLE_PATH, PROVIDERS_PATH, REPLY_CONTROL_PATH, STORAGE_CHECK_PATH } from "./paths";
 import { userFromAccess } from "./users";
 import type { Chief } from "./objects/chief";
 import type { Owner } from "./objects/owner";
 import { runObjectName, type Run } from "./objects/run";
 import { handleStorageCheck } from "./objects/storage-check";
+import { handleReplyControl } from "./objects/reply-control";
+import { takeRoutedMail } from "./mail/routed";
 import { checkInRunObject, runNextImageCheck } from "./agent/image-checks";
 import { HOST_READ_CRON } from "./crons";
 import { endStrandedContainerRuns } from "./meter/container-runs";
@@ -145,6 +147,13 @@ export default {
     if (url.pathname === STORAGE_CHECK_PATH) {
       return handleStorageCheck(request, env);
     }
+    // Owner only, behind the Access check above: M3's reply control (T22),
+    // the signed-in user's own proof runs, their answers and their records.
+    if (url.pathname === REPLY_CONTROL_PATH) {
+      const user = await userFromAccess(env.DB, claims, new Date());
+      if (!user) return accessDenied();
+      return handleReplyControl(request, env, { userId: user.id });
+    }
     // Owner only: behind the Cloudflare Access check above (T15).
     if (url.pathname === PRICE_TABLE_PATH && request.method === "GET") {
       const snapshot = await currentSnapshot(env.DB);
@@ -189,5 +198,12 @@ export default {
     }
     const { results } = await refreshPrices({ db: env.DB, fetcher: fetch, now, daily: true });
     console.log(`price refresh: ${JSON.stringify(results)}`);
+  },
+
+  // Mail sent to an address the app owns, which Cloudflare Email Routing
+  // hands to this Worker (src/mail/routed.ts): it wakes the address's user's
+  // waiting run that expects it, or is dropped unstored.
+  async email(message: ForwardableEmailMessage, env: Env): Promise<void> {
+    await takeRoutedMail(message, env);
   },
 } satisfies ExportedHandler<Env>;

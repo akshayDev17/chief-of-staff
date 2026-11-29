@@ -3,7 +3,8 @@
 //
 //   answerModels(request, props, deps) -> Response     models.cos
 //   answerSessions(request, props, run) -> Response    sessions.cos
-//   answerNotYet(name, request, props) -> Response     hub.cos, vault.cos, files.cos
+//   answerFiles(request, props, files) -> Response     files.cos
+//   answerNotYet(name, request, props) -> Response     hub.cos, vault.cos
 //
 // Every name answers GET /v1/ping with itself and its run (the image's
 // /v1/check). A run with no user (an image check) gets nothing else.
@@ -20,17 +21,32 @@
 // `model`, `models`, `route`, `provider` and `plugins` are the shell's.
 // Streamed calls are not served yet (T118 makes them honest first).
 //
-// sessions.cos: the run's ADK session, kept and served by its own `Run`
-// object (`Run.sessions`, src/objects/sessions.ts, whose header is the
+// sessions.cos: the run's ADK session, and its waiting records and effect
+// keys, kept and served by its own `Run` object (`Run.sessions`;
+// src/objects/sessions.ts and src/objects/waits.ts, whose headers are the
 // contract), reached by the object id in the props, so the container's
 // requests reach that run's object and no other; the object answers only for
 // its run's own user.
+//
+// files.cos: the run's browser state (T22), one opaque blob per run, kept in
+// R2 under the run's user's own prefix and sealed with that user's own key
+// (src/files.ts), at users/<user>/browser-state/<run>. A browser run's
+// container saves it before it stops to wait and restores it first on every
+// cold resume (src/agent/container.ts), and the run deletes it whenever it
+// ends (src/objects/run.ts finish):
+//   PUT /v1/browser-state  <bytes>  -> 200 {saved: <bytes>} | 400
+//   GET /v1/browser-state           -> 200 <bytes> | 404
+// The bucket is the optional binding FILES: until one is bound (the
+// Cloudflare account has none yet), and without the vault key, files.cos
+// refuses with 503 and says which is missing.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { callTask, taskById } from "../models/tasks";
 import type { PluginRegistry } from "../proxy/plugin";
 import type { CallOutcome } from "../proxy/proxy";
+import { browserStateKey, getUserFile, putUserFile, type FileStore } from "../files";
 import { readProviderPlugins, type ProvidersEnv } from "../providers/index";
+import { importVaultKey } from "../vault";
 import type { Run } from "../objects/run";
 import type { CosName, CosProps } from "./names";
 
@@ -41,6 +57,8 @@ export interface CosEnv extends ProvidersEnv {
   DB: D1Database;
   // The `Run` objects, one per run (src/objects/run.ts).
   RUN: DurableObjectNamespace<Run>;
+  // The users' files (src/files.ts): not bound until the account has a bucket.
+  FILES?: R2Bucket;
 }
 
 const json = (body: unknown, status = 200): Response => Response.json(body, { status });
@@ -114,11 +132,42 @@ export async function answerSessions(request: Request, props: CosProps, run: Run
   return run.sessions(request);
 }
 
+const BROWSER_STATE = "/v1/browser-state";
+export const MAX_BROWSER_STATE_BYTES = 10 * 1024 * 1024;
+
+// The file store files.cos keeps the run's files in, or why it has none.
+export async function readFileStore(env: Pick<CosEnv, "DB" | "FILES" | "VAULT_KEY">): Promise<FileStore | string> {
+  if (!env.FILES) return "no R2 bucket is bound as FILES, so files.cos keeps no files yet";
+  if (!env.VAULT_KEY?.trim()) return "the vault key VAULT_KEY is not set, so files.cos cannot seal a file";
+  return { bucket: env.FILES, db: env.DB, vaultKey: await importVaultKey(env.VAULT_KEY) };
+}
+
+export async function answerFiles(request: Request, props: CosProps, files: () => Promise<FileStore | string>, now: Date = new Date()): Promise<Response> {
+  if (isPing(request)) return ping("files.cos", props);
+  const path = new URL(request.url).pathname;
+  if (path !== BROWSER_STATE) return refuse(404, "not_found", `files.cos has no ${request.method} ${path}`);
+  if (!props.user) return refuse(403, "no_user", "this run belongs to no user, so it keeps no files");
+  const store = await files();
+  if (typeof store === "string") return refuse(503, "no_file_store", store);
+  const key = browserStateKey(props.user, props.run);
+  if (request.method === "PUT") {
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    if (!bytes.byteLength || bytes.byteLength > MAX_BROWSER_STATE_BYTES) return refuse(400, "bad_request", `a browser state is 1 to ${MAX_BROWSER_STATE_BYTES} bytes`);
+    await putUserFile(store, props.user, key, bytes, now);
+    return json({ saved: bytes.byteLength });
+  }
+  if (request.method === "GET") {
+    const bytes = await getUserFile(store, props.user, key);
+    if (!bytes) return refuse(404, "no_browser_state", "this run has saved no browser state");
+    return new Response(bytes, { headers: { "content-type": "application/octet-stream" } });
+  }
+  return refuse(405, "method_not_allowed", "use GET or PUT");
+}
+
 // The names no run uses yet: each answers its ping, and says what it is for.
-const NOT_YET: Record<"hub.cos" | "vault.cos" | "files.cos", string> = {
+const NOT_YET: Record<"hub.cos" | "vault.cos", string> = {
   "hub.cos": "the user's knowledge hub",
   "vault.cos": "a credential, at the moment it is typed",
-  "files.cos": "the user's files",
 };
 
 export function answerNotYet(name: keyof typeof NOT_YET, request: Request, props: CosProps): Response {
@@ -152,7 +201,7 @@ export class VaultCos extends WorkerEntrypoint<CosEnv, CosProps> {
 }
 
 export class FilesCos extends WorkerEntrypoint<CosEnv, CosProps> {
-  override fetch(request: Request): Response {
-    return answerNotYet("files.cos", request, this.ctx.props);
+  override fetch(request: Request): Promise<Response> {
+    return answerFiles(request, this.ctx.props, () => readFileStore(this.env));
   }
 }

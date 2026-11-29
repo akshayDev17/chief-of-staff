@@ -6,11 +6,13 @@
 //   userFileKey(userId, kind, name)                        -> "users/<userId>/<kind>/<name>"
 //   putUserFile(store, userId, key, bytes, now)            -> writes the sealed file
 //   getUserFile(store, userId, key)                        -> the file's bytes, or undefined
+//   deleteUserFile(bucket, userId, key)                    -> removes the file, if there is one
+//   browserStateKey(userId, runId)                         -> a run's saved browser state (files.cos)
 //
 // A key outside the user's own prefix is refused, so code serving one user
-// cannot name another's file. The bucket binding arrives with the first
-// code that stores a file (`files.cos`, T21 part B, or the ticket that needs
-// it first); nothing writes to R2 yet.
+// cannot name another's file. The bucket is the optional binding FILES,
+// which the account does not have yet; files.cos, the first code that
+// stores a file, refuses until one is bound (src/agent/cos.ts).
 
 import { openUserFile, sealUserFile } from "./vault";
 
@@ -38,6 +40,8 @@ export function userFileKey(userId: string, kind: string, name: string): string 
   return `${userPrefix(userId)}${kind}/${name}`;
 }
 
+export const browserStateKey = (userId: string, runId: string): string => userFileKey(userId, "browser-state", runId);
+
 const ownKey = (userId: string, key: string): string => {
   if (!key.startsWith(userPrefix(userId))) throw new Error("that file is not under this user's prefix");
   return key;
@@ -46,6 +50,10 @@ const ownKey = (userId: string, key: string): string => {
 export async function putUserFile(store: FileStore, userId: string, key: string, bytes: Uint8Array<ArrayBuffer>, now: Date): Promise<void> {
   const sealed = await sealUserFile(store.db, store.vaultKey, userId, ownKey(userId, key), bytes, now);
   await store.bucket.put(key, sealed, { customMetadata: { seal: SEAL } });
+}
+
+export async function deleteUserFile(bucket: R2Bucket, userId: string, key: string): Promise<void> {
+  await bucket.delete(ownKey(userId, key));
 }
 
 export async function getUserFile(store: FileStore, userId: string, key: string): Promise<Uint8Array<ArrayBuffer> | undefined> {
