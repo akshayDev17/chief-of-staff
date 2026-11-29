@@ -127,11 +127,12 @@ const SAYS_NOTHING = new Set<PlainReason>(["busy", "no_reply", "not_set_up", "no
 export const marksModel = (reason: PlainReason): boolean => !SAYS_NOTHING.has(reason);
 
 // What a task's own call showed about its model: a refusal marks it Failed
-// when used, with the plain reason; an answer takes back an earlier failure.
+// when used, with the plain reason; an answer, streamed or not, takes back an
+// earlier failure.
 // A refusal made before any call (no budget, not connected) marks nothing.
 export async function recordUse(db: D1Database, plugins: PluginRegistry, userId: string, outcome: ProxyOutcome, now: Date): Promise<void> {
   const { provider, model } = outcome;
-  if (outcome.kind === "answered") {
+  if (outcome.kind === "answered" || outcome.kind === "streaming") {
     await db
       .prepare(
         `UPDATE model_latest_tests SET state = 'passed', result = ?, tested_at = ?

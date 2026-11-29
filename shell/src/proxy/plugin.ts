@@ -27,7 +27,8 @@ export type ConnectionFields = Record<string, string>;
 // written to the 5-minute cache, `cacheWrite1h` to the 1-hour one.
 // `longPrompt` is true when the call is priced at the model's long-prompt
 // rates. `reportedCostUsd` is the cost the provider's reply itself reports,
-// what the user is billed for the call, when it reports one.
+// what the user is billed for the call, when it reports one. `reasoning` is
+// the part of `output` the reply counts as reasoning, not a sixth count.
 export interface Usage {
   input: number;
   cachedInput: number;
@@ -36,6 +37,26 @@ export interface Usage {
   output: number;
   longPrompt: boolean;
   reportedCostUsd?: number;
+  reasoning?: number;
+}
+
+// A 2xx reply whose usage the plug-in could not read (a stream cut before its
+// last chunk, a reply with no usage): why, and the plug-in's upper bound on
+// the call's tokens, which the core costs at list price until the provider's
+// own record of the call replaces it. Never $0 for a paid model.
+export interface Unread {
+  why: string;
+  bound: Usage;
+}
+
+// How a streamed reply ended: its usage from the last chunk, or why it had
+// none; the provider's ID for the call; and the provider's error, when it
+// failed after the stream began (OpenRouter's mid-stream error chunk).
+export interface StreamEnd {
+  usage?: Usage;
+  unread?: Unread;
+  callId?: string;
+  error?: { status: number; name: string; message: string };
 }
 
 // What one call to the provider returned. `body` is handed back to the
@@ -45,12 +66,33 @@ export interface ProviderReply {
   body: unknown;
   // Present when the provider answered and reported its usage (status 2xx).
   usage?: Usage;
+  // A 2xx reply that reported no usage the plug-in can read.
+  unread?: Unread;
+  // A streamed 2xx reply: the provider's bytes, untouched, for the caller
+  // (`body` is then undefined), and how the stream ended, once it has. The
+  // caller cancelling `stream` cancels the call at the provider.
+  stream?: ReadableStream<Uint8Array>;
+  ended?: Promise<StreamEnd>;
   // The provider's own ID for the call (OpenRouter's generation ID), kept on
   // the ledger row so the call can be found in the provider's own records.
   callId?: string;
   // On a refusal: the provider's own error name and message, read from its
   // reply, for the test call's second line. Never logged or stored by the core.
   error?: { name: string; message: string };
+}
+
+// The provider's own record of one call, read after the call by its ID
+// (OpenRouter's `GET /api/v1/generation`): every input token, the output
+// tokens, the cache reads among the input and the reasoning among the output,
+// what the user was billed, and whether the call streamed and was cancelled.
+export interface CallRecord {
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  reasoningTokens: number;
+  costUsd: number;
+  streamed?: boolean;
+  cancelled?: boolean;
 }
 
 // The provider refused to give a credential (no key in the vault, a key the
@@ -242,6 +284,10 @@ export interface ProviderPlugin {
     request: ModelRequest;
     maxPrice?: { inputUsdPerMTok: number; outputUsdPerMTok: number };
   }): Promise<ProviderReply>;
+  // The provider's own record of the call `callId`, read with the user's
+  // credential; undefined when the provider has no record of it (yet).
+  // Throws a ProviderRefusal when the provider refuses the request.
+  readCallRecord?(credential: unknown, callId: string): Promise<CallRecord | undefined>;
   // The price source the proxy prices this provider's calls from (T11).
   priceSource: readonly SourceId[];
   connect: ConnectMethod;

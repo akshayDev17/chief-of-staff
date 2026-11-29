@@ -20,8 +20,14 @@ method (`connect`, see `src/providers/README.md`), its price source
 - `call(...)`: the provider's own request, returning the status, the body
   untouched, the provider's ID for the call, and the usage figures (uncached
   input, cached input, 5-minute and 1-hour cache writes, output; disjoint
-  counts), whether the call reached long-prompt prices, and the cost the
-  reply reports;
+  counts; and the reasoning tokens among the output), whether the call
+  reached long-prompt prices, and the cost the reply reports. A streamed
+  reply comes back as the provider's bytes, untouched, for the caller
+  (`stream`), and how the stream ended (`ended`: its usage from the last
+  chunk, or why it had none); a 2xx reply with no usage the plug-in can read
+  comes with the plug-in's upper bound on its tokens instead (`unread`);
+- `readCallRecord(credential, callId)`: the provider's own record of a call
+  after it (OpenRouter's generation record), for the check below;
 - `version`: recorded on every ledger row.
 
 The one real plug-in is OpenRouter's (`src/providers/openrouter.ts`);
@@ -60,7 +66,18 @@ no key in the vault) records the connection as revoked, for T49's alert
    token kind. A call that used tokens adds the model's fee per call (its
    `request` row), and output is priced at the dearer of the completion and
    reasoning rates (src/prices/openrouter.ts). The row also keeps OpenRouter's generation ID
-   (`provider_call_id`).
+   (`provider_call_id`), the reasoning tokens, whether the call streamed, and
+   where its figures came from (`usage_source`). A streamed call's row is
+   written when its stream ends, or when the caller closes it, which also
+   stops the call at OpenRouter; its usage is the stream's last chunk, and a
+   failure after the stream began (OpenRouter's mid-stream error chunk) is
+   the row's status. A 2xx reply with no readable usage (a stream cut before
+   its last chunk) is never $0: the plug-in bounds its tokens from above (a
+   token for every byte of the request as sent; output at the request's cap,
+   or a token per byte streamed), the core costs that at the model's dearest
+   input-side and output rates with its fee per call (`boundCost`), and the
+   row says so (`usage_source` `none`) until OpenRouter's record replaces it.
+   Nothing falls back once a stream has begun.
 6. Falls back once, to the task's fallback, another model, when the provider
    refuses or fails the main call (any refusal of the call, or no reply): a
    free fallback answers where a paid main model needs credit, and another
@@ -77,13 +94,54 @@ No prompt, reply or credential is logged or stored anywhere.
 
 ## How token honesty is checked
 
-Per-provider bill checks (T118) no longer apply. Each ledger row's tokens and
-cost are OpenRouter's own figures from its reply, counted with the model's
-native tokenizer, and each row keeps OpenRouter's generation ID. The check is
-OpenRouter's own records: its Activity page (https://openrouter.ai/activity,
-filterable by model and by key, so the "Chief of staff" key alone) and each
-generation's record (`GET https://openrouter.ai/api/v1/generation?id=<provider_call_id>`
-with the user's key: `total_cost`, `tokens_prompt`, `tokens_completion`).
+Per-provider bill checks no longer apply. Each ledger row's tokens and cost
+are OpenRouter's own figures from its reply (a streamed reply's last chunk),
+counted with the model's native tokenizer, and each row keeps OpenRouter's
+generation ID. The check is OpenRouter's own records, and since T118 the app
+runs it itself (`checks.ts`):
+
+- **Each call against its record.** A row with a generation ID gets a
+  pending check (`model_call_checks`, migration 0020) in the same write. The
+  Worker's existing every-minute Cron Trigger (no trigger of its own) takes
+  the due checks, at most 25 a tick; a tick with none due is one indexed D1
+  read, with no write, no plug-ins built and no request to OpenRouter. Each
+  due check is one OpenRouter request and one D1 batch, with each user's key
+  opened once a tick. It reads
+  each call's record with that user's own key
+  (`GET https://openrouter.ai/api/v1/generation?id=<provider_call_id>`: the
+  native token counts, the cache reads and reasoning tokens among them,
+  `total_cost`, plus `upstream_inference_cost` on a call through the user's
+  own provider key). It agrees when every input token, the output, the cache
+  reads, the reasoning and the cost (within half a micro-dollar) equal the
+  row's; otherwise it differs, each figure kept as the row's and
+  OpenRouter's. The record has no cache-write count, so cache writes are
+  checked only within every input token. A row with no usage from its reply
+  takes the record's figures (`filled`; `usage_source` `generation`), so the
+  budget counts what OpenRouter billed. With no record yet the check tries
+  again (after 1, 5 and 30 minutes, then 2 and 12 hours), then ends
+  `missing`; with no key or a refusal it ends `failed`.
+- **The bill over a period.** OpenRouter's figure for the current key since
+  it was made (`GET /api/v1/key`, `usage` plus `byok_usage`: the credit drawn
+  for the key's calls) against the app's count since that Connect, which
+  made the key. The account's own balance (`GET /api/v1/credits`) needs a
+  management key, which the app never holds.
+
+Models › Usage shows both under the month's spend ("Checked against
+OpenRouter", `src/models/usage-checks.ts`), with each call that differs, has
+no record or is still estimated, in exact figures. OpenRouter's Activity page
+(https://openrouter.ai/activity, filterable by model and by key, so the
+"Chief of staff" key alone) stays the user's own view of the same records.
+
+**Admin · Usage check** (`/chief-of-staff/admin/checks/usage`,
+`src/agent/usage-check.ts`; M3 step 12) starts one `usage_check` run for the
+signed-in user, on the model they chose for the task they pick: from inside
+the run's container, through models.cos, a streamed call through ADK's own
+connector, an unstreamed and a streamed call, a 5-minute and a 1-hour cache
+write each followed by its read, and a streamed call the agent cuts
+(`agent/cos_agent/agents/usage_check.py`). Its page shows, for each call, the
+reply's own usage as the agent read it, the app's row and OpenRouter's
+record, with a verdict for each. Its calls are the user's own, billed to
+their credits; only Start makes them.
 ## Budgets
 
 One monthly budget per user for OpenRouter (`provider_budgets`), required,

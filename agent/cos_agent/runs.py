@@ -11,6 +11,14 @@ tool left a call pending (the call the shell must answer, with the
 invocation it belongs to); or `failed`, with why. A long-running call the
 step itself answered (an answer that reached a held container) is not
 waiting: the agent went on with it.
+
+Every model call streams (RUN_CONFIG): ADK's connector asks models.cos for
+a stream, which the shell passes through from OpenRouter while it reads the
+call's usage from the stream's last chunk (shell/src/proxy/README.md, T118).
+A stream keeps a long call's connection busy, where a long unstreamed call
+sends nothing until it ends. Only the finished events are stored
+(sessions.py drops the partial ones) and read for the step's outcome, so a
+run's record and its outcome are the same either way.
 """
 
 from collections.abc import Callable
@@ -18,16 +26,20 @@ from collections.abc import Callable
 import httpx
 import openai
 from google.adk.agents import BaseAgent
+from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.apps import App, ResumabilityConfig
 from google.adk.events import Event
 from google.adk.runners import Runner
 from google.genai import types
 
 from .agents.proof import make_proof_agent, make_proof_email_agent
+from .agents.usage_check import make_usage_check_agent
 from .seam import Failure, Info, RunReply, RunRequest, Waiting
 from .sessions import CosSessionService
 
 APP_NAME = "chief_of_staff"
+
+RUN_CONFIG = RunConfig(streaming_mode=StreamingMode.SSE)
 
 # Each kind of run this image can do, and the factory of its root agent,
 # given the client its tools reach the five names with.
@@ -38,6 +50,8 @@ RUN_TYPES: dict[str, Callable[[httpx.AsyncClient], BaseAgent]] = {
     "proof": lambda client: make_proof_agent(client),
     "proof_hot": lambda client: make_proof_agent(client, hold=True),
     "proof_email": lambda client: make_proof_email_agent(client),
+    # M3 step 12: one model call of each kind, and each reply's usage.
+    "usage_check": lambda client: make_usage_check_agent(client),
 }
 
 
@@ -122,8 +136,13 @@ async def _step(request: RunRequest, client: httpx.AsyncClient, info: Info, make
     answered: set[str] = set()
     text: str | None = None
     async for event in runner.run_async(
-        user_id=run.user, session_id=run.id, invocation_id=invocation_id, new_message=message
+        user_id=run.user, session_id=run.id, invocation_id=invocation_id, new_message=message, run_config=RUN_CONFIG
     ):
+        # A streamed reply's partial events come before its finished one,
+        # with the call's arguments still incomplete: only the finished
+        # event is read, as only it is stored.
+        if event.partial:
+            continue
         calls += _long_running_calls(event)
         answered |= _answered_ids(event)
         text = _final_text(event) or text

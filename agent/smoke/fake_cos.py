@@ -6,9 +6,10 @@ it at http://sessions.cos/ and so on exactly as it reaches the shell on
 Cloudflare. It keeps the sessions.cos contract in memory, waiting records
 included (shell/src/objects/waits.ts), answers a models.cos call with a
 made-up reply (or, when the run's question is one no fact answers, a call
-to the run's waiting tool), and records every request it got at
-GET /recorded (on any alias) for the driver to read. The driver answers a
-held wait with POST /answer {callId, result}, as the owner would.
+to the run's waiting tool), as an event stream when the call asks for one,
+and records every request it got at GET /recorded (on any alias) for the
+driver to read. The driver answers a held wait with POST /answer
+{callId, result}, as the owner would.
 """
 
 import json
@@ -104,6 +105,8 @@ class Handler(BaseHTTPRequestHandler):
             for words, status, kind in REFUSALS:
                 if words in said:
                     return self._send(status, {"error": {"message": f"{kind}: {words}", "type": kind, "code": status}})
+            if body.get("stream"):
+                return self._stream(len(RECORDED), model_reply(body))
             return self._send(200, model_reply(body))
         if host == "sessions.cos" and (wait := WAIT_PATH.match(url.path)):
             return self._waits(wait.group(1), q, body)
@@ -130,6 +133,34 @@ class Handler(BaseHTTPRequestHandler):
         if wait["result"] is not None:
             return self._send(200, {"closed": True, "result": wait["result"]})
         return self._send(200, {"closed": False, "holding": time.time() < hold_until})
+
+    # A streamed call, as the shell passes OpenRouter's stream on: the reply's
+    # text in two chunks (or its tool call in one), then the chunk with its
+    # usage, then [DONE]; the connection's close ends it.
+    def _stream(self, n: int, reply: dict) -> None:
+        gen = f"gen-smoke-stream-{n}"
+        choice = reply["choices"][0]
+        message, finish = choice["message"], choice["finish_reason"]
+
+        def chunk(delta: dict, finish_reason: str | None = None, **extra) -> dict:
+            return {"id": gen, "object": "chat.completion.chunk", "created": 1, "model": "made-up/model", "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}], **extra}
+
+        if message.get("tool_calls"):
+            calls = [{"index": j, **c} for j, c in enumerate(message["tool_calls"])]
+            pieces = [chunk({"role": "assistant", "content": None, "tool_calls": calls})]
+        else:
+            text = message["content"]
+            half = len(text) // 2
+            pieces = [chunk({"role": "assistant", "content": text[:half]}), chunk({"content": text[half:]})]
+        chunks = [*pieces, chunk({"content": ""}, finish, usage=reply["usage"])]
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.end_headers()
+        self.wfile.write(b": OPENROUTER PROCESSING\n\n")
+        for piece in chunks:
+            self.wfile.write(f"data: {json.dumps(piece)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.close_connection = True
 
     # sessions.cos's routes (shell/src/objects/sessions.ts), kept in memory.
     def _sessions(self, path: str, q: dict, body: dict) -> None:

@@ -43,7 +43,7 @@ import type { PriceRow, Provider, SourceId } from "../prices/types";
 import { reasonText } from "../providers/check";
 import { readConnection } from "../proxy/connections";
 import type { Link, PlainReason, PluginRegistry, ProviderPlugin, Usage } from "../proxy/plugin";
-import { sendTestCall } from "../proxy/proxy";
+import { sendTestCall, unstreamed } from "../proxy/proxy";
 import { readAccountList } from "./account-list";
 import { readPriceCaps, type PriceCap } from "./price-caps";
 import { latestTestWrite, type TestRecord } from "./latest-tests";
@@ -289,7 +289,8 @@ export async function testModel(
     ...(input.free ? { free: true } : {}),
     ...extra,
   });
-  const outcome = await sendTestCall(db, plugins, userId, { provider, model, location, request: plugin.connect.testRequest(model) }, () => now, input.task);
+  // The test request asks for no stream.
+  const outcome = await unstreamed(await sendTestCall(db, plugins, userId, { provider, model, location, request: plugin.connect.testRequest(model) }, () => now, input.task));
   if (outcome.kind === "answered") {
     const repliedModel = plugin.connect.replyModel(outcome.body);
     // A router's reply names the model it picked, which is the point.

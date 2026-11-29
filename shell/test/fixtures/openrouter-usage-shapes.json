@@ -1,0 +1,84 @@
+{
+  "about": "Reply shapes for T118's tests, labelled by where each came from. None is captured from a live OpenRouter call: no call is made on anyone's account to build tests, and the app's key cannot be used from outside the Worker. The OpenRouter shapes are OpenRouter's own documented examples, their values copied from the pages named in `source` (read 2026-11-29; the pages abridge some fields with '...', filled here as noted). The agent's request is a real capture, from ADK 2.15.0 and LiteLLM 1.106.2 (agent/uv.lock) sending to a local recorder on 2026-11-29. M3 step 12's live run on the owner's account records the real replies (Admin · Usage check shows each reply's usage as the agent read it).",
+  "agentStreamRequest": {
+    "source": "captured: ADK 2.15.0 LlmAgent, RunConfig(streaming_mode=SSE), LiteLlm(model='openai/match', api_base=<local recorder>), 2026-11-29. Its keys and stream fields verbatim; the messages are the capture's own made-up prompt, its repeated system sentence shortened to one.",
+    "body": {
+      "model": "match",
+      "messages": [
+        { "role": "system", "content": "You are a long system prompt. \n\nYou are an agent. Your internal name is \"p\"." },
+        { "role": "user", "content": "hi" }
+      ],
+      "stream": true,
+      "stream_options": { "include_usage": true }
+    }
+  },
+  "agentCacheRequest": {
+    "source": "captured: the same, with the App's ContextCacheConfig(ttl_seconds=3600): LiteLLM puts the breakpoints on the system message and the last message, with ttl 1h.",
+    "body": {
+      "model": "match",
+      "messages": [
+        { "role": "system", "content": "You are a long system prompt. \n\nYou are an agent. Your internal name is \"p\".", "cache_control": { "type": "ephemeral", "ttl": "1h" } },
+        { "role": "user", "content": "hi", "cache_control": { "type": "ephemeral", "ttl": "1h" } }
+      ],
+      "stream": true,
+      "stream_options": { "include_usage": true }
+    }
+  },
+  "streamedReply": {
+    "source": "documented: https://openrouter.ai/docs/api-reference/streaming.md (the comment line, the chunk shape with id 'gen-abc123', the last chunk with finish_reason 'stop' and native_finish_reason 'stop' carrying usage, then [DONE]); the usage object's values are the usage-accounting page's example (https://openrouter.ai/docs/use-cases/usage-accounting.md: prompt_tokens 194, cached_tokens 0, cache_write_tokens 100, completion_tokens 2, cost 0.95, upstream_inference_cost 19, total_tokens 196), since the streaming page elides them as {...}. The page elides the other chunk fields with '...'; object, created and model are filled in Chat Completions' own names.",
+    "sse": ": OPENROUTER PROCESSING\n\ndata: {\"id\":\"gen-abc123\",\"object\":\"chat.completion.chunk\",\"created\":1764400000,\"model\":\"anthropic/claude-sonnet-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Used SQL\",\"role\":\"assistant\"},\"finish_reason\":null,\"native_finish_reason\":null}]}\n\ndata: {\"id\":\"gen-abc123\",\"object\":\"chat.completion.chunk\",\"created\":1764400000,\"model\":\"anthropic/claude-sonnet-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\" daily\",\"role\":\"assistant\"},\"finish_reason\":null,\"native_finish_reason\":null}]}\n\ndata: {\"id\":\"gen-abc123\",\"object\":\"chat.completion.chunk\",\"created\":1764400000,\"model\":\"anthropic/claude-sonnet-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\",\"role\":\"assistant\"},\"finish_reason\":\"stop\",\"native_finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":194,\"completion_tokens\":2,\"total_tokens\":196,\"cost\":0.95,\"cost_details\":{\"upstream_inference_cost\":19},\"prompt_tokens_details\":{\"cached_tokens\":0,\"cache_write_tokens\":100,\"audio_tokens\":0}}}\n\ndata: [DONE]\n\n"
+  },
+  "midStreamError": {
+    "source": "documented: https://openrouter.ai/docs/api-reference/streaming.md, the Chat Completions mid-stream error: top-level error {code 502, message 'Provider disconnected unexpectedly'}, choices [{index 0, delta {content ''}, finish_reason 'error'}], id 'cmpl-abc123', object 'chat.completion.chunk'; the HTTP status stays 200. The first chunk is the streaming page's chunk shape.",
+    "sse": "data: {\"id\":\"cmpl-abc123\",\"object\":\"chat.completion.chunk\",\"created\":1764400000,\"model\":\"anthropic/claude-sonnet-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Used\",\"role\":\"assistant\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"cmpl-abc123\",\"object\":\"chat.completion.chunk\",\"created\":1764400000,\"model\":\"anthropic/claude-sonnet-5.5\",\"error\":{\"code\":502,\"message\":\"Provider disconnected unexpectedly\"},\"choices\":[{\"index\":0,\"delta\":{\"content\":\"\"},\"finish_reason\":\"error\"}]}\n\n"
+  },
+  "cachedReply": {
+    "source": "documented: https://openrouter.ai/docs/features/prompt-caching.md, its usage example (prompt_tokens 10339, cached_tokens 10318, cache_write_tokens 0); completion_tokens 60 and cost 0.0012 are this test's own, as in test/openrouter.test.ts, since the page's example gives none.",
+    "body": {
+      "id": "gen-cache-read-1",
+      "object": "chat.completion",
+      "model": "anthropic/claude-sonnet-5.5",
+      "choices": [{ "index": 0, "message": { "role": "assistant", "content": "OK" }, "finish_reason": "stop" }],
+      "usage": { "prompt_tokens": 10339, "completion_tokens": 60, "total_tokens": 10399, "cost": 0.0012, "prompt_tokens_details": { "cached_tokens": 10318, "cache_write_tokens": 0 } }
+    }
+  },
+  "generation": {
+    "source": "documented: https://openrouter.ai/docs/api/api-reference/generations/get-generation.md, its 200 example (YAML on the page), these fields and values: id gen-3bhGkxlo4XFrqiabUM7NDtwDzWwG, total_cost 0.0015, usage 0.0015, upstream_inference_cost 0.0012, cache_discount null, native_tokens_prompt 10, native_tokens_completion 25, native_tokens_reasoning 5, native_tokens_cached 3, streamed true, cancelled false, finish_reason stop. tokens_prompt, tokens_completion and is_byok are not among the fields quoted: tokens_* are set to the native counts and is_byok to false (total_cost equals usage, as on a call not through the user's own provider key).",
+    "body": {
+      "data": {
+        "id": "gen-3bhGkxlo4XFrqiabUM7NDtwDzWwG",
+        "total_cost": 0.0015,
+        "usage": 0.0015,
+        "upstream_inference_cost": 0.0012,
+        "cache_discount": null,
+        "is_byok": false,
+        "streamed": true,
+        "cancelled": false,
+        "finish_reason": "stop",
+        "tokens_prompt": 10,
+        "tokens_completion": 25,
+        "native_tokens_prompt": 10,
+        "native_tokens_completion": 25,
+        "native_tokens_reasoning": 5,
+        "native_tokens_cached": 3
+      }
+    }
+  },
+  "currentKey": {
+    "source": "documented: https://openrouter.ai/docs/api-reference/limits.md, its GET /api/v1/key example (a text block cut off on the page): limit 500, limit_reset 'weekly', limit_remaining 406.54343450199997, usage 420.006262049, usage_daily 93.456565498, byok_usage 0. usage_monthly is not among the quoted values: set to usage_daily here.",
+    "body": {
+      "data": {
+        "label": "Chief of staff",
+        "is_free_tier": false,
+        "limit": 500,
+        "limit_reset": "weekly",
+        "limit_remaining": 406.54343450199997,
+        "usage": 420.006262049,
+        "usage_daily": 93.456565498,
+        "usage_monthly": 93.456565498,
+        "byok_usage": 0,
+        "byok_usage_monthly": 0
+      }
+    }
+  }
+}

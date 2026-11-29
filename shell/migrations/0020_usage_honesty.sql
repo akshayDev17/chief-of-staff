@@ -1,0 +1,57 @@
+-- Usage honesty (T118, design-v3 1.7): what the ledger read from each reply,
+-- and each call checked against OpenRouter's own record of it.
+--
+-- `reasoning_tokens`: the reply's reasoning tokens
+-- (`completion_tokens_details.reasoning_tokens`), part of `output_tokens`,
+-- not a sixth count. `streamed`: the call was a streamed one. `usage_source`:
+-- where the row's tokens and cost came from: 'reply', the reply's own usage
+-- (a streamed reply's last chunk); 'generation', OpenRouter's record of the
+-- call (`GET /api/v1/generation`), when the reply carried no usage; 'none',
+-- the reply carried no usage and that record has not been read yet, so the
+-- tokens are the plug-in's upper bound and the cost is at list price
+-- (`cost_source` 'list_price'), never $0. NULL: written before this release,
+-- from the reply.
+--
+-- model_call_checks: one row for each call that has OpenRouter's generation
+-- ID, written with the call's ledger row, then completed by the check
+-- (src/proxy/checks.ts) from OpenRouter's record of the call.
+--
+-- Expand only: new columns with defaults and a new table with its index,
+-- nothing changed or removed, so the previous Worker keeps working on this
+-- schema.
+
+ALTER TABLE model_calls ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE model_calls ADD COLUMN streamed INTEGER NOT NULL DEFAULT 0 CHECK (streamed IN (0, 1));
+ALTER TABLE model_calls ADD COLUMN usage_source TEXT CHECK (usage_source IN ('reply', 'generation', 'none'));
+
+CREATE TABLE model_call_checks (
+  call_id INTEGER PRIMARY KEY REFERENCES model_calls (id),
+  user_id TEXT NOT NULL REFERENCES users (id),
+  -- 'pending': not read yet, or OpenRouter had no record yet; 'agrees': every
+  -- figure OpenRouter's record holds equals the row's; 'differs': at least
+  -- one does not (`differences`); 'filled': the reply carried no usage, and
+  -- the row now holds OpenRouter's record; 'missing': OpenRouter had no
+  -- record of the call by the last attempt; 'failed': the app could not ask
+  -- (no key, or OpenRouter refused), by the last attempt (`last_error`).
+  state TEXT NOT NULL CHECK (state IN ('pending', 'agrees', 'differs', 'filled', 'missing', 'failed')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  next_at TEXT,                        -- ISO 8601 UTC: when a pending check is next tried
+  checked_at TEXT,                     -- ISO 8601 UTC: the last attempt
+  last_error TEXT,
+  -- OpenRouter's record of the call, as read.
+  prompt_tokens INTEGER,               -- native_tokens_prompt: every input token
+  completion_tokens INTEGER,           -- native_tokens_completion
+  cached_tokens INTEGER,               -- native_tokens_cached
+  reasoning_tokens INTEGER,            -- native_tokens_reasoning
+  cost_usd REAL,                       -- total_cost, plus upstream_inference_cost when is_byok
+  streamed INTEGER CHECK (streamed IN (0, 1)),
+  cancelled INTEGER CHECK (cancelled IN (0, 1)),
+  -- JSON: each figure that differs, as [the row's, OpenRouter's], e.g.
+  -- {"cost_usd":[0.0012,0.0013]}; for 'filled', the row's estimate it replaced.
+  differences TEXT
+);
+
+-- The check takes the pending checks that are due, oldest first.
+CREATE INDEX model_call_checks_due ON model_call_checks (state, next_at);
+-- Models › Usage reads one user's checks.
+CREATE INDEX model_call_checks_user ON model_call_checks (user_id, call_id);

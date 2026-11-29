@@ -8,7 +8,7 @@ internet. Checks, against the real image:
   prompt label;
 - /v1/check reaches all five names and nothing outside them;
 - a proof run makes its one model call through models.cos, by task, with no
-  key, keeps its record in sessions.cos, and finishes with the reply;
+  key, streamed, keeps its record in sessions.cos, and finishes with the reply;
 - a call models.cos refuses ends the step failed, and is never retried;
 - a proof run whose question no fact answers opens an ask_owner wait with
   sessions.cos and parks after one model call; resumed with the answer, it
@@ -17,6 +17,8 @@ internet. Checks, against the real image:
   and finishes in the same step;
 - an email proof run opens an await_email wait and finishes with the code
   its resume delivers.
+- a usage check run makes its eight calls through models.cos and reports
+  each reply's usage, none for the call it cuts.
 
 Exits non-zero on the first thing that is not so. Usage:
   python drive.py <expected image tag>
@@ -72,6 +74,7 @@ def main(tag: str) -> None:
     model_calls = [r for r in recorded if r["host"] == "models.cos" and r["path"] == "/v1/chat/completions"]
     expect(len(model_calls) == 1, "exactly one model call, to models.cos", recorded)
     expect(model_calls[0]["body"]["model"] == "match", "the call names its task, not a model", model_calls[0]["body"])
+    expect(model_calls[0]["body"].get("stream") is True, "the run's model call streams", model_calls[0]["body"])
     expect(model_calls[0]["authorization"] == "Bearer none", "the container sends no key", model_calls[0]["authorization"])
     stored = [r for r in recorded if r["host"] == "sessions.cos" and r["path"] == "/apps/chief_of_staff/users/user-smoke/sessions/run-smoke-1/events"]
     expect(len(stored) >= 2, "the run's events are stored in sessions.cos", recorded)
@@ -87,6 +90,20 @@ def main(tag: str) -> None:
         recorded = call("GET", "http://models.cos/recorded")
         asked = [r for r in recorded if r["path"] == "/v1/chat/completions" and words in json.dumps(r["body"])]
         expect(len(asked) == 1, f"{kind}: the call is never asked again", len(asked))
+
+    # The usage check (M3 step 12): one call of each kind, all through
+    # models.cos on the task it was given, each reply's usage in its report.
+    before = len([r for r in call("GET", "http://models.cos/recorded") if r["path"] == "/v1/chat/completions"])
+    run = {"seam": 1, "run": {"id": "run-smoke-usage", "user": "user-smoke", "type": "usage_check"}, "start": {"text": "extract"}}
+    reply = call("POST", f"{AGENT}/v1/run", run)
+    expect(reply["outcome"] == "finished", "the usage check run finishes", reply)
+    report = json.loads(reply["text"])
+    kinds = [c["kind"] for c in report["calls"]]
+    expect(kinds == ["connector_stream", "plain", "streamed", "cache_5m_write", "cache_5m_read", "cache_1h_write", "cache_1h_read", "cut"], "the usage check makes each kind of call in order", kinds)
+    sent = [r for r in call("GET", "http://models.cos/recorded") if r["path"] == "/v1/chat/completions"][before:]
+    expect(len(sent) == 8 and all(r["body"]["model"] == "extract" for r in sent), "all eight go to models.cos, naming the task", [r["body"].get("model") for r in sent])
+    expect(all(c.get("usage") for c in report["calls"][:-1]), "each reply's usage is read, but the cut call's", report["calls"])
+    expect(report["calls"][-1].get("usage") is None, "the cut call's reply carries no usage", report["calls"][-1])
 
     waits(tag)
 

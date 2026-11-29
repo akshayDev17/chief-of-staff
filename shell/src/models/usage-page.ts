@@ -44,6 +44,11 @@
 // OpenRouter is connected and no budget is set, the line says that, and why,
 // instead; with a budget set, the bar's own source line says it.
 //
+// Under the spend, "Checked against OpenRouter" (usage-checks.ts, T118): the
+// credit OpenRouter drew for the current key since it was made against the
+// app's count since then, and this month's calls against OpenRouter's record
+// of each, with the calls that differ, have no record, or are still estimated.
+//
 // With nothing to show yet, the page says what is missing and puts its one
 // next action where the figures will appear: Connect OpenRouter, then Set a
 // budget, then Test a model. After a Disconnect the month's figures stay, and
@@ -62,9 +67,11 @@ import { nextMonthStart } from "../proxy/ledger";
 import type { ConnectionFields, PluginRegistry } from "../proxy/plugin";
 import { TEST_TASK } from "../proxy/proxy";
 import { MAKER_CHIPS_HTML, MAKER_FILTER_CSS, MAKER_FILTER_HTML, MAKER_FILTER_JS, makerKey, makerRowAttrs, nameMakers } from "./maker-filter";
+import { readKeySpend, readMonthChecks, type KeySpend, type MonthChecks } from "../proxy/checks";
 import { modelsSubtabs } from "./setup-tabs";
 import { taskById } from "./tasks";
 import { readMonthUsage, type MonthUsage, type UsageLine } from "./usage";
+import { CHECKS_CSS, renderChecksCard } from "./usage-checks";
 
 // A line with the name the page shows for it.
 export interface NamedLine extends UsageLine {
@@ -111,6 +118,10 @@ export interface UsagePageInput {
   usage: MonthUsage;
   models: NamedLine[];
   tasks: NamedLine[];
+  // This month's calls against OpenRouter's own record of each
+  // (src/proxy/checks.ts), and the app's count since the current key was made.
+  checks: MonthChecks;
+  keySpend?: KeySpend;
 }
 
 // The one next action the page highlights: the first thing missing.
@@ -278,6 +289,20 @@ ${bar}
 </section>`;
 }
 
+// The calls named as the tables name them: a task by its label, a model by
+// OpenRouter's name for it.
+function checksCard(input: UsagePageInput): string {
+  const models = new Map(input.models.map((m) => [m.key, m.name]));
+  return renderChecksCard({
+    checks: input.checks,
+    ...(input.keySpend ? { keySpend: input.keySpend } : {}),
+    ...(input.keySince ? { keySince: input.keySince } : {}),
+    key: input.key,
+    taskName,
+    modelName: (id) => models.get(id) ?? id,
+  });
+}
+
 export function renderUsagePage(input: UsagePageInput): string {
   const step = nextStep(input);
   const disconnected = input.usage.total.calls
@@ -296,7 +321,7 @@ export function renderUsagePage(input: UsagePageInput): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Models · Usage · Chief of staff</title>
-<style>${PAGE_CSS}${CONTROLS_CSS}${BAR_CSS}${MAKER_FILTER_CSS}${CSS}</style>
+<style>${PAGE_CSS}${CONTROLS_CSS}${BAR_CSS}${MAKER_FILTER_CSS}${CSS}${CHECKS_CSS}</style>
 </head>
 <body>
 <main class="screen">
@@ -304,6 +329,7 @@ export function renderUsagePage(input: UsagePageInput): string {
 ${modelsSubtabs("usage")}
 ${connect}
 ${spendCard(input, step)}
+${checksCard(input)}
 <div class="stack">
 <section class="card" aria-labelledby="by-models-h"><h2 id="by-models-h">Per model</h2>
 ${table("models", input.models, input, emptyModels)}
@@ -316,6 +342,8 @@ ${table("tasks", input.tasks, input, noCalls)}
 <details class="more"><summary>How these figures are counted</summary><ul class="small">
 <li>From the app's own record of every call it sent to OpenRouter, the same count that stops calls at the budget.</li>
 <li>An estimated cost is the model's list price from the price table, never below what OpenRouter can charge.</li>
+<li>A reply that gave no usage, such as a stream cut short, is costed at list price as an upper bound, never $0, until OpenRouter's record of the call replaces it.</li>
+<li>About a minute after each call, the app reads OpenRouter's record of it and compares every figure; “Checked against OpenRouter” shows the result.</li>
 <li>Calls OpenRouter refused are counted, at what it reported, usually $0.</li>
 <li>Model tests are the test calls on Providers and models.</li>
 <li>OpenRouter's own record: <a href="${OPENROUTER_ACTIVITY_URL}" target="_blank" rel="noopener noreferrer">its Activity page</a>, filtered by the “Chief of staff” key.</li>
@@ -464,7 +492,7 @@ export interface UsageDeps {
 export async function usagePageInput(deps: UsageDeps): Promise<UsagePageInput> {
   const { db, userId, now } = deps;
   const keySince = await connectedAt(db, userId, "openrouter");
-  const [providers, budget, usage, connection, catalog, key] = await Promise.all([
+  const [providers, budget, usage, connection, catalog, key, checks, keySpend] = await Promise.all([
     connectedProviders(db, userId),
     readBudget(db, userId, "openrouter"),
     readMonthUsage(db, userId, now, keySince),
@@ -472,6 +500,8 @@ export async function usagePageInput(deps: UsageDeps): Promise<UsagePageInput> {
     readCurrentCatalog(db),
     // Read whatever the budget: without a key in the vault it asks nothing.
     readKeyFigure(deps.secrets, userId, now, deps.fetcher),
+    readMonthChecks(db, userId, now),
+    keySince ? readKeySpend(db, userId, keySince) : undefined,
   ]);
   const plugin = deps.plugins.openrouter;
   const own = plugin && { key: plugin.provider, name: plugin.connect.guide.name };
@@ -485,6 +515,8 @@ export async function usagePageInput(deps: UsageDeps): Promise<UsagePageInput> {
     usage,
     models: nameModels(usage.byModel, catalog, own),
     tasks: nameTasks(usage.byTask),
+    checks,
+    ...(keySpend ? { keySpend } : {}),
   };
 }
 

@@ -56,7 +56,7 @@ async function usagePage(n: number, more: Array<{ id: string; name: string }> = 
     await writeLedgerRow(env.DB, {
       userId, at: NOW, task: "cover_letter", site: "none", provider: "openrouter", model: m.id, region: "global", pluginVersion: "test", status: 200,
       inputTokens: 10, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, outputTokens: 1, longPrompt: false, durationMs: 1,
-      costUsd: 0.01 * (i + 1), costSource: "reported", costedConservatively: {},
+      costUsd: 0.01 * (i + 1), costSource: "reported", usageSource: "reply", streamed: false, reasoningTokens: 0, costedConservatively: {},
     });
   }
   const response = await handleUsage({ db: env.DB, userId, now: NOW, secrets: testSecrets(), plugins: { openrouter: testPlugin() }, fetcher: fakeFetch({ currentKey: () => keyReply({ usage_monthly: 0 }) }) });

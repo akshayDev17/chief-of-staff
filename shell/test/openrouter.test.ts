@@ -1,9 +1,26 @@
 import { describe, expect, it } from "vitest";
 import { parseModels } from "../src/prices/openrouter";
-import { accountOf, challengeOf, classify, openrouterPlugin, sha256Hex, TEST_MAX_TOKENS, usageFromReply } from "../src/providers/openrouter";
+import {
+  accountOf,
+  cacheWriteKind,
+  challengeOf,
+  classify,
+  keyUsageFromBody,
+  openrouterPlugin,
+  passStream,
+  readGeneration,
+  readStreamLine,
+  recordFromBody,
+  sha256Hex,
+  TEST_MAX_TOKENS,
+  unreadBound,
+  usageFromReply,
+  type StreamSeen,
+} from "../src/providers/openrouter";
 import type { SecretStore } from "../src/providers/secrets";
 import { ConnectProblem, ProviderRefusal } from "../src/proxy/plugin";
 import { chatReply, fakeFetch, ISSUED_KEY, keyReply, MODELS } from "./fake-sources";
+import SHAPES from "./fixtures/openrouter-usage-shapes.json";
 
 const NOW = new Date("2026-11-27T06:00:00Z");
 const CATALOG = parseModels(MODELS, NOW).catalog;
@@ -116,10 +133,13 @@ describe("the caller", () => {
 describe("usage and cost from the reply", () => {
   it("splits prompt tokens into uncached input, cache reads and cache writes, and takes OpenRouter's own cost", () => {
     const u = usageFromReply({ usage: { prompt_tokens: 10339, completion_tokens: 60, prompt_tokens_details: { cached_tokens: 10318, cache_write_tokens: 0 }, cost: 0.0012 } });
-    expect(u).toEqual({ input: 21, cachedInput: 10318, cacheWrite: 0, cacheWrite1h: 0, output: 60, longPrompt: false, reportedCostUsd: 0.0012 });
+    expect(u).toEqual({ input: 21, cachedInput: 10318, cacheWrite: 0, cacheWrite1h: 0, output: 60, reasoning: 0, longPrompt: false, reportedCostUsd: 0.0012 });
     const writes = usageFromReply({ usage: { prompt_tokens: 194, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 100 }, cost: 0.95 } });
-    // Writes OpenRouter does not split are counted as 1-hour writes, the dearer kind.
+    // Writes from a request with no breakpoint of one kind only are counted
+    // as 1-hour writes, the dearer kind; a 5-minute-only request's as 5-minute.
     expect(writes).toMatchObject({ input: 94, cacheWrite: 0, cacheWrite1h: 100 });
+    const five = usageFromReply({ usage: { prompt_tokens: 194, completion_tokens: 2, prompt_tokens_details: { cached_tokens: 0, cache_write_tokens: 100 }, cost: 0.95 } }, undefined, "5m");
+    expect(five).toMatchObject({ input: 94, cacheWrite: 100, cacheWrite1h: 0 });
   });
 
   it("adds the upstream cost when the user's account used its own provider key", () => {
@@ -222,5 +242,102 @@ describe("the model list and plain reasons", () => {
   it("reads the reply's text, or none from a reasoning model that spent its tokens thinking", async () => {
     expect(plugin.connect.replyText(await chatReply().json())).toBe("OK");
     expect(plugin.connect.replyText({ choices: [{ message: { content: "", reasoning: "…" } }] })).toBeUndefined();
+  });
+});
+
+// T118, against OpenRouter's documented shapes and the agent's captured
+// requests (fixtures/openrouter-usage-shapes.json, labelled there).
+describe("usage honesty: streams, caches and OpenRouter's own record", () => {
+  const seenOf = (sse: string): StreamSeen => {
+    const seen: StreamSeen = { done: false, outputBytes: 0 };
+    for (const line of sse.split("\n")) readStreamLine(seen, line);
+    return seen;
+  };
+
+  it("reads a stream's generation ID and its last chunk's usage, skipping OpenRouter's comment lines", () => {
+    const seen = seenOf(SHAPES.streamedReply.sse);
+    expect(seen).toMatchObject({ id: "gen-abc123", done: true, outputBytes: "Used SQL daily".length });
+    expect(usageFromReply({ usage: seen.usage })).toMatchObject({ input: 94, cachedInput: 0, cacheWrite1h: 100, output: 2, reportedCostUsd: 0.95 });
+  });
+
+  it("reads a mid-stream error as the call's failure, with no usage", () => {
+    const seen = seenOf(SHAPES.midStreamError.sse);
+    expect(seen.error).toEqual({ status: 502, name: "HTTP 502", message: "Provider disconnected unexpectedly" });
+    expect(seen.usage).toBeUndefined();
+    expect(seen.done).toBe(false);
+  });
+
+  it("passes a stream through unchanged, and passes a cancel on to the source", async () => {
+    const whole = await new Response(passStream(new Response(SHAPES.streamedReply.sse).body!).stream).text();
+    expect(whole).toBe(SHAPES.streamedReply.sse);
+    let cancelled = false;
+    const source = new ReadableStream<Uint8Array>({
+      start: (c) => c.enqueue(new TextEncoder().encode(SHAPES.midStreamError.sse.split("\n\n")[0] + "\n\n")),
+      cancel: () => void (cancelled = true),
+    });
+    const { stream, seen } = passStream(source);
+    const reader = stream.getReader();
+    await reader.read();
+    await reader.cancel();
+    expect(cancelled).toBe(true);
+    expect(await seen).toMatchObject({ id: "cmpl-abc123", done: false, outputBytes: 4 });
+  });
+
+  it("takes the cache kind from the request's breakpoints, the dearer kind when they are mixed or absent", () => {
+    expect(cacheWriteKind(SHAPES.agentCacheRequest.body)).toBe("1h");
+    expect(cacheWriteKind(SHAPES.agentStreamRequest.body)).toBe("1h");
+    expect(cacheWriteKind({ cache_control: { type: "ephemeral" }, messages: [] })).toBe("5m");
+    expect(cacheWriteKind({ messages: [{ role: "user", content: [{ type: "text", text: "x", cache_control: { type: "ephemeral" } }] }] })).toBe("5m");
+    expect(cacheWriteKind({ cache_control: { type: "ephemeral" }, messages: [{ role: "system", content: "x", cache_control: { type: "ephemeral", ttl: "1h" } }] })).toBe("1h");
+  });
+
+  it("reads reasoning tokens as part of the output", () => {
+    const u = usageFromReply({ usage: { prompt_tokens: 40, completion_tokens: 30, completion_tokens_details: { reasoning_tokens: 22 }, cost: 0.00002 } });
+    expect(u).toMatchObject({ output: 30, reasoning: 22 });
+  });
+
+  it("bounds a reply with no usage from above: a token a byte of the request, and the output cap or the bytes streamed", () => {
+    const request = { model: "m", messages: [{ role: "user", content: "héllo" }], max_tokens: 50 };
+    const bytes = new TextEncoder().encode(JSON.stringify(request)).length;
+    expect(unreadBound(request, 10)).toEqual({ input: bytes, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 50, longPrompt: false });
+    expect(unreadBound({ ...request, max_tokens: undefined }, 80).output).toBe(80);
+    expect(unreadBound(request, 0, 10).longPrompt).toBe(true);
+  });
+
+  it("reads OpenRouter's generation record: native token counts and the cost, the upstream cost added only through the user's own provider key", () => {
+    expect(recordFromBody(SHAPES.generation.body)).toEqual({ promptTokens: 10, completionTokens: 25, cachedTokens: 3, reasoningTokens: 5, costUsd: 0.0015, streamed: true, cancelled: false });
+    const byok = structuredClone(SHAPES.generation.body);
+    byok.data.is_byok = true;
+    expect(recordFromBody(byok)?.costUsd).toBeCloseTo(0.0027, 10);
+    expect(recordFromBody({ data: { native_tokens_prompt: 1 } })).toBeUndefined();
+  });
+
+  it("asks for a generation's record with the user's key: none on a 404, a refusal otherwise", async () => {
+    const fetcher = fakeFetch({ generation: (s) => (s.url.endsWith("id=gen-3bhGkxlo4XFrqiabUM7NDtwDzWwG") ? Response.json(SHAPES.generation.body) : Response.json({ error: { code: 401, message: "User not found." } }, { status: 401 })) });
+    expect(await readGeneration(ISSUED_KEY, "gen-3bhGkxlo4XFrqiabUM7NDtwDzWwG", fetcher)).toMatchObject({ costUsd: 0.0015 });
+    expect(fetcher.sent.at(-1)!.headers.authorization).toBe(`Bearer ${ISSUED_KEY}`);
+    await expect(readGeneration(ISSUED_KEY, "gen-other", fetcher)).rejects.toBeInstanceOf(ProviderRefusal);
+    expect(await readGeneration(ISSUED_KEY, "gen-x", fakeFetch())).toBeUndefined();
+    const plugin = openrouterPlugin(ENV, memorySecrets(), CATALOG, fetcher);
+    expect(await plugin.readCallRecord!(ISSUED_KEY, "gen-3bhGkxlo4XFrqiabUM7NDtwDzWwG")).toMatchObject({ promptTokens: 10 });
+  });
+
+  it("reads the key's all-time figure, the credit drawn for it", () => {
+    expect(keyUsageFromBody(SHAPES.currentKey.body)).toMatchObject({ totalUsd: 420.006262049, monthlyUsd: 93.456565498, limitUsd: 500 });
+  });
+
+  it("makes a streamed call stream, reads its usage once it ends, and bounds a reply that carried none", async () => {
+    const model = CATALOG.models.find((m) => !m.blocked && !m.free && !m.router)!.id;
+    const streams = fakeFetch({ chat: () => new Response(SHAPES.streamedReply.sse, { headers: { "content-type": "text/event-stream", "x-generation-id": "gen-abc123" } }) });
+    const plugin = openrouterPlugin(ENV, memorySecrets(), CATALOG, streams);
+    const reply = await plugin.call({ credential: ISSUED_KEY, connection: {}, model, location: "global", request: SHAPES.agentStreamRequest.body });
+    expect(reply).toMatchObject({ status: 200, body: undefined, callId: "gen-abc123" });
+    expect(await new Response(reply.stream).text()).toBe(SHAPES.streamedReply.sse);
+    expect(await reply.ended).toMatchObject({ callId: "gen-abc123", usage: { input: 94, cacheWrite1h: 100, output: 2, reportedCostUsd: 0.95 } });
+    const bare = fakeFetch({ chat: () => Response.json({ id: "gen-bare", choices: [{ message: { content: "OK" } }] }) });
+    const unread = await openrouterPlugin(ENV, memorySecrets(), CATALOG, bare).call({ credential: ISSUED_KEY, connection: {}, model, location: "global", request: { messages: [], max_tokens: 9 } });
+    expect(unread.usage).toBeUndefined();
+    expect(unread.unread).toMatchObject({ why: "the reply carried no usage", bound: { output: 9 } });
+    expect(unread.unread!.bound.input).toBeGreaterThan(0);
   });
 });
