@@ -291,26 +291,32 @@ describe("a task's call refused for the user's settings", () => {
 
 // The owner, 2026-11-29: the app never changes a user's model choice by itself.
 describe("a task's saved models", () => {
-  it("are written by the user's own taps on Model for each task only", () => {
-    // Every source file of the shell, as its text (Vite's import.meta.glob).
-    const sources = Object.fromEntries(
-      Object.entries(import.meta.glob<string>("../src/**/*.ts", { query: "?raw", import: "default", eager: true })).map(([path, text]) => [path.replace("../src/", ""), text]),
+  it("are changed by no visit, call, Try it or help request, even once both are blocked and others are proposed", async () => {
+    // One task the user chose, one accepted from its proposal.
+    await post("change", [["task", "match"], ["main.match", modelKey(smallest[0])], ["fallback.match", modelKey(smallest[1])]]);
+    const shown = (await open()).match(/<input type="hidden" name="proposed\.extract" value="([^"]*)">/)![1]!.replaceAll("&#124;", "|");
+    await post("accept", [["proposed.extract", shown]]);
+    const before = (await env.DB.prepare("SELECT * FROM task_routes WHERE user_id = ? ORDER BY task").bind(userId).all()).results;
+    expect(before.map((r) => r.task)).toEqual(["extract", "match"]);
+    // The owner blocks both of match's models, which extract's proposal uses too.
+    blocked.add(smallest[0].model).add(smallest[1].model);
+    refusing.add(smallest[0].model).add(smallest[1].model);
+    await open();
+    await ask("match");
+    await ask("extract");
+    await post("try", [["task", "match"]]);
+    await post("try", [["task", "extract"]]);
+    await handleTaskModels(
+      new Request(`${ORIGIN}${TASK_MODELS_PATH}/help`, { method: "POST", headers: { origin: ORIGIN, accept: "application/json" }, body: new URLSearchParams([["task", "match"], ["main.match", modelKey(smallest[2])], ["fallback.match", ""]]) }),
+      { ...(await input()), viewer: "friend" },
     );
-    const files = Object.keys(sources);
-    const readFileSync = (f: string) => sources[f]!;
-    expect(files.length).toBeGreaterThan(50);
-    const writes = files.filter((f) => /\b(INSERT\s+(OR\s+\w+\s+)?INTO|UPDATE|DELETE\s+FROM|REPLACE\s+INTO)\s+task_routes\b/i.test(readFileSync(f)));
-    expect(writes).toEqual(["models/tasks.ts"]);
-    const tasks = readFileSync("models/tasks.ts");
-    // One write, made only by the three things the user taps: Save, Accept all and the free tap.
-    expect(tasks.match(/task_routes \(/g)).toHaveLength(1);
-    const writers = [...tasks.matchAll(/^export async function (\w+)[\s\S]*?^}/gm)].filter((m) => m[0].includes("prepareChoiceWrite(") || m[0].includes("changeWrites(")).map((m) => m[1]);
-    expect(writers.sort()).toEqual(["acceptProposals", "changeTasks", "useFreeModels"]);
-    const callers = files.filter((f) => f !== "models/tasks.ts" && /\b(acceptProposals|changeTasks|useFreeModels)\(/.test(readFileSync(f)));
-    expect(callers).toEqual(["models/picker-page.ts"]);
-    // And there, only from a POST the user sends.
-    const page = readFileSync("models/picker-page.ts");
-    const handler = page.slice(page.indexOf("export async function handleTaskModels"));
-    expect(handler.indexOf("acceptProposals(")).toBeGreaterThan(handler.indexOf('if (request.method !== "POST")'));
+    await handleProviders(new Request(`${ORIGIN}/chief-of-staff/models/setup/providers`), {
+      db: env.DB, plugins: await plugins(), readPlugins: plugins, secrets: vaultSecrets(env.DB, ENV), userId, viewer: "owner", appOrigin: ORIGIN, now: NOW, fetcher,
+    });
+    await open();
+    // Proposals moved on to allowed models; the saved choices did not.
+    const { routes } = await readTaskRoutes(env.DB, await plugins(), userId);
+    expect(routes.find((r) => r.task.id === "extract")!.proposal?.main.model).not.toBe(smallest[0].model);
+    expect((await env.DB.prepare("SELECT * FROM task_routes WHERE user_id = ? ORDER BY task").bind(userId).all()).results).toEqual(before);
   });
 });
