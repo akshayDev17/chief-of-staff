@@ -2,7 +2,7 @@
 // formats, the container table, how the meter counts, what it does not
 // count yet, and the styles. Platform Usage (platform-usage-page.ts) shows
 // the owner's own meter; Admin · Users (admin-users-page.ts) every
-// account's, and their total beside Cloudflare's figure.
+// account's, and their total beside Cloudflare's own figures.
 //
 // Container costs are fractions of a cent a step, so every figure keeps four
 // decimals below a dollar: the readout is compared with Cloudflare's own

@@ -2,7 +2,7 @@
 # The release pipeline's deploy of the Worker as a tagged version
 # (.github/workflows/release-shell.yml, README "Releasing the shell").
 #
-#   TAG=... GITHUB_SHA=... ACCESS_TEAM_DOMAIN=... ACCESS_AUD=... scripts/release-deploy.sh
+#   TAG=... GITHUB_SHA=... ACCESS_TEAM_DOMAIN=... ACCESS_AUD=... CLOUDFLARE_ACCOUNT_ID=... scripts/release-deploy.sh
 #
 # It deploys wrangler.release.json: wrangler.jsonc with every kept agent
 # image tag in the agent container's image map, which the step before writes
@@ -12,9 +12,12 @@
 #
 # A deploy replaces every Worker variable with the ones it is given, so each
 # value the Worker reads comes from the GitHub environment `production`:
-# ACCESS_TEAM_DOMAIN and ACCESS_AUD (the release stops earlier without them).
-# Nothing is defaulted here. APP_ORIGIN ships in wrangler.jsonc "vars"; the
-# secret (VAULT_KEY) stays. The variables the removed Bedrock,
+# ACCESS_TEAM_DOMAIN and ACCESS_AUD (the release stops earlier without them),
+# and CLOUDFLARE_ACCOUNT_ID, the account the deploy targets, as CF_ACCOUNT_ID:
+# the account whose Containers usage Admin · Users reads
+# (src/meter/cloudflare-usage.ts). Nothing is defaulted here. APP_ORIGIN
+# ships in wrangler.jsonc "vars"; the secrets (VAULT_KEY,
+# CF_ANALYTICS_TOKEN) stay. The variables the removed Bedrock,
 # Foundry and Vertex AI plug-ins read are no longer passed, so a release
 # clears them from the Worker. `make release-deploy-check` runs this with a
 # stand-in for npx.
@@ -24,6 +27,10 @@ if [ ! -f wrangler.release.json ]; then
   echo "release-deploy: no wrangler.release.json; write it with scripts/agent-images.mjs release-config first" >&2
   exit 1
 fi
+if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
+  echo "release-deploy: CLOUDFLARE_ACCOUNT_ID is not set; set it in the production environment" >&2
+  exit 1
+fi
 
 exec npx wrangler deploy --config wrangler.release.json --tag "$TAG" --message "$TAG from ${GITHUB_SHA}" \
-  --var "ACCESS_TEAM_DOMAIN:${ACCESS_TEAM_DOMAIN}" --var "ACCESS_AUD:${ACCESS_AUD}"
+  --var "ACCESS_TEAM_DOMAIN:${ACCESS_TEAM_DOMAIN}" --var "ACCESS_AUD:${ACCESS_AUD}" --var "CF_ACCOUNT_ID:${CLOUDFLARE_ACCOUNT_ID}"

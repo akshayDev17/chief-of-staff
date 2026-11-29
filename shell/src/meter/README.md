@@ -60,8 +60,42 @@ $0.0090 + $0.0180 + $0.0010 = $0.0280; an hour of `standard-1` (1/2 vCPU,
   GiB-hours, vCPU-minutes, GB-hours), per day and per job site.
 - **Admin · Users**, `GET /chief-of-staff/admin/users`
   (`admin-users-page.ts`): every account's meter, the owner's first, the
-  image checks, and the total of all of them, with what to expect when it
-  is set beside the Containers usage on the Cloudflare dashboard (M3 step 8).
+  image checks, and the total of all of them, beside Cloudflare's own
+  figures for the month and the gap (below).
+
+## Beside Cloudflare's own figures
+
+Admin · Users sets the meter's total for the month beside Cloudflare's own
+Containers usage for the same month (`cloudflare-usage.ts`): memory in
+GiB-hours, CPU in vCPU-minutes and disk in GB-hours, each also in dollars at
+the same rates, and the gap, the meter minus Cloudflare.
+
+- **The source.** One read-only query of Cloudflare's GraphQL Analytics API,
+  `containersUsageAdaptiveGroups`, by UTC day from the month's 1st to today,
+  summed. Cloudflare's docs name this dataset as the one behind the
+  dashboard's usage estimates and "the ones to use when estimating your
+  billing costs" (Querying Containers metrics with GraphQL, dateModified
+  2026-04-23). Its sums are `cpuTimeSec` (seconds), and `allocatedMemory`
+  and `allocatedDisk` (byte-seconds), for the whole Cloudflare account. It
+  has no instance-type dimension, so the comparison is per resource, not
+  per size.
+- **The units.** Memory byte-seconds are divided by 2^30 (GiB) and disk
+  byte-seconds by 10^9 (GB), the units Cloudflare's prices are in; CPU
+  seconds are vCPU-seconds.
+- **The credentials.** The token is the Worker secret `CF_ANALYTICS_TOKEN`
+  (Account Analytics: Read only); the account id is `CF_ACCOUNT_ID`, which
+  each release passes from the production environment's
+  `CLOUDFLARE_ACCOUNT_ID`. The token is sent only in the read's
+  Authorization header. A failed read is one of a few short codes, never a
+  message from Cloudflare or the runtime, so no page, log or route carries
+  the token (`test/cloudflare-usage.test.ts`).
+- **The live read.** Each view reads Cloudflare once (five-second limit)
+  and stores nothing. A failed read is a short note saying the figures
+  could not be read and to compare on the dashboard. Never an error page.
+- **Its cost.** One GraphQL query and one subrequest per view, no D1
+  write, and nothing when no one views the page. Cloudflare's GraphQL docs
+  list a quota (300 queries per five minutes) and no price for the API (a
+  docs figure: the limits page, read 2026-11-29).
 
 Both are owner only, behind Cloudflare Access: every viewer is the owner
 until invitations bring friends (T45), and a friend never sees either. The
@@ -92,9 +126,15 @@ meter itself starts no container.
 
 - Cent-exact agreement with Cloudflare's invoice, which can be compared only
   once a billing cycle closes. The meter over-counts CPU on purpose.
-- Cloudflare's own usage figures are not read by the app: comparing them
-  needs an Analytics API token, a new setting, so the owner compares by eye
-  on the dashboard.
+- That Cloudflare's analytics equal its invoice: its GraphQL docs say the
+  datasets "should not be used as a measure for usage that Cloudflare uses
+  for billing purposes", while its Containers page names this dataset for
+  estimating billing. The figures are compared, not billed from.
+- The unit of Cloudflare's byte-seconds (binary or decimal) is not stated
+  in its docs; the conversion above is the one to check if memory or disk
+  differ by about 7%.
+- Per-size agreement: Cloudflare's dataset has no instance type.
+- Which app's containers: Cloudflare's figure is the whole account's.
 - Cost per submitted application (design-v3 1.7): no application exists
   before M12; `container_runs` carries `site`, `company` and `run_id` for it.
 - A base account's meter is checked live in M8, on the owner's base account

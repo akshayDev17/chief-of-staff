@@ -27,7 +27,8 @@ file and version, so a component's CI job sees only its own changes:
   spend per model and per task (see `shell/src/models/README.md`).
   It keeps the owner-cost meter on every account: each run's container
   seconds by size, at Cloudflare's published prices, on Platform Usage and
-  Admin · Users (see `shell/src/meter/README.md`).
+  Admin · Users, where the total sits beside Cloudflare's own Containers
+  usage for the month (see `shell/src/meter/README.md`).
   It holds the Durable Objects: each user's `Chief` with the user's waiting
   list, each run's `Run` with the run's record, its ADK session and its
   waiting records, served to the run's container as `sessions.cos`, and the
@@ -174,7 +175,9 @@ agent image (below), it runs in the GitHub environment
    (`shell/scripts/release-deploy.sh`; run for a new image, the tag is
    `shell-v<version>-<image tag>`),
    passing `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN` as variables alongside the
-   `APP_ORIGIN` in `shell/wrangler.jsonc`. A deploy keeps the Worker's secrets but replaces
+   `APP_ORIGIN` in `shell/wrangler.jsonc`, and the environment's
+   `CLOUDFLARE_ACCOUNT_ID` as `CF_ACCOUNT_ID`, the account whose Containers
+   usage Admin · Users reads. A deploy keeps the Worker's secrets but replaces
    its variables, so a variable set only in the Cloudflare dashboard is gone
    after the next release: set them in the `production` environment;
 7. checks the current and the previous agent image tag live on the new
@@ -189,9 +192,9 @@ PKCE needs no client secret, the callback is built from `APP_ORIGIN`, and the
 app's name is fixed in code. The seven variables the removed Bedrock, Foundry
 and Vertex AI plug-ins read are no longer read.
 
-**The Worker's one secret** is stored with `npx wrangler secret put` in
+**The Worker's two secrets** are stored with `npx wrangler secret put` in
 `shell/`, never in the repository or the `production` environment, and a
-release keeps it:
+release keeps them:
 
 - `VAULT_KEY`, the vault key (32 random bytes, base64), which wraps every
   user's own vault key. Set it once, before anyone uses Connect OpenRouter:
@@ -203,6 +206,11 @@ release keeps it:
   Without it, Connect OpenRouter says the app's own side is not set up
   (missing VAULT_KEY). Never rotate it casually: it unwraps every user's
   vault key.
+- `CF_ANALYTICS_TOKEN`, a Cloudflare API token with Account Analytics: Read
+  only, with which Admin · Users reads Cloudflare's own Containers usage
+  for the month beside the meter (`shell/src/meter/README.md`). It is sent
+  only in that read's Authorization header. Without it, Admin · Users says
+  Cloudflare's figures could not be read.
 
 `ISSUER_KEYS` (the removed issuer's key) and `ENTRA_CERT_KEY` are no longer
 read; the owner may delete them with `npx wrangler secret delete`.
