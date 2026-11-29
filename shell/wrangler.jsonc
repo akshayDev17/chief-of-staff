@@ -5,7 +5,9 @@
 // and ACCESS_AUD (the AUD tag of the Access application the portfolio-app
 // tool makes over /chief-of-staff), both from the GitHub environment
 // `production`, where the tool writes them (README "Releasing the shell").
-// Without both, the Worker refuses every request (src/access.ts).
+// Without both, the Worker refuses every request (src/access.ts). And
+// CF_ACCOUNT_ID, from that environment's CLOUDFLARE_ACCOUNT_ID: the account
+// whose Containers usage Admin · Users reads (src/meter/cloudflare-usage.ts).
 {
   "name": "chief-of-staff-shell",
   "main": "src/index.ts",
@@ -76,8 +78,10 @@
   // check of an agent image records (src/agent/image-checks.ts), so a check
   // shows which Worker release served which image tag.
   "version_metadata": { "binding": "CF_VERSION_METADATA" }
-  // The one secret is never written here: VAULT_KEY (32 random bytes,
+  // The secrets are never written here: VAULT_KEY (32 random bytes,
   // base64; src/vault.ts, src/providers/secrets.ts), which seals the key
-  // OpenRouter issues each user, stored with `npx wrangler secret put`
-  // (README "Releasing the shell"), which a release keeps.
+  // OpenRouter issues each user, and CF_ANALYTICS_TOKEN, the read-only
+  // Analytics token Admin · Users reads Cloudflare's Containers usage with
+  // (src/meter/cloudflare-usage.ts), each stored with `npx wrangler secret
+  // put` (README "Releasing the shell"), which a release keeps.
 }

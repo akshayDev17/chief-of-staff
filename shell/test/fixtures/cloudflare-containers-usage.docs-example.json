@@ -1,0 +1,38 @@
+{
+  "about": "A real response shape, saved from Cloudflare's own docs, not from this account: the example response of containersUsageAdaptiveGroups on 'Querying Containers metrics with GraphQL' (https://developers.cloudflare.com/analytics/graphql-api/tutorials/querying-container-metrics/, dateModified 2026-04-23, read 2026-11-29), for its query grouped by date with sum { cpuTimeSec allocatedMemory allocatedDisk txBytes }. Its figures are the docs' own example figures. The app's live call is never made from a developer's machine with the production token.",
+  "response": {
+    "data": {
+      "viewer": {
+        "accounts": [
+          {
+            "containersUsageAdaptiveGroups": [
+              {
+                "dimensions": {
+                  "date": "2026-04-20"
+                },
+                "sum": {
+                  "allocatedDisk": 172800000000000,
+                  "allocatedMemory": 22118400000000,
+                  "cpuTimeSec": 3742.18,
+                  "txBytes": 8471239
+                }
+              },
+              {
+                "dimensions": {
+                  "date": "2026-04-21"
+                },
+                "sum": {
+                  "allocatedDisk": 172800000000000,
+                  "allocatedMemory": 22118400000000,
+                  "cpuTimeSec": 3955.02,
+                  "txBytes": 9023841
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "errors": null
+  }
+}

@@ -35,9 +35,9 @@ export { Run } from "./objects/run";
 export { FilesCos, HubCos, ModelsCos, SessionsCos, VaultCos } from "./agent/cos";
 
 // Variables and secrets the Worker reads besides Access's: APP_ORIGIN (in
-// wrangler.jsonc "vars") and VAULT_KEY (secret: the vault key, which seals
-// the key OpenRouter issues each user; src/providers/secrets.ts). See
-// src/providers/README.md.
+// wrangler.jsonc "vars"), VAULT_KEY (secret: the vault key, which seals
+// the key OpenRouter issues each user; src/providers/secrets.ts; see
+// src/providers/README.md), and CF_ANALYTICS_TOKEN and CF_ACCOUNT_ID below.
 export interface Env extends ProvidersEnv {
   // Cloudflare Access team domain, `<team>.cloudflareaccess.com` (as the
   // portfolio-app tool writes it) or `https://<team>.cloudflareaccess.com`.
@@ -52,6 +52,13 @@ export interface Env extends ProvidersEnv {
   OWNER: DurableObjectNamespace<Owner>;
   // This Worker version's id and tag, recorded on each live image check.
   CF_VERSION_METADATA?: WorkerVersionMetadata;
+  // Admin · Users' read of Cloudflare's own Containers usage
+  // (src/meter/cloudflare-usage.ts): the read-only Analytics token (secret,
+  // Account Analytics: Read only), sent only in that read's Authorization
+  // header, and the account id, which each release passes from the
+  // production environment's CLOUDFLARE_ACCOUNT_ID.
+  CF_ANALYTICS_TOKEN?: string;
+  CF_ACCOUNT_ID?: string;
 }
 
 const json =(body: unknown, status = 200): Response =>
@@ -135,12 +142,13 @@ export default {
       return handlePlatformUsage({ db: env.DB, userId: user.id, now });
     }
     // Owner only, behind the Access check above: Admin · Users' meter
-    // readout, every account's owner-cost meter and their total (T23).
+    // readout, every account's owner-cost meter and their total (T23),
+    // beside Cloudflare's own figures for the month.
     if (isAdminUsersPath(url.pathname) && request.method === "GET") {
       const now = new Date();
       const user = await userFromAccess(env.DB, claims, now);
       if (!user) return accessDenied();
-      return handleAdminUsers({ db: env.DB, viewerId: user.id, now });
+      return handleAdminUsers({ db: env.DB, viewerId: user.id, now, cloudflare: { token: env.CF_ANALYTICS_TOKEN, accountId: env.CF_ACCOUNT_ID, fetcher: fetch } });
     }
     // Owner only, behind the Access check above: M3 step 10 on the deployed
     // Worker, on a made-up test user's own Run object (T21).

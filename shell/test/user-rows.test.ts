@@ -21,6 +21,7 @@ const APP_WIDE: Record<string, string> = {
   agent_images: "the agent image tags the shell may start, one image for every user (0018)",
   agent_image_releases: "which agent image tag new runs start on, and each release and rollback (0018)",
   agent_image_checks: "the pipelines' live checks of an image tag, run with no user (0018)",
+  cloudflare_usage_reads: "Cloudflare's own Containers usage for the whole Cloudflare account, per month (0022)",
 };
 
 // D1's and SQLite's own bookkeeping.

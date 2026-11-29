@@ -2,10 +2,11 @@
 // `make release-deploy-check` (part of `make test`): runs the release's
 // deploy step, scripts/release-deploy.sh, for real with a stand-in `npx` that
 // records its arguments, and checks that `wrangler deploy` gets exactly the
-// release config (the one with the agent image map), the tag, the message and
-// the two Access variables, and none of the removed provider plug-ins'
-// variables even when the environment still holds them; and that it refuses
-// to deploy without the release config. No account is touched.
+// release config (the one with the agent image map), the tag, the message,
+// the two Access variables and the account id, and none of the removed
+// provider plug-ins' variables even when the environment still holds them;
+// and that it refuses to deploy without the release config or the account
+// id. No account is touched.
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,7 +20,7 @@ const fail = (message) => {
   process.exit(1);
 };
 
-const BASE = { TAG: "shell-v0.1.0-7", GITHUB_SHA: "abc123", ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com", ACCESS_AUD: "aud-tag" };
+const BASE = { TAG: "shell-v0.1.0-7", GITHUB_SHA: "abc123", ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com", ACCESS_AUD: "aud-tag", CLOUDFLARE_ACCOUNT_ID: "0123456789abcdef0123456789abcdef" };
 // What the removed Bedrock, Foundry and Vertex AI plug-ins read; a production
 // environment may still hold them.
 const REMOVED = {
@@ -34,6 +35,7 @@ const REMOVED = {
 const DEPLOY_ARGS = [
   "wrangler", "deploy", "--config", "wrangler.release.json", "--tag", BASE.TAG, "--message", `${BASE.TAG} from ${BASE.GITHUB_SHA}`,
   "--var", `ACCESS_TEAM_DOMAIN:${BASE.ACCESS_TEAM_DOMAIN}`, "--var", `ACCESS_AUD:${BASE.ACCESS_AUD}`,
+  "--var", `CF_ACCOUNT_ID:${BASE.CLOUDFLARE_ACCOUNT_ID}`,
 ];
 
 const dir = mkdtempSync(join(tmpdir(), "cos-release-deploy-"));
@@ -65,7 +67,15 @@ try {
     const got = deploy(env);
     if (!isDeepStrictEqual(got, DEPLOY_ARGS)) fail(`${name}: wrangler got ${JSON.stringify(got)}`);
   }
-  console.log(`check-release-deploy: ${cases.length + 1} cases passed`);
+
+  // Without the account id it deploys nothing, rather than a Worker that
+  // cannot read Cloudflare's figures.
+  rmSync(record, { force: true });
+  const { CLOUDFLARE_ACCOUNT_ID: _, ...noAccount } = BASE;
+  const noId = spawnSync("bash", [script], { cwd: dir, encoding: "utf8", env: { PATH: `${dir}:${process.env.PATH}`, ...noAccount } });
+  if (noId.status === 0 || !noId.stderr.includes("CLOUDFLARE_ACCOUNT_ID")) fail("it deployed without CLOUDFLARE_ACCOUNT_ID");
+  if (existsSync(record)) fail("it called npx without CLOUDFLARE_ACCOUNT_ID");
+  console.log(`check-release-deploy: ${cases.length + 2} cases passed`);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

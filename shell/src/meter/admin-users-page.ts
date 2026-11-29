@@ -1,8 +1,9 @@
 // Admin · Users' meter readout (design-v3 10.1, 11.5; T23): every
 // account's owner-cost meter this month, the owner's own included, the
 // agent image's live checks (containers that belong to no account), and the
-// total of all of them, in the units Cloudflare's own figures use, to set
-// beside the Containers usage on the Cloudflare dashboard (M3 step 8).
+// total of all of them, in the units Cloudflare's own figures use, set
+// beside Cloudflare's own Containers usage for the month, read from its
+// GraphQL Analytics API (cloudflare-usage.ts), and the gap between them.
 //
 //   GET /chief-of-staff/admin/users
 //
@@ -13,15 +14,27 @@
 //
 // One read of every container_runs row this month and one of the image
 // checks, each account summed on its own (meter.ts sumMeter), so each row
-// and the total add up.
+// and the total add up; and one read of the stored Cloudflare figures,
+// refreshed live at most every ten minutes (cloudflare-usage.ts). A
+// Cloudflare read that fails is a short note on the page, never an error.
 
 import { NO_BROWSER_SIZE } from "../agent/container";
 import { ADMIN_USERS_PATH, PLATFORM_USAGE_PATH } from "../paths";
 import { CONTROLS_CSS, esc, PAGE_CSS } from "../prices/page";
 import { monthStart, nextMonthStart } from "../proxy/ledger";
+import {
+  cloudflareDiskGBHours,
+  cloudflareMemoryGiBHours,
+  cloudflareUsageForPage,
+  cloudflareVcpuMinutes,
+  USAGE_FAILURE_TEXT,
+  type CloudflareUsage,
+  type PageUsage,
+} from "./cloudflare-usage";
 import { readContainerRuns, readImageCheckRuns } from "./container-runs";
 import { addLines, meterDay, sumMeter, type ContainerRunRow, type Meter, type MeterLine, type MeterWindow } from "./meter";
-import { costCell, dayMonth, duration, FIGURE_HEADS, figureCells, hhmm, howItCounts, meterMoney, NOT_METERED, READOUT_CSS, runningPill } from "./readout";
+import { CLOUDFLARE_PRICES } from "./prices";
+import { dayMonth, diskGBHours, duration, FIGURE_HEADS, figureCells, hhmm, howItCounts, memoryGiBHours, meterMoney, NOT_METERED, READOUT_CSS, runningPill, units, vcpuMinutes } from "./readout";
 
 export interface AccountMeter {
   userId: string;
@@ -36,6 +49,7 @@ export interface AdminUsersInput {
   accounts: AccountMeter[];
   imageChecks: Meter;
   unfinishedChecks: number;
+  cloudflare: PageUsage;
 }
 
 const today = (m: Meter) => meterDay(m, m.now.slice(0, 10));
@@ -48,6 +62,60 @@ function accountRow(a: AccountMeter, viewerId: string): string {
   const you = a.userId === viewerId ? `<span class="u-sub">you, the owner</span>` : "";
   const day = today(a.meter);
   return `<tr><td>${esc(a.email)}${runningPill(a.meter.total)}${you}${todayLine(day)}</td>${todayCell(day)}${figureCells(a.meter.total)}</tr>`;
+}
+
+// Cloudflare's figures in dollars at the same rates the meter uses.
+function cloudflareUsd(u: CloudflareUsage): number {
+  const { usdPerGiBSecond, usdPerVcpuSecond, usdPerGBSecond } = CLOUDFLARE_PRICES.rates;
+  return cloudflareMemoryGiBHours(u) * 3600 * usdPerGiBSecond + u.cpuSeconds * usdPerVcpuSecond + cloudflareDiskGBHours(u) * 3600 * usdPerGBSecond;
+}
+
+// Each resource's name reads as the row's text, as an account's does above.
+const CF_CSS = `
+table.meter.cf tbody th { font-size: inherit; font-weight: 400; color: var(--text); }
+table.meter.cf tbody tr:last-child th { border-bottom: 0; }
+table.meter.cf .u-sub.unit { white-space: nowrap; }
+.tbl-wrap + ul.plain { margin-top: 12px; }
+`;
+
+// The meter minus Cloudflare, signed; "about 0" below the readout's smallest figure.
+const gap = (n: number, show: (n: number) => string): string => (Math.abs(n) < 0.0001 ? "about 0" : `${n > 0 ? "+" : "−"}${show(Math.abs(n))}`);
+
+// The meter's total beside Cloudflare's own figures for the month, or a
+// short note when Cloudflare's have not been read.
+function besideCloudflare(all: MeterLine, cf: PageUsage, unfinished: string): string {
+  const failed = cf.failure ? USAGE_FAILURE_TEXT[cf.failure] : "";
+  const u = cf.usage;
+  let body: string;
+  if (u && cf.readAt) {
+    // Each resource, its unit on the line under it, so a phone never breaks the unit.
+    const rows: [string, string, number, number, (n: number) => string][] = [
+      ["Memory", "GiB-hours", memoryGiBHours(all), cloudflareMemoryGiBHours(u), units],
+      ["CPU", "vCPU-minutes", vcpuMinutes(all), cloudflareVcpuMinutes(u), units],
+      ["Disk", "GB-hours", diskGBHours(all), cloudflareDiskGBHours(u), units],
+      ["Cost", "at Cloudflare's prices", all.usd, cloudflareUsd(u), meterMoney],
+    ];
+    const stale = failed ? ` The latest read failed: ${failed}.` : "";
+    body = `<p class="small muted">Cloudflare's Containers usage for the whole Cloudflare account, ${dayMonth(`${u.month}-01`)} to ${dayMonth(u.throughDay)} (UTC days), read at ${hhmm(cf.readAt)}.${stale}</p>
+<div class="tbl-wrap"><table class="meter cf" aria-labelledby="cf-h">
+<thead><tr><th scope="col">This month</th><th scope="col" class="num">Meter</th><th scope="col" class="num">Cloudflare</th><th scope="col" class="num">Gap<span class="u-sub">meter − Cloudflare</span></th></tr></thead>
+<tbody>
+${rows.map(([what, unit, meter, theirs, show]) => `<tr><th scope="row">${what}<span class="u-sub${unit.includes(" ") ? "" : " unit"}">${unit}</span></th><td class="num">${show(meter)}</td><td class="num">${show(theirs)}</td><td class="num">${gap(meter - theirs, show)}</td></tr>`).join("\n")}
+</tbody>
+</table></div>`;
+  } else {
+    body = `<p class="small">Cloudflare's figures could not be read: ${failed || USAGE_FAILURE_TEXT.error}. Compare the total above with the Containers usage on the Cloudflare dashboard.</p>`;
+  }
+  return `<section class="card" aria-labelledby="cf-h"><h2 id="cf-h">Beside Cloudflare's figures</h2>
+${body}
+<ul class="small plain">
+<li>Memory and disk: Cloudflare's should be at or a little under the meter's, which counts from just before each container starts to just after it stops.</li>
+<li>CPU: Cloudflare's will be lower. It counts busy CPU only, and the meter counts all of it.</li>
+<li>Both are before the monthly amounts Cloudflare includes, which its bill takes off first.</li>
+<li>Cloudflare's figures are its analytics, not its invoice, and include any other app's containers on the account.</li>
+${unfinished}
+</ul>
+</section>`;
 }
 
 export function renderAdminUsersPage(input: AdminUsersInput): string {
@@ -67,7 +135,7 @@ export function renderAdminUsersPage(input: AdminUsersInput): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Admin · Users · Chief of staff</title>
-<style>${PAGE_CSS}${CONTROLS_CSS}${READOUT_CSS}</style>
+<style>${PAGE_CSS}${CONTROLS_CSS}${READOUT_CSS}${CF_CSS}</style>
 </head>
 <body>
 <main class="screen">
@@ -87,33 +155,36 @@ ${rows}
 </table></div>
 <p class="small muted">Your own account per size, per day and per job site is on <a href="${PLATFORM_USAGE_PATH}">Platform Usage</a>. Not counted yet: ${NOT_METERED.map(([what]) => what.toLowerCase()).join(", ")}.</p>
 </section>
-<section class="card" aria-labelledby="cf-h"><h2 id="cf-h">Beside Cloudflare's figure</h2>
-<ul class="small plain">
-<li>Compare the Containers usage the Cloudflare dashboard shows for this month, which is the whole Cloudflare account's, with the total row above. Cloudflare's memory and disk should be at or a little under the meter's, which counts from just before each container starts to just after it stops.</li>
-<li>Cloudflare's CPU will be lower: it counts busy CPU only, and the meter counts all of it.</li>
-<li>The meter's figures are before the monthly amounts Cloudflare includes; Cloudflare's bill takes those off first.</li>
-<li>Any other app's containers on the same Cloudflare account are in Cloudflare's figure and not here.</li>
-${unfinished}
-</ul>
-</section>
+${besideCloudflare(all, input.cloudflare, unfinished)}
 ${howItCounts()}
 </main>
 </body>
 </html>`;
 }
 
+// How Admin · Users reads Cloudflare's figures: the read-only Analytics
+// token (the secret CF_ANALYTICS_TOKEN) and the account id (CF_ACCOUNT_ID),
+// both undefined when not set, and the fetch it reads them with.
+export interface CloudflareReadDeps {
+  token: string | undefined;
+  accountId: string | undefined;
+  fetcher: typeof fetch;
+}
+
 export interface AdminUsersDeps {
   db: D1Database;
   viewerId: string;
   now: Date;
+  cloudflare: CloudflareReadDeps;
 }
 
-export async function readAdminUsersInput({ db, viewerId, now }: AdminUsersDeps): Promise<AdminUsersInput> {
+export async function readAdminUsersInput({ db, viewerId, now, cloudflare }: AdminUsersDeps): Promise<AdminUsersInput> {
   const window: MeterWindow = { from: monthStart(now), to: nextMonthStart(now) };
-  const [users, rows, checks] = await Promise.all([
+  const [users, rows, checks, cf] = await Promise.all([
     db.prepare("SELECT id, email FROM users ORDER BY created_at, id").all<{ id: string; email: string }>(),
     readContainerRuns(db, window),
     readImageCheckRuns(db, window, NO_BROWSER_SIZE),
+    cloudflareUsageForPage({ db, now, ...cloudflare }),
   ]);
   const byUser = new Map<string, ContainerRunRow[]>();
   for (const r of rows) (byUser.get(r.userId) ?? byUser.set(r.userId, []).get(r.userId)!).push(r);
@@ -124,6 +195,7 @@ export async function readAdminUsersInput({ db, viewerId, now }: AdminUsersDeps)
     accounts: users.results.map((u) => ({ userId: u.id, email: u.email, meter: sumMeter(byUser.get(u.id) ?? [], window, now) })),
     imageChecks: sumMeter(checks.rows, window, now),
     unfinishedChecks: checks.unfinished,
+    cloudflare: cf,
   };
 }
 

@@ -28,9 +28,12 @@ name: Release shell
 # also writes there (ACCESS_TEAM_DOMAIN as the bare host
 # `<team>.cloudflareaccess.com`; the Worker also accepts it with https://).
 # No model provider needs a variable (OpenRouter's PKCE needs no client
-# secret, and its callback is built from APP_ORIGIN); the Worker's one secret
-# (VAULT_KEY) is set with `wrangler secret put` and kept by
-# every release. A deploy replaces the Worker's variables, so a value set only
+# secret, and its callback is built from APP_ORIGIN); the Worker's secrets
+# (VAULT_KEY, and CF_ANALYTICS_TOKEN, the read-only Analytics token Admin ·
+# Users reads Cloudflare's Containers usage with) are set with `wrangler
+# secret put` and kept by every release, and the deploy passes
+# CLOUDFLARE_ACCOUNT_ID to the Worker as CF_ACCOUNT_ID, the account that read
+# names. A deploy replaces the Worker's variables, so a value set only
 # in the Cloudflare dashboard does not survive the next release.
 
 on:
