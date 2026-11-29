@@ -149,25 +149,26 @@ describe("a run that waits", () => {
     expect((await stub.moves()).map((m) => m.to)).toEqual(["running", "parked", "running", "finished"]);
   });
 
-  it("parked on storage step 3, wakes on steps 4 and 5 (its steps' container figures) and goes on: its answer is delivered in a new container", async () => {
+  it("parked on storage step 3, wakes on step 4 (its steps' container size and start time) and goes on: its answer is delivered in a new container", async () => {
     const { runId, stub: before, fake, begin } = await runWith(asksThenFinishes());
     await begin();
     await parked(before);
-    // Its storage as the previous Worker left it: step 3's, without the
-    // columns or rows of steps 4 and 5.
-    expect(RUN_STEPS.slice(3).map((s) => s.name)).toEqual(["step container size and start time", "step container refusal"]);
+    // Its storage as the previous Worker left it: step 3's, without step 4's
+    // three columns or its row.
+    expect(RUN_STEPS).toHaveLength(4);
+    expect(RUN_STEPS[3]!.name).toBe("step container size and start time");
     await runInDurableObject(before, (_run, state) => {
       state.storage.sql.exec("ALTER TABLE run_steps DROP COLUMN refusal");
       state.storage.sql.exec("ALTER TABLE run_steps DROP COLUMN ready_ms");
       state.storage.sql.exec("ALTER TABLE run_steps DROP COLUMN size");
-      state.storage.sql.exec("DELETE FROM _sql_schema_migrations WHERE step >= 4");
+      state.storage.sql.exec("DELETE FROM _sql_schema_migrations WHERE step = 4");
     });
     expect(await refusal(before.evict())).toContain("wake this object again");
 
-    // A new instance applies steps 4 and 5 before anything reaches it; its
+    // A new instance applies step 4 before anything reaches it; its
     // container is attached again, as Cloudflare attaches it to every instance.
     const stub = env.RUN.getByName(runObjectName(USER, runId));
-    expect(await stub.wakeUpgrade()).toEqual({ from: 3, to: RUN_STEPS.length });
+    expect(await stub.wakeUpgrade()).toEqual({ from: 3, to: 4 });
     await runInDurableObject(stub, (_run, state) => {
       Object.defineProperty(state, "container", { value: fake.container, configurable: true });
     });

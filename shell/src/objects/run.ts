@@ -240,16 +240,11 @@ export const RUN_STEPS: readonly StorageStep[] = [
   {
     name: "step container size and start time",
     apply(sql) {
-      // Each step's instance type and how long its container took to answer.
+      // Each step's instance type, how long its container took to answer,
+      // and why an image that answered was refused (the wrong tag, an info it
+      // could not read), so its start time is not read as a failure to answer.
       sql.exec("ALTER TABLE run_steps ADD COLUMN size TEXT");
       sql.exec("ALTER TABLE run_steps ADD COLUMN ready_ms INTEGER CHECK (ready_ms IS NULL OR ready_ms >= 0)");
-    },
-  },
-  {
-    name: "step container refusal",
-    apply(sql) {
-      // Why an image that answered was refused (the wrong tag, an info it
-      // could not read), so its start time is not read as a failure to answer.
       sql.exec("ALTER TABLE run_steps ADD COLUMN refusal TEXT");
     },
   },

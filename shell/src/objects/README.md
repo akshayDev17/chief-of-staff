@@ -70,8 +70,7 @@ The steps today:
 | `Run` | 1 `run record and ADK session` | `run` (the record), `sessions` and `events` (ADK 2.15's SqliteSessionService layout) |
 | `Run` | 2 `run moves` | `run_moves` (each change of the run's state, with its time) |
 | `Run` | 3 `waits, effects and steps` | `waits` (each waiting record, waits.ts), `effects` (effect keys), `run_steps` (each step in a container, with its tag and how it ended), and three `run` columns: `start_text`, `mail`, `wait_timeout_seconds` |
-| `Run` | 4 `step container size and start time` | two `run_steps` columns: `size` (the instance type the step's container started as) and `ready_ms` (how long it took to answer, as the Worker timed it) |
-| `Run` | 5 `step container refusal` | one `run_steps` column: `refusal` (why an image that answered was then refused: the wrong tag, or an info the Worker could not read) |
+| `Run` | 4 `step container size and start time` | three `run_steps` columns: `size` (the instance type the step's container started as), `ready_ms` (how long it took to answer, as the Worker timed it) and `refusal` (why an image that answered was then refused: the wrong tag, or an info the Worker could not read) |
 | `Owner` | none | |
 
 ## The run's record, and the seam with the agent image
@@ -209,11 +208,11 @@ usage ledger with the step each fell in, and its moves. A run's page
 refreshes itself while a step is under way.
 
 The Record card also shows the run object's storage version (M3 step 10),
-read only: "Storage step 5 of 5, the last applied at …", from the object's
+read only: "Storage step 4 of 4, the last applied at …", from the object's
 `_sql_schema_migrations` rows (`Run.storageSteps`) against the code's
 `RUN_STEPS`. Before a release that adds a step, a parked run's page shows
-"step 4 of 4"; after it, the page's own read wakes the object, which applies
-the new step first, so it shows "step 5 of 5" with that step's time, after
+"step 3 of 3"; after it, the page's own read wakes the object, which applies
+the new step first, so it shows "step 4 of 4" with that step's time, after
 the release.
 
 Each step's row also shows its container's start time and memory (M3 step
