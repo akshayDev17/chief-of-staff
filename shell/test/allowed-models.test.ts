@@ -6,7 +6,7 @@
 // Every model is picked from the fixture's list by the app's own rules,
 // never named.
 import { env } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { answerModels } from "../src/agent/cos";
 import type { CosProps } from "../src/agent/names";
 import { handleTaskModels } from "../src/models/picker-page";
@@ -43,6 +43,21 @@ const plugins = async () => providerPlugins(ENV, vaultSecrets(env.DB, ENV), awai
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 // OpenRouter's answer to a model the account's privacy settings leave no provider for.
 const DATA_POLICY = "No endpoints found matching your data policy (Free model publication). Configure: https://openrouter.ai/settings/privacy";
+// A stand-in OpenRouter whose /models/user never answers: the read ends only
+// when its own timeout aborts it.
+const hangingUserModels = (inner: ReturnType<typeof fakeFetch>) =>
+  Object.assign(
+    ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname !== "/api/v1/models/user") return inner(input, init);
+      return new Promise<Response>((_, reject) => {
+        const signal = init?.signal;
+        if (signal?.aborted) reject(signal.reason);
+        signal?.addEventListener("abort", () => reject(signal.reason));
+      });
+    }) as typeof fetch,
+    { sent: inner.sent },
+  );
 const listReads = () => fetcher.sent.filter((s) => new URL(s.url).pathname === "/api/v1/models/user").length;
 const chatSent = () => fetcher.sent.filter((s) => s.url.endsWith("/chat/completions")).map((s) => (s.body as { model: string }).model);
 
@@ -70,6 +85,8 @@ const ask = async (task = "match") =>
     { ...props, user: userId },
     { db: env.DB, plugins, now: () => NOW, waitUntil: () => undefined },
   );
+
+afterEach(() => vi.restoreAllMocks());
 
 beforeEach(async () => {
   blocked = new Set();
@@ -161,6 +178,15 @@ describe("Save", () => {
   it("saves nothing when the allowed models cannot be read just then", async () => {
     fetcher = fakeFetch({ userModels: () => json({ error: { code: 503, message: "busy" } }, 503) });
     const res = await post("change", [["task", "match"], ["main.match", modelKey(smallest[0])], ["fallback.match", ""]]);
+    expect([res.status, await res.json()]).toEqual([503, { problem: "Couldn't check OpenRouter just now; nothing was saved", retry: true }]);
+    expect(await saved()).toEqual([]);
+  });
+
+  it("treats an allowed list that never answers as unread: nothing is saved, with the same Try again refusal", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => AbortSignal.abort());
+    fetcher = hangingUserModels(fetcher);
+    const res = await post("change", [["task", "match"], ["main.match", modelKey(smallest[0])], ["fallback.match", ""]]);
+    expect(timeout).toHaveBeenCalledWith(5_000);
     expect([res.status, await res.json()]).toEqual([503, { problem: "Couldn't check OpenRouter just now; nothing was saved", retry: true }]);
     expect(await saved()).toEqual([]);
   });
@@ -262,6 +288,16 @@ describe("a task's call refused for the user's settings", () => {
     refusing.clear();
     expect((await ask()).status).toBe(200);
     expect(rowOf(await open(), "match")).not.toContain("blocked by your OpenRouter settings");
+  });
+
+  it("an allowed list that never answers on the re-read leaves the list as it was and still returns the fallback's answer", async () => {
+    refusing.add(smallest[0].model);
+    vi.spyOn(AbortSignal, "timeout").mockImplementation(() => AbortSignal.abort());
+    fetcher = hangingUserModels(fetcher);
+    const res = await ask();
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ id: `gen-${smallest[1].model}` });
+    expect(await saved()).toEqual([{ task: "match", main_model: smallest[0].model, fallback_model: smallest[1].model, set_how: "changed" }]);
   });
 
   it("says the same once the re-read list leaves the main model out", async () => {

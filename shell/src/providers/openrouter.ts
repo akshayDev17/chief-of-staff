@@ -839,7 +839,7 @@ export function openrouterPlugin(
         ];
       },
       async readAccountModels(credential) {
-        const response = await fetcher(OPENROUTER_USER_MODELS_URL, { headers: { authorization: `Bearer ${credential as string}`, accept: "application/json" } });
+        const response = await fetcher(OPENROUTER_USER_MODELS_URL, { headers: { authorization: `Bearer ${credential as string}`, accept: "application/json" }, signal: AbortSignal.timeout(5_000) });
         const body = await readBody(response);
         if (!response.ok) {
           const e = errorFromBody(response.status, body);
