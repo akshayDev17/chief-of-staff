@@ -40,13 +40,15 @@ export const blend = (input: number, output: number): number => (INPUT_PER_OUTPU
 // One of a model's hosts on OpenRouter, from its endpoints list: its standard
 // input and output price per million tokens (the app's standard-price rule,
 // prices/openrouter.ts modelPrices), whether it runs at standard speed
-// (`service_tier` absent), takes tools and is up (`status` 0).
+// (`service_tier` absent), takes tools and is up (`status` 0), and the most
+// output tokens one call there can give (`max_completion_tokens`), when listed.
 export interface Host {
   input: number;
   output: number;
   standard: boolean;
   tools: boolean;
   up: boolean;
+  maxOutput?: number;
 }
 
 export interface Range {
@@ -71,7 +73,17 @@ export interface Figure {
   output?: Range;
   // When the hosts were read (or the headline, for a figure at it).
   readAt: string;
+  // The most output tokens one call can give at any of the model's hosts:
+  // the largest `max_completion_tokens` of them all, whatever their speed,
+  // tools or status, since a call is not pinned to one host. Absent when
+  // the hosts were not read or any host lists none.
+  maxOutput?: number;
 }
+
+// The largest `max_completion_tokens` over every host, or undefined unless
+// every host lists one.
+export const maxOutputOver = (hosts: readonly Host[] | undefined): number | undefined =>
+  hosts?.length && hosts.every((h) => h.maxOutput !== undefined) ? Math.max(...hosts.map((h) => h.maxOutput!)) : undefined;
 
 export const median = (xs: readonly number[]): number => {
   const s = [...xs].sort((a, b) => a - b);
@@ -109,7 +121,9 @@ export function figureOf(hosts: readonly Host[] | undefined, headline: { input: 
   const tools = (hosts ?? []).filter((h) => h.standard && h.tools);
   const up = tools.filter((h) => h.up);
   const counted = up.length ? up : tools;
-  if (!counted.length) return { usd: blend(headline.input, headline.output), basis: hosts ? "no_host" : "unread", hosts: 0, readAt };
+  const maxOutput = maxOutputOver(hosts);
+  const most = maxOutput !== undefined ? { maxOutput } : {};
+  if (!counted.length) return { usd: blend(headline.input, headline.output), basis: hosts ? "no_host" : "unread", hosts: 0, readAt, ...most };
   const range = (xs: number[]): Range => ({ min: Math.min(...xs), max: Math.max(...xs) });
   return {
     usd: median(counted.map((h) => blend(h.input, h.output))),
@@ -118,6 +132,7 @@ export function figureOf(hosts: readonly Host[] | undefined, headline: { input: 
     input: range(counted.map((h) => h.input)),
     output: range(counted.map((h) => h.output)),
     readAt,
+    ...most,
   };
 }
 

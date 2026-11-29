@@ -56,8 +56,9 @@
 // recorded as $0: the plug-in's upper bound on its tokens is costed at list
 // price (`boundCost`) and the row says so (`usage_source` 'none') until the
 // provider's own record of the call replaces it. When the plug-in could not
-// bound the output (no cap in the request, no most output listed for the
-// model), the row is flagged as not bounded (`output_unbounded`).
+// bound the output (no cap in the request, and neither a most output for
+// every host of the model nor its context window listed), the row is flagged
+// as not bounded (`output_unbounded`).
 //
 // A refusal the plug-in reads as the grant removed on the provider's side
 // (`connect.classify` says `not_set_up`), whether minting the credential or
@@ -181,8 +182,9 @@ export function costOf(usage: Usage, short: Prices, long: Prices): Cost {
 // input token is at the dearest input-side rate the model lists (input,
 // cached input or either cache write, at either prompt length), every output
 // token at the dearer output rate of the two lengths, plus the fee per call.
-// The output is the request's cap or the model's most output, so the cost is
-// an upper bound on the call; only for an Unread whose output is not bounded
+// The output is the request's cap or, with none, the most any of the model's
+// hosts can give (else its context window), so the cost is an upper bound on
+// the call wherever OpenRouter routes it; only for an Unread whose output is not bounded
 // (`outputBounded` false) is it an estimate, which the row flags. $0 only for
 // a model whose every rate is $0.
 export function boundCost(bound: Usage, short: Prices, long: Prices): Cost {
