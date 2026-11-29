@@ -1,5 +1,7 @@
-// Mail that reaches the app through Cloudflare Email Routing, M3's one mail
-// source (T22). A message sent to an address the app owns (migration 0020)
+// Mail that reaches the app through Cloudflare Email Routing: one mail
+// source, built here (T22) and not set up; no app address or Email Routing
+// is configured in M3, and the live email check is M6 step 10, by the route
+// T117 chooses. A message sent to an address the app owns (migration 0020)
 // is handed to the Worker's email handler (src/index.ts), which gives it to
 // the address's user's `Chief` as a `Mail` (src/mail/match.ts); any waiting
 // run of that user that expects it wakes with it. The waiting logic is the

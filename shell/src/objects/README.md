@@ -188,17 +188,20 @@ from any source, is handed to `Chief.handMail`, which gives it to the oldest
 waiting `await_email` run whose expectation it meets (`src/mail/match.ts`);
 the run's own record decides, so an entry left on the list after its record
 closed only answers closed, and is dropped; a run whose object fails to
-answer keeps its entry, so the next mail can still wake it. M3's mail source is Cloudflare
-Email Routing to an address the app owns (`src/mail/routed.ts`); T117 decides
-how real job mail arrives, and it hands mail to the same point.
+answer keeps its entry, so the next mail can still wake it. One mail source
+is built, Cloudflare Email Routing to an address the app owns
+(`src/mail/routed.ts`), but not set up: no app address or Email Routing is
+configured in M3. T117 decides how real job mail arrives, and it hands mail
+to the same point; the live email check is M6 step 10, by T117's route.
 
-## The reply control (M3 steps 1, 4 to 6, 9 and 11)
+## The reply control (M3 steps 1, 4 to 6 and 9)
 
 Admin · Runs, at `/chief-of-staff/admin/runs` (`reply-control.ts`), behind
 the owner's sign-in: the signed-in user starts proof runs ("Asks you", the
 same holding its container for the answer, and "Waits for an email", with
 an optional "Give up after"), answers what a parked run asks, adds the app
-mail address their test mail goes to, and reads each run's record: its
+mail address a mail source delivers to (none is set up in M3; the email
+check is M6 step 10), and reads each run's record: its
 waits, its steps with the image tag each ran on, its model calls from the
 usage ledger with the step each fell in, and its moves. A run's page
 refreshes itself while a step is under way.

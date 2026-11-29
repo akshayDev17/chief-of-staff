@@ -34,9 +34,11 @@ file and version, so a component's CI job sees only its own changes:
   one `Owner`, each upgrading its own storage; a parked run resumes by itself
   in a new container on the image tag it started on when its answer, its
   mail or its timeout comes; and Admin · Runs, M3's reply control (see
-  `shell/src/objects/README.md`). Mail sent to an address the app owns comes
-  in through Cloudflare Email Routing to the Worker's email handler and
-  wakes the run waiting for it (`shell/src/mail/`). Each user's files go in
+  `shell/src/objects/README.md`). A mail from any source wakes the run
+  waiting for it (`shell/src/mail/`); one source, Cloudflare Email Routing
+  to the Worker's email handler, is built but not set up: no app address or
+  Email Routing is configured in M3, and the live email check is M6 step 10,
+  by the route T117 chooses. Each user's files go in
   R2 under that user's own prefix, sealed with that user's own key
   (`shell/src/files.ts`).
   D1 migrations are in `shell/migrations/`. Managed with
@@ -356,11 +358,12 @@ run from Admin · Runs is one or two model calls on the user's own OpenRouter
 key, through the model proxy and its budget stop, and a few seconds of
 `basic` per step; the one that holds its container for the answer holds it
 at most the hold time (L17, 10 minutes: about half a cent at the rates
-above). Mail to the app's address comes through Cloudflare Email Routing,
-"Available on Free and Paid plans" (developers.cloudflare.com/email-routing/,
-read 2026-11-29). Its pages do not say how the Worker's email handler is
-billed; counted as a Worker request, a few test mails sit far inside
-Workers Paid's 10 million requests a month.
+above). No mail source is set up in M3, so mail costs nothing here. The one
+built, Cloudflare Email Routing, is "Available on Free and Paid plans"
+(developers.cloudflare.com/email-routing/, read 2026-11-29) if T117 chooses
+it; its pages do not say how the Worker's email handler is billed, and
+counted as a Worker request, a few test mails would sit far inside Workers
+Paid's 10 million requests a month.
 
 ### Secret scan
 

@@ -2,7 +2,7 @@
 // sign-in). The signed-in user starts proof runs, answers what they ask, and
 // reads each run's record: its waits, its steps with the image tag each ran
 // on, its model calls from the usage ledger, and its moves. It serves M3's
-// steps 1, 4 to 6, 9 and 11:
+// steps 1, 4 to 6 and 9:
 //
 // - "Asks you": the proof run makes a real model call and asks its user
 //   (`ask_owner`); it parks, and its container stops. Answer it here: a new
@@ -14,9 +14,11 @@
 // - "Give up after": a timeout shorter than the wait's own, so a run left
 //   unanswered takes its timeout path by itself.
 // - "Waits for an email": the run waits (`await_email`) for a mail with a
-//   code from the senders named, sent to the user's app address below. A
-//   real email to that address wakes it, through Cloudflare Email Routing
-//   (src/mail/routed.ts).
+//   code from the senders named, sent to the user's app address below. This
+//   run and the address card are there for a mail source to use: no app
+//   address or Email Routing is set up in M3, and the live email check is
+//   M6 step 10, by the route T117 chooses (src/mail/routed.ts is one source,
+//   built and not set up).
 //
 // Every run here is the signed-in user's own, through their own Chief; ids
 // in a form are checked against that user's runs. A proof run costs one or
@@ -314,7 +316,7 @@ function renderAddresses(addresses: string[]): string {
         .join("")}</ul>`
     : `<p class="small muted">None yet.</p>`;
   return `<section class="card"><h2>Your app mail address</h2>
-<p class="small">An address the app owns, whose mail Cloudflare Email Routing hands to this app; mail sent to it reaches your waiting runs. It never goes on an application.</p>
+<p class="small">An address the app owns, for a mail source that hands this app its mail; mail sent to it reaches your waiting runs once a source is set up. It never goes on an application.</p>
 ${list}
 <form method="post" class="stack"><input type="hidden" name="action" value="add-address">
 <label>Address<input class="f" name="address" type="email" required></label>

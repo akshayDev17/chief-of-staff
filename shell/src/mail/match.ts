@@ -2,9 +2,11 @@
 // The email wait does not care where mail comes from (the owner,
 // 2026-11-28): any source hands the app a `Mail`, and the user's `Chief`
 // gives it to the oldest of that user's waits that it matches
-// (src/objects/chief.ts handMail). M3's source is Cloudflare Email Routing
-// to an address the app owns (src/mail/routed.ts); T117 decides how real job
-// mail arrives, and it hands mail to this same point.
+// (src/objects/chief.ts handMail). One source is built here, Cloudflare
+// Email Routing to an address the app owns (src/mail/routed.ts), but not set
+// up: no app address or Email Routing is configured in M3. T117 decides how
+// real job mail arrives, and it hands mail to this same point; the live
+// email check is M6 step 10, by T117's route.
 //
 //   readMailExpect(value) -> MailExpect          what a run may hear from, checked
 //   matchMail(mail, wait) -> MailMatch           why it does not match, or what it delivers
