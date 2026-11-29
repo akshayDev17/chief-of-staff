@@ -4,8 +4,9 @@ Runs in a plain Python container (standard library only) on port 80, with a
 network alias for each of the five names, so the image under test reaches
 it at http://sessions.cos/ and so on exactly as it reaches the shell on
 Cloudflare. It keeps the sessions.cos contract in memory, answers a
-models.cos call with a made-up reply, and records every request it got at
-GET /recorded (on any alias) for the driver to read.
+models.cos call with a made-up reply (an event stream when the call asks for
+one), and records every request it got at GET /recorded (on any alias) for
+the driver to read.
 """
 
 import json
@@ -65,10 +66,33 @@ class Handler(BaseHTTPRequestHandler):
             for words, status, kind in REFUSALS:
                 if words in said:
                     return self._send(status, {"error": {"message": f"{kind}: {words}", "type": kind, "code": status}})
+            if body.get("stream"):
+                return self._stream(len(RECORDED))
             return self._send(200, REPLY)
         if host == "sessions.cos":
             return self._sessions(url.path, q, body)
         return self._send(404, {"error": "no such route"})
+
+    # A streamed call, as the shell passes OpenRouter's stream on: the reply's
+    # text in two chunks, then the chunk with its usage, then [DONE]; the
+    # connection's close ends it.
+    def _stream(self, n: int) -> None:
+        gen = f"gen-smoke-stream-{n}"
+        text = REPLY["choices"][0]["message"]["content"]
+        half = len(text) // 2
+        chunks = [
+            {"id": gen, "object": "chat.completion.chunk", "created": 1, "model": "made-up/model", "choices": [{"index": 0, "delta": {"role": "assistant", "content": text[:half]}, "finish_reason": None}]},
+            {"id": gen, "object": "chat.completion.chunk", "created": 1, "model": "made-up/model", "choices": [{"index": 0, "delta": {"content": text[half:]}, "finish_reason": None}]},
+            {"id": gen, "object": "chat.completion.chunk", "created": 1, "model": "made-up/model", "choices": [{"index": 0, "delta": {"content": ""}, "finish_reason": "stop"}], "usage": REPLY["usage"]},
+        ]
+        self.send_response(200)
+        self.send_header("content-type", "text/event-stream")
+        self.end_headers()
+        self.wfile.write(b": OPENROUTER PROCESSING\n\n")
+        for chunk in chunks:
+            self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+        self.wfile.write(b"data: [DONE]\n\n")
+        self.close_connection = True
 
     # sessions.cos's routes (shell/src/objects/sessions.ts), kept in memory.
     def _sessions(self, path: str, q: dict, body: dict) -> None:

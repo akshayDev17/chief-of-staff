@@ -42,6 +42,8 @@ def test_a_proof_run_finishes_with_the_models_answer_and_keeps_its_record_in_ses
     assert texts[:2] == [("user", "Which fact answers it?"), ("proof", "Used SQL daily for 4 years")]
     # The agent's instruction is the shipped prompt.
     assert "exactly as it is written" in llm.seen[0].config.system_instruction
+    # Every model call of a run streams (runs.py RUN_CONFIG).
+    assert llm.streamed == [True]
 
 
 def test_a_model_refusal_from_models_cos_ends_the_step_failed_with_its_words():

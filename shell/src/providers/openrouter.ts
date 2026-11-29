@@ -46,12 +46,27 @@
 // returned in the API response are calculated using the model's native
 // tokenizer", https://openrouter.ai/docs/api-reference/overview; "the base
 // currency is US dollars", https://openrouter.ai/docs/faq; all read
-// 2026-11-27).
+// 2026-11-27). A streamed call's usage comes from its last chunk, read as the
+// stream passes through (passStream); a reply with none is bounded from
+// above (unreadBound). Each call's generation record is read afterwards for
+// the app's own check (readGeneration, src/proxy/checks.ts; T118).
 
 import { readAppOrigin } from "../app-config";
 import type { OpenRouterCatalog, OpenRouterModel } from "../prices/openrouter";
 import { BASE_PATH } from "../paths";
-import { ConnectProblem, ProviderRefusal, type AccountInfo, type ConnectionFields, type Failure, type Link, type PlainReason, type ProviderPlugin, type Usage } from "../proxy/plugin";
+import {
+  ConnectProblem,
+  ProviderRefusal,
+  type AccountInfo,
+  type CallRecord,
+  type ConnectionFields,
+  type Failure,
+  type Link,
+  type PlainReason,
+  type ProviderPlugin,
+  type StreamEnd,
+  type Usage,
+} from "../proxy/plugin";
 import type { SecretStore } from "./secrets";
 
 export const OPENROUTER_AUTH_URL = "https://openrouter.ai/auth";
@@ -105,35 +120,230 @@ export const sha256Hex = async (text: string): Promise<string> =>
 const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0);
 const usd = (value: unknown): number | undefined => (typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined);
 
-// Usage from a Chat Completions reply. `prompt_tokens` counts every input
-// token, the cache reads (`cached_tokens`) and cache writes
-// (`cache_write_tokens`) among them (OpenAI's convention, which the reply
-// follows; the docs' own caching example has `cached_tokens` within
-// `prompt_tokens`), so uncached input is what is left. OpenRouter does not
-// split 5-minute from 1-hour cache writes, so they are counted as 1-hour
-// writes, the dearer kind. `completion_tokens` includes reasoning. The cost
-// is OpenRouter's own `cost`, plus `cost_details.upstream_inference_cost` when
+// The cache a request's breakpoints write to. OpenRouter's reply counts every
+// cache write in one figure, `cache_write_tokens` ("only returned for models
+// with explicit caching and cache write pricing"), and neither the reply nor
+// the call's generation record splits 5-minute from 1-hour writes
+// (https://openrouter.ai/docs/use-cases/usage-accounting,
+// https://openrouter.ai/docs/features/prompt-caching and the generation
+// record's fields, https://openrouter.ai/docs/api/api-reference/generations/get-generation.md,
+// all read 2026-11-29). So the kind comes from the request: "By default, the
+// cache expires after 5 minutes, but you can extend this to 1 hour by
+// specifying "ttl": "1h"" in `cache_control` (the prompt-caching page). A
+// request whose every breakpoint is a 5-minute one writes the 5-minute
+// cache; any other request, one with a 1-hour breakpoint or with none (a
+// provider's own automatic caching), is counted as 1-hour writes, the dearer
+// kind. Breakpoints sit at the top level, on a message, on a content part or
+// on a tool, so the request is searched a few levels deep.
+export function cacheWriteKind(request: unknown): "5m" | "1h" {
+  const kinds = new Set<"5m" | "1h">();
+  const visit = (value: unknown, depth: number): void => {
+    if (depth > 4 || value === null || typeof value !== "object") return;
+    if (Array.isArray(value)) {
+      for (const v of value) visit(v, depth + 1);
+      return;
+    }
+    for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+      if (key === "cache_control" && v !== null && typeof v === "object") kinds.add((v as { ttl?: unknown }).ttl === "1h" ? "1h" : "5m");
+      else visit(v, depth + 1);
+    }
+  };
+  visit(request, 0);
+  return kinds.size === 1 && kinds.has("5m") ? "5m" : "1h";
+}
+
+// Usage from a Chat Completions reply (or a stream's last chunk, which
+// carries the same `usage`). `prompt_tokens` counts every input token, the
+// cache reads (`cached_tokens`) and cache writes (`cache_write_tokens`) among
+// them (OpenAI's convention, which the reply follows; the docs' own caching
+// example has `cached_tokens` within `prompt_tokens`), so uncached input is
+// what is left. Cache writes go to the kind the request wrote
+// (`cacheWriteKind`). `completion_tokens` includes reasoning, which
+// `completion_tokens_details.reasoning_tokens` counts. The cost is
+// OpenRouter's own `cost`, plus `cost_details.upstream_inference_cost` when
 // the user's account sent the call through their own provider key
 // (`is_byok`), which that provider bills them for; so the ledger counts what
 // the user pays for the call.
-export function usageFromReply(body: unknown, longPromptFrom?: number): Usage | undefined {
+export function usageFromReply(body: unknown, longPromptFrom?: number, writes: "5m" | "1h" = "1h"): Usage | undefined {
   const u = (body as { usage?: Record<string, unknown> } | null)?.usage;
   if (!u || typeof u !== "object") return undefined;
   const details = (u.prompt_tokens_details ?? {}) as Record<string, unknown>;
   const prompt = count(u.prompt_tokens);
   const cachedInput = count(details.cached_tokens);
-  const writes = count(details.cache_write_tokens);
+  const written = count(details.cache_write_tokens);
   const cost = usd(u.cost);
   const upstream = u.is_byok === true ? (usd((u.cost_details as Record<string, unknown> | undefined)?.upstream_inference_cost) ?? 0) : 0;
   return {
-    input: Math.max(0, prompt - cachedInput - writes),
+    input: Math.max(0, prompt - cachedInput - written),
     cachedInput,
-    cacheWrite: 0,
-    cacheWrite1h: writes,
+    cacheWrite: writes === "5m" ? written : 0,
+    cacheWrite1h: writes === "1h" ? written : 0,
     output: count(u.completion_tokens),
+    reasoning: count(((u.completion_tokens_details ?? {}) as Record<string, unknown>).reasoning_tokens),
     longPrompt: longPromptFrom !== undefined && prompt >= longPromptFrom,
     ...(cost !== undefined ? { reportedCostUsd: cost + upstream } : {}),
   };
+}
+
+const bytes = (text: string): number => new TextEncoder().encode(text).length;
+
+// An upper bound on a call's tokens when its reply carried no usage. Input:
+// one token for every byte of the request as JSON. A token is at least one
+// byte of text, and the JSON's quotes and field names outweigh the few tokens
+// a chat template adds to each message. Output: the request's own cap
+// (`max_completion_tokens`, `max_tokens`), or, with none, one token for every
+// byte of output the stream carried before it ended, whichever is more. The
+// core costs it at the model's dearest input-side rate
+// (proxy.ts boundCost), until OpenRouter's record of the call replaces it.
+export function unreadBound(request: unknown, outputBytes: number, longPromptFrom?: number): Usage {
+  const r = (request ?? {}) as Record<string, unknown>;
+  const cap = Math.max(count(r.max_completion_tokens), count(r.max_tokens));
+  const input = bytes(JSON.stringify(request ?? {}));
+  return { input, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: Math.max(cap, outputBytes), longPrompt: longPromptFrom !== undefined && input >= longPromptFrom };
+}
+
+// What a Chat Completions stream carried, as far as it went: the generation
+// ID (on every chunk), the last chunk's `usage` ("every stream ends with an
+// extra chunk that carries the `usage` object for the request, sent just
+// before the `[DONE]` message"), a mid-stream error ("a chunk with a
+// top-level `error` and "finish_reason":"error""; the HTTP status stays 200),
+// and the bytes of output text seen. Comment lines (": OPENROUTER
+// PROCESSING") are skipped (https://openrouter.ai/docs/api-reference/streaming.md,
+// read 2026-11-29).
+export interface StreamSeen {
+  id?: string;
+  usage?: Record<string, unknown>;
+  error?: { status: number; name: string; message: string };
+  done: boolean;
+  outputBytes: number;
+}
+
+export function readStreamLine(seen: StreamSeen, line: string): void {
+  if (!line.startsWith("data:")) return;
+  const data = line.slice(5).trim();
+  if (data === "[DONE]") {
+    seen.done = true;
+    return;
+  }
+  let chunk: Record<string, unknown>;
+  try {
+    chunk = JSON.parse(data) as Record<string, unknown>;
+  } catch {
+    return;
+  }
+  if (typeof chunk.id === "string" && chunk.id && !seen.id) seen.id = chunk.id;
+  if (chunk.usage && typeof chunk.usage === "object") seen.usage = chunk.usage as Record<string, unknown>;
+  if (chunk.error && typeof chunk.error === "object") {
+    const code = (chunk.error as { code?: unknown }).code;
+    const status = typeof code === "number" && code >= 400 ? code : 502;
+    const e = errorFromBody(status, chunk);
+    seen.error = { status, name: e.name, message: e.message };
+  }
+  for (const choice of Array.isArray(chunk.choices) ? (chunk.choices as Array<{ delta?: Record<string, unknown> }>) : []) {
+    for (const part of [choice?.delta?.content, choice?.delta?.reasoning]) if (typeof part === "string") seen.outputBytes += bytes(part);
+  }
+}
+
+// Passes a streamed reply's bytes through untouched while reading what it
+// carries (readStreamLine). `seen` resolves once the stream ends, fails, or
+// its reader cancels it; a cancel is passed on to the source, so OpenRouter
+// stops the call ("Streaming requests can be cancelled by aborting the
+// connection", the streaming page).
+export function passStream(source: ReadableStream<Uint8Array>): { stream: ReadableStream<Uint8Array>; seen: Promise<StreamSeen> } {
+  const reader = source.getReader();
+  const decoder = new TextDecoder();
+  const seen: StreamSeen = { done: false, outputBytes: 0 };
+  let buffer = "";
+  let settle!: (value: StreamSeen) => void;
+  const ended = new Promise<StreamSeen>((resolve) => (settle = resolve));
+  let settled = false;
+  const scan = (final: boolean): void => {
+    const lines = buffer.split(/\r?\n/);
+    buffer = final ? "" : lines.pop()!;
+    for (const line of lines) readStreamLine(seen, line);
+  };
+  const finish = (): void => {
+    if (settled) return;
+    settled = true;
+    buffer += decoder.decode();
+    scan(true);
+    settle(seen);
+  };
+  const stream = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          finish();
+          controller.close();
+          return;
+        }
+        controller.enqueue(value);
+        buffer += decoder.decode(value, { stream: true });
+        scan(false);
+      } catch (error) {
+        finish();
+        controller.error(error);
+      }
+    },
+    async cancel(reason) {
+      finish();
+      await reader.cancel(reason).catch(() => undefined);
+    },
+  });
+  return { stream, seen: ended };
+}
+
+// The call's generation record, read with the user's key: "Get request &
+// usage metadata for a generation", `GET /api/v1/generation?id=…`, with an
+// ordinary key as bearer ("API key as bearer token in Authorization header")
+// (https://openrouter.ai/docs/api/api-reference/generations/get-generation.md,
+// read 2026-11-29). Its token counts are the native tokenizer's
+// (`native_tokens_prompt`, `native_tokens_completion`, `native_tokens_cached`,
+// `native_tokens_reasoning`), as the reply's are; `tokens_prompt` and
+// `tokens_completion` are read only where the native counts are missing.
+// `total_cost` is "Total cost of the generation in USD"; on a call through
+// the user's own provider key (`is_byok`) the provider's own charge,
+// `upstream_inference_cost`, is added, as usageFromReply adds it. The record
+// has no cache-write count.
+export const OPENROUTER_GENERATION_URL = "https://openrouter.ai/api/v1/generation";
+
+export function recordFromBody(body: unknown): CallRecord | undefined {
+  const d = (body as { data?: Record<string, unknown> } | null)?.data;
+  if (!d || typeof d !== "object") return undefined;
+  const cost = usd(d.total_cost);
+  if (cost === undefined) return undefined;
+  const either = (native: unknown, normalized: unknown) => (typeof native === "number" ? count(native) : count(normalized));
+  const upstream = d.is_byok === true ? (usd(d.upstream_inference_cost) ?? 0) : 0;
+  return {
+    promptTokens: either(d.native_tokens_prompt, d.tokens_prompt),
+    completionTokens: either(d.native_tokens_completion, d.tokens_completion),
+    cachedTokens: count(d.native_tokens_cached),
+    reasoningTokens: count(d.native_tokens_reasoning),
+    costUsd: cost + upstream,
+    ...(typeof d.streamed === "boolean" ? { streamed: d.streamed } : {}),
+    ...(typeof d.cancelled === "boolean" ? { cancelled: d.cancelled } : {}),
+  };
+}
+
+// Reads a call's generation record with the user's key, server side.
+// Undefined on a 404: OpenRouter has no record of the call (yet; its pages do
+// not say how soon one is written). Throws ProviderRefusal on any other
+// refusal, or a reply that holds no record.
+export async function readGeneration(key: string, callId: string, fetcher: typeof fetch = fetch): Promise<CallRecord | undefined> {
+  const response = await fetcher(`${OPENROUTER_GENERATION_URL}?id=${encodeURIComponent(callId)}`, {
+    headers: { authorization: `Bearer ${key}`, accept: "application/json" },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (response.status === 404) return undefined;
+  const body = await readBody(response);
+  if (!response.ok) {
+    const e = errorFromBody(response.status, body);
+    throw new ProviderRefusal({ step: "generation", status: response.status, errorName: e.name, message: e.message });
+  }
+  const record = recordFromBody(body);
+  if (!record) throw new ProviderRefusal({ step: "generation", status: response.status, errorName: "no_record", message: "the reply held no generation record" });
+  return record;
 }
 
 // The text of a Chat Completions reply.
@@ -172,6 +382,11 @@ export interface KeyUsage {
   // (usageFromReply adds the upstream cost of a call sent through the user's
   // own provider key).
   monthlyUsd: number;
+  // The same since the key was made: `usage` ("Number of credits used (all
+  // time)") plus `byok_usage` (https://openrouter.ai/docs/api-reference/limits.md,
+  // read 2026-11-29), the credit OpenRouter has drawn for the key's calls;
+  // absent when the reply holds no `usage`.
+  totalUsd?: number;
   // The key's own credit limit on OpenRouter and what is left of it; absent
   // when the key has none.
   limitUsd?: number;
@@ -189,8 +404,10 @@ export function keyUsageFromBody(body: unknown): KeyUsage | undefined {
   if (monthly === undefined) return undefined;
   const limit = usd(d.limit);
   const remaining = usd(d.limit_remaining);
+  const total = usd(d.usage);
   return {
     monthlyUsd: monthly + (usd(d.byok_usage_monthly) ?? 0),
+    ...(total !== undefined ? { totalUsd: total + (usd(d.byok_usage) ?? 0) } : {}),
     ...(limit !== undefined ? { limitUsd: limit, ...(remaining !== undefined ? { limitRemainingUsd: remaining } : {}) } : {}),
     ...(limit !== undefined && typeof d.limit_reset === "string" && d.limit_reset ? { limitReset: d.limit_reset } : {}),
   };
@@ -411,8 +628,31 @@ export function openrouterPlugin(env: OpenRouterEnv, secrets: SecretStore, catal
         },
         body: JSON.stringify(body),
       });
+      const longPromptFrom = byId.get(model)?.longPromptFrom;
+      // Both from the request as sent.
+      const writes = cacheWriteKind(body);
+      // "The generation ID is returned in the `X-Generation-Id` response
+      // header for all endpoints" (the streaming page, read 2026-11-29).
+      const headerId = response.headers.get("x-generation-id") || undefined;
+      // A streamed reply: its bytes go to the caller as they come, and its
+      // usage is read from its last chunk once it ends. A refusal before the
+      // stream begins is plain JSON with its status, read below.
+      if (response.ok && response.body && (response.headers.get("content-type") ?? "").includes("text/event-stream")) {
+        const { stream, seen } = passStream(response.body);
+        const ended: Promise<StreamEnd> = seen.then((s) => {
+          const usage = s.usage ? usageFromReply({ usage: s.usage }, longPromptFrom, writes) : undefined;
+          const callId = headerId ?? s.id;
+          const why = s.done ? "the stream ended with no usage" : "the stream was cut before its last chunk";
+          return {
+            ...(callId ? { callId } : {}),
+            ...(usage ? { usage } : { unread: { why, bound: unreadBound(body, s.outputBytes, longPromptFrom) } }),
+            ...(s.error ? { error: s.error } : {}),
+          };
+        });
+        return { status: response.status, body: undefined, stream, ended, ...(headerId ? { callId: headerId } : {}) };
+      }
       const reply = await readBody(response);
-      const callId = typeof (reply as { id?: unknown } | null)?.id === "string" ? ((reply as { id: string }).id) : undefined;
+      const callId = typeof (reply as { id?: unknown } | null)?.id === "string" ? ((reply as { id: string }).id) : headerId;
       // A generation that fails after it started answers 200 with an error in
       // the body ("Otherwise, the returned HTTP response status will be 200").
       const bodyError = (reply as { error?: { code?: unknown } } | null)?.error;
@@ -421,8 +661,12 @@ export function openrouterPlugin(env: OpenRouterEnv, secrets: SecretStore, catal
         return { status, body: reply, callId, error: errorFromBody(status, reply) };
       }
       if (!response.ok) return { status: response.status, body: reply, callId, error: errorFromBody(response.status, reply) };
-      return { status: response.status, body: reply, callId, usage: usageFromReply(reply, byId.get(model)?.longPromptFrom) };
+      const usage = usageFromReply(reply, longPromptFrom, writes);
+      if (!usage) return { status: response.status, body: reply, callId, unread: { why: "the reply carried no usage", bound: unreadBound(body, 0, longPromptFrom) } };
+      return { status: response.status, body: reply, callId, usage };
     },
+
+    readCallRecord: (credential, callId) => readGeneration(credential as string, callId, fetcher),
 
     connect: {
       guide: {

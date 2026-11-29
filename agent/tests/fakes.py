@@ -73,9 +73,12 @@ class ScriptedLlm(BaseLlm):
 
     script: list = []
     seen: list = []
+    # Whether each call asked for a stream.
+    streamed: list = []
 
     async def generate_content_async(self, llm_request: LlmRequest, stream: bool = False) -> AsyncGenerator[LlmResponse, None]:
         self.seen.append(llm_request)
+        self.streamed.append(stream)
         step = self.script.pop(0)
         if isinstance(step, Exception):
             raise step

@@ -38,7 +38,7 @@ const call = (over: Partial<LedgerRow>) =>
   writeLedgerRow(env.DB, {
     userId, at: NOW, task: "cover_letter", site: "none", provider: "openrouter", model: "test-sonnet", region: "global", pluginVersion: "test", status: 200,
     inputTokens: 1000, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, outputTokens: 100, longPrompt: false, durationMs: 10,
-    costUsd: 0.5, costSource: "reported", costedConservatively: {}, ...over,
+    costUsd: 0.5, costSource: "reported", usageSource: "reply", streamed: false, reasoningTokens: 0, costedConservatively: {}, ...over,
   });
 
 // A month of calls: two models, three tasks, one call costed at list price,

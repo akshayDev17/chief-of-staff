@@ -4,7 +4,8 @@ import { setBudget } from "../src/proxy/budgets";
 import { writeConnection } from "../src/proxy/connections";
 import { monthSpend } from "../src/proxy/ledger";
 import { recentAlerts } from "../src/prices/store";
-import { callModel, costOf, type ModelCall } from "../src/proxy/proxy";
+import type { StreamEnd } from "../src/proxy/plugin";
+import { callModel, costOf, unstreamed, type ModelCall } from "../src/proxy/proxy";
 import { dumpEveryTable, ok, refused, seedPrices, testPlugin, userFor, type TestPlugin } from "./test-plugin";
 
 const NOW = new Date("2026-11-27T10:00:00Z");
@@ -185,6 +186,39 @@ describe("one fallback: another model on the same provider", () => {
     openrouter.replies.push(refused(429), refused(429));
     expect(await callModel(env.DB, plugins(), call(), clock)).toMatchObject({ kind: "provider_error", status: 429, model: "test-mini", fallback: true });
     expect(openrouter.calls).toHaveLength(2);
+  });
+});
+
+describe("streamed answers (T118)", () => {
+  it("never fall back once the stream has begun, and write the row when it ends, from its last chunk", async () => {
+    let end!: (e: StreamEnd) => void;
+    const ended = new Promise<StreamEnd>((resolve) => (end = resolve));
+    const stream = new ReadableStream<Uint8Array>();
+    openrouter.replies.push({ status: 200, body: undefined, stream, ended, callId: "gen-s" });
+    const outcome = await callModel(env.DB, plugins(), call(), clock);
+    expect(outcome).toMatchObject({ kind: "streaming", model: "test-sonnet", fallback: false, status: 200, callId: "gen-s" });
+    expect(openrouter.calls).toHaveLength(1);
+    expect(await ledger()).toEqual([]);
+    end({ callId: "gen-s", usage: { input: 10, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 4, reasoning: 2, longPrompt: false, reportedCostUsd: 0.00021 } });
+    await (outcome as Extract<typeof outcome, { kind: "streaming" }>).ledgered;
+    expect(await ledger()).toEqual([expect.objectContaining({ streamed: 1, usage_source: "reply", output_tokens: 4, reasoning_tokens: 2, cost_usd: 0.00021, provider_call_id: "gen-s" })]);
+  });
+
+  it("are refused by a caller whose request asked for no stream, with the row still written", async () => {
+    openrouter.replies.push({ status: 200, body: undefined, stream: new ReadableStream(), ended: Promise.resolve({ callId: "gen-x", unread: { why: "the stream was cut before its last chunk", bound: { input: 100, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 0, longPrompt: false } } }) });
+    await expect(unstreamed(await callModel(env.DB, plugins(), call(), clock))).rejects.toThrow("answered with one");
+    expect(await ledger()).toEqual([expect.objectContaining({ usage_source: "none", provider_call_id: "gen-x" })]);
+  });
+});
+
+describe("a reply with no readable usage (T118)", () => {
+  it("is costed at list price as an upper bound, never $0, and flagged on its row", async () => {
+    const bound = { input: 2000, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 100, longPrompt: false };
+    openrouter.replies.push({ status: 200, body: {}, unread: { why: "the reply carried no usage", bound }, callId: "gen-u" });
+    const outcome = await callModel(env.DB, plugins(), call({ main: mini, fallback: undefined }), clock);
+    // test-mini: $0.25 input, $1 output, no cache rows.
+    expect(outcome).toMatchObject({ kind: "answered", costUsd: (2000 * 0.25 + 100 * 1) / 1e6 });
+    expect(await ledger()).toEqual([expect.objectContaining({ usage_source: "none", cost_source: "list_price", input_tokens: 2000, output_tokens: 100, cost_usd: (2000 * 0.25 + 100 * 1) / 1e6 })]);
   });
 });
 

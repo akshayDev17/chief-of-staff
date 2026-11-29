@@ -3,7 +3,7 @@
 // looks like a secret (so tests can check it is never stored or logged), and
 // answers each call from a queue of scripted replies.
 import { env } from "cloudflare:test";
-import { ConnectProblem, ProviderRefusal, type AccountInfo, type ConnectionFields, type ProviderPlugin, type ProviderReply, type Usage } from "../src/proxy/plugin";
+import { ConnectProblem, ProviderRefusal, type AccountInfo, type CallRecord, type ConnectionFields, type ProviderPlugin, type ProviderReply, type Usage } from "../src/proxy/plugin";
 import { vaultSecrets, type SecretStore } from "../src/providers/secrets";
 import { writeSnapshot } from "../src/prices/store";
 import { CATALOG_VERSION, type OpenRouterCatalog } from "../src/prices/openrouter";
@@ -19,6 +19,11 @@ export interface TestPlugin extends ProviderPlugin {
   replies: Array<ProviderReply | Error>;
   calls: Array<{ credential: unknown; model: string; location: string; request: unknown; maxPrice?: { inputUsdPerMTok: number; outputUsdPerMTok: number } }>;
   minted: string[];
+  // The provider's record of each call by its ID (readCallRecord): absent,
+  // none yet; an Error, a refusal.
+  records: Record<string, CallRecord | Error>;
+  // The IDs readCallRecord was asked for, and with which credential.
+  recordReads: Array<{ credential: unknown; callId: string }>;
 }
 
 // Made per run; no real key is ever in the repository.
@@ -76,6 +81,14 @@ export const testPlugin = (
     replies: [],
     calls: [],
     minted: [],
+    records: {},
+    recordReads: [],
+    async readCallRecord(credential, callId) {
+      plugin.recordReads.push({ credential, callId });
+      const record = plugin.records[callId];
+      if (record instanceof Error) throw record;
+      return record;
+    },
     async mintCredential(connection: ConnectionFields) {
       if (opts.failMint) throw new Error(`grant revoked for ${connection.key_hash}`);
       if (opts.refuseMint) throw new ProviderRefusal({ step: "vault", status: 401, errorName: "no_key", message: "no key" });

@@ -18,7 +18,11 @@
 // per call carrying the run. The reply is OpenRouter's own, untouched. The
 // container never names a model, holds no key, and cannot steer routing:
 // `model`, `models`, `route`, `provider` and `plugins` are the shell's.
-// Streamed calls are not served yet (T118 makes them honest first).
+// A streamed call (`stream: true`, as ADK's connector sends it when the run
+// streams) comes back as OpenRouter's event stream, byte for byte, while the
+// proxy reads its usage from the stream's last chunk; its ledger row is
+// written when the stream ends, or when the container closes it, which also
+// stops the call at OpenRouter (src/proxy/README.md, T118).
 //
 // sessions.cos: the run's ADK session, kept and served by its own `Run`
 // object (`Run.sessions`, src/objects/sessions.ts, whose header is the
@@ -78,6 +82,8 @@ export function modelsReply(outcome: CallOutcome | { kind: "no_model"; detail: s
   switch (outcome.kind) {
     case "answered":
       return json(outcome.body, outcome.status);
+    case "streaming":
+      return new Response(outcome.stream, { status: outcome.status, headers: { "content-type": "text/event-stream", "cache-control": "no-cache" } });
     case "provider_error":
       return json(outcome.body ?? { error: { message: "the provider did not reply", type: "no_reply", code: 502 } }, outcome.status || 502);
     case "refused":
@@ -91,6 +97,9 @@ export interface ModelsDeps {
   db: D1Database;
   plugins: () => Promise<PluginRegistry>;
   now?: () => Date;
+  // Keeps the Worker alive for work after the reply (a streamed call's
+  // ledger row): the entrypoint's ctx.waitUntil.
+  waitUntil: (work: Promise<unknown>) => void;
 }
 
 export async function answerModels(request: Request, props: CosProps, deps: ModelsDeps): Promise<Response> {
@@ -102,9 +111,11 @@ export async function answerModels(request: Request, props: CosProps, deps: Mode
   if (!body || !Array.isArray(body.messages)) return refuse(400, "bad_request", "a chat-completions request with messages");
   const task = typeof body.model === "string" ? taskById(body.model) : undefined;
   if (!task) return refuse(400, "no_such_task", `model names the call's task, one of the app's tasks; got ${JSON.stringify(body.model)}`);
-  if (body.stream === true) return refuse(400, "no_streaming", "streamed calls are not served yet (T118)");
   const request_ = Object.fromEntries(Object.entries(body).filter(([k]) => !STEERING.includes(k)));
   const outcome = await callTask(deps.db, await deps.plugins(), { userId: props.user, task: task.id, runId: props.run, request: () => request_ }, deps.now);
+  if (outcome.kind === "streaming") {
+    deps.waitUntil(outcome.ledgered.catch((e: unknown) => console.error(`models.cos: a streamed call's ledger row was not written: ${e instanceof Error ? e.message : String(e)}`)));
+  }
   return modelsReply(outcome);
 }
 
@@ -128,7 +139,11 @@ export function answerNotYet(name: keyof typeof NOT_YET, request: Request, props
 
 export class ModelsCos extends WorkerEntrypoint<CosEnv, CosProps> {
   override fetch(request: Request): Promise<Response> {
-    return answerModels(request, this.ctx.props, { db: this.env.DB, plugins: () => readProviderPlugins(this.env, this.env.DB) });
+    return answerModels(request, this.ctx.props, {
+      db: this.env.DB,
+      plugins: () => readProviderPlugins(this.env, this.env.DB),
+      waitUntil: (work) => this.ctx.waitUntil(work),
+    });
   }
 }
 

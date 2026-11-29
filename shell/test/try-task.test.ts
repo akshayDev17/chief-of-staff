@@ -71,7 +71,7 @@ describe("Try it", () => {
   it("refuses a spent budget, or none set, with no request to the model", async () => {
     await writeLedgerRow(env.DB, {
       userId, at: NOW, task: "score", site: "none", provider: "openrouter", model: main.model, region: "global", pluginVersion: "x", status: 200,
-      inputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, outputTokens: 1, longPrompt: false, durationMs: 1, costUsd: 5, costSource: "reported", costedConservatively: {},
+      inputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, outputTokens: 1, longPrompt: false, durationMs: 1, costUsd: 5, costSource: "reported", usageSource: "reply", streamed: false, reasoningTokens: 0, costedConservatively: {},
     });
     expect(await tryIt()).toMatchObject({ kind: "refused", reason: "This month's budget is spent. Calls resume 1 December.", action: { label: "Raise the budget" }, failed: [] });
     expect(chatSent()).toEqual([]);
@@ -116,7 +116,7 @@ describe("Try it", () => {
     chat = async () => {
       await writeLedgerRow(env.DB, {
         userId, at: NOW, task: "score", site: "none", provider: "openrouter", model: main.model, region: "global", pluginVersion: "x", status: 200,
-        inputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, outputTokens: 1, longPrompt: false, durationMs: 1, costUsd: 5, costSource: "reported", costedConservatively: {},
+        inputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, outputTokens: 1, longPrompt: false, durationMs: 1, costUsd: 5, costSource: "reported", usageSource: "reply", streamed: false, reasoningTokens: 0, costedConservatively: {},
       });
       return noEndpoints();
     };

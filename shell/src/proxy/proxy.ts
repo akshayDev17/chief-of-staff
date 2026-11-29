@@ -44,9 +44,18 @@
 // tokens also pays the model's fee per call (`request`), where it lists one. The row names each such
 // kind and its rate, and the maintainers get a `price_missing` alert. The
 // row also keeps the provider's own ID for the call (OpenRouter's generation
-// ID), so it can be checked against the provider's own record. The request
-// and reply bodies pass through untouched and are never logged or stored;
-// the credential lives only for the call.
+// ID), so it can be checked against the provider's own record (checks.ts,
+// T118). The request and reply bodies pass through untouched and are never
+// logged or stored; the credential lives only for the call.
+//
+// A streamed answer (`streaming`) hands the caller the provider's stream as
+// it comes; its row is written when the stream ends, or when the caller
+// cancels it, which cancels the call at the provider, from the usage its last
+// chunk carried. Nothing falls back once a stream has begun. A 2xx reply that
+// carried no usage the plug-in can read (a stream cut short) is never
+// recorded as $0: the plug-in's upper bound on its tokens is costed at list
+// price (`boundCost`) and the row says so (`usage_source` 'none') until the
+// provider's own record of the call replaces it.
 //
 // A refusal the plug-in reads as the grant removed on the provider's side
 // (`connect.classify` says `not_set_up`), whether minting the credential or
@@ -65,7 +74,7 @@ import { readBudget } from "./budgets";
 import { readConnection } from "./connections";
 import { monthSpend, nextMonthStart, writeLedgerRow } from "./ledger";
 import { recordGrantRefused } from "../providers/revoked";
-import { ProviderRefusal, type Failure, type ModelRequest, type PluginRegistry, type Usage } from "./plugin";
+import { ProviderRefusal, type Failure, type ModelRequest, type PluginRegistry, type ProviderReply, type Unread, type Usage } from "./plugin";
 
 export interface ModelChoice {
   provider: Provider;
@@ -96,6 +105,11 @@ export type ProxyOutcome =
   // `durationMs`: how long the provider took, as its ledger row records it;
   // `callId`: the provider's own ID for the call, as the row keeps it.
   | { kind: "answered"; provider: Provider; model: string; fallback: boolean; status: number; body: unknown; usage: Usage; costUsd: number; durationMs: number; callId?: string }
+  // A streamed answer, under way: the provider's bytes, untouched, for the
+  // caller, and the call's ledger row, written once the stream ends or the
+  // caller cancels it (`ledgered`, which the caller keeps the Worker alive
+  // for). Nothing falls back once a stream has begun.
+  | { kind: "streaming"; provider: Provider; model: string; fallback: boolean; status: number; stream: ReadableStream<Uint8Array>; ledgered: Promise<void>; callId?: string }
   // The provider's own refusal or failure, passed back as it came; `failure`
   // is its status, error name and message, absent when it did not reply.
   | { kind: "provider_error"; provider: Provider; model: string; fallback: boolean; status: number; body: unknown; failure?: Failure; durationMs: number }
@@ -114,7 +128,7 @@ export type ProxyOutcome =
     };
 
 // Each usage count and the price-table row it is costed at.
-const USAGE_KINDS: ReadonlyArray<readonly [Exclude<keyof Usage, "longPrompt" | "reportedCostUsd">, TokenKind]> = [
+const USAGE_KINDS: ReadonlyArray<readonly [Exclude<keyof Usage, "longPrompt" | "reportedCostUsd" | "reasoning">, TokenKind]> = [
   ["input", "input"],
   ["cachedInput", "cached_input"],
   ["cacheWrite", "cache_write"],
@@ -158,6 +172,23 @@ export function costOf(usage: Usage, short: Prices, long: Prices): Cost {
   if (USAGE_KINDS.some(([count]) => usage[count] > 0)) usd += Math.max(short.request?.usdPerMTok ?? 0, long.request?.usdPerMTok ?? 0);
   return { usd: usd / 1_000_000, source: "list_price", conservative };
 }
+
+// The list price of the plug-in's upper bound on a call whose reply carried
+// no usage (plugin.ts Unread), never below what the provider can charge for
+// it: its cached part and its cache writes are unknown, so every input token
+// is at the dearest input-side rate the model lists (input, cached input or
+// either cache write, at either prompt length), every output token at the
+// dearer output rate of the two lengths, plus the fee per call. $0 only for
+// a model whose every rate is $0.
+export function boundCost(bound: Usage, short: Prices, long: Prices): Cost {
+  const dearest = (kinds: TokenKind[]) => Math.max(0, ...kinds.flatMap((k) => [short[k]?.usdPerMTok ?? 0, long[k]?.usdPerMTok ?? 0]));
+  const input = bound.input + bound.cachedInput + bound.cacheWrite + bound.cacheWrite1h;
+  const fee = Math.max(short.request?.usdPerMTok ?? 0, long.request?.usdPerMTok ?? 0);
+  const usd = input * dearest(["input", "cached_input", "cache_write", "cache_write_1h"]) + bound.output * dearest(["output"]) + fee;
+  return { usd: usd / 1_000_000, source: "list_price", conservative: {} };
+}
+
+const NO_USAGE: Usage = { input: 0, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 0, longPrompt: false };
 
 // The model's list prices at its location, at the short- and long-prompt
 // rows, from one read of its rows in the current snapshot, and its tier
@@ -250,64 +281,81 @@ async function attempt(
   }
 
   const t0 = Date.now();
-  let status: number;
-  let body: unknown;
-  let failure: Failure | undefined;
-  let callId: string | undefined;
-  let usage: Usage = { input: 0, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 0, longPrompt: false };
+  // The call's ledger row, once what the reply says of its usage is known:
+  // the reply's own usage; or, for a 2xx reply that carried none, the
+  // plug-in's upper bound at list price (boundCost), flagged
+  // (`usage_source` 'none') until the provider's own record of the call
+  // replaces it (src/proxy/checks.ts).
+  const ledger = async (end: { status: number; usage?: Usage; unread?: Unread; callId?: string; streamed: boolean }): Promise<{ usage: Usage; cost: Cost; durationMs: number }> => {
+    const durationMs = Date.now() - t0;
+    const unread = end.usage ? undefined : end.unread;
+    const usage = end.usage ?? unread?.bound ?? NO_USAGE;
+    const cost = unread ? boundCost(unread.bound, prices, longPrices) : costOf(usage, prices, longPrices);
+    await writeLedgerRow(db, {
+      userId: call.userId,
+      at: startedAt,
+      task: call.task,
+      site: call.site ?? "none",
+      company: call.company,
+      runId: call.runId,
+      provider,
+      model,
+      region: location,
+      tier,
+      pluginVersion: plugin.version,
+      status: end.status,
+      fallbackReason,
+      inputTokens: usage.input,
+      cachedInputTokens: usage.cachedInput,
+      cacheWriteTokens: usage.cacheWrite,
+      cacheWrite1hTokens: usage.cacheWrite1h,
+      outputTokens: usage.output,
+      reasoningTokens: usage.reasoning ?? 0,
+      longPrompt: usage.longPrompt,
+      durationMs,
+      costUsd: cost.usd,
+      costSource: cost.source,
+      usageSource: unread ? "none" : "reply",
+      streamed: end.streamed,
+      providerCallId: end.callId,
+      costedConservatively: cost.conservative,
+    });
+    for (const tokenKind of Object.keys(cost.conservative)) {
+      const detail =
+        `${model} at ${PROVIDER_NAMES[provider]} (${location}) has no ${usage.longPrompt ? "long-prompt " : ""}list price for ${tokenKind}; ` +
+        "its calls are costed above it, each ledger row naming the rate, until the price table has the row.";
+      if (await addAlertOncePerDay(db, startedAt, "price_missing", detail)) console.warn(`price missing: ${detail}`);
+    }
+    if (unread) console.warn(`usage unread: a ${model} call at ${PROVIDER_NAMES[provider]}: ${unread.why}; costed at list price as an upper bound until its record is read`);
+    return { usage, cost, durationMs };
+  };
+
+  let reply: ProviderReply | undefined;
   try {
-    const reply = await plugin.call({ credential, connection, model, location, request: choice.request, ...(maxPrice ? { maxPrice } : {}) });
-    status = reply.status;
-    body = reply.body;
-    callId = reply.callId;
-    if (reply.usage) usage = reply.usage;
-    if (status < 200 || status >= 300) failure = { step: "call", status, errorName: reply.error?.name ?? `HTTP ${status}`, message: reply.error?.message ?? "" };
+    reply = await plugin.call({ credential, connection, model, location, request: choice.request, ...(maxPrice ? { maxPrice } : {}) });
   } catch {
-    // No reply at all: the provider failing, as a 5xx is.
-    status = 0;
-    body = { error: `no reply from ${PROVIDER_NAMES[provider]}` };
+    // No reply at all: the provider failing, as a 5xx is; written below.
   }
-  const durationMs = Date.now() - t0;
-  const cost = costOf(usage, prices, longPrices);
-
-  await writeLedgerRow(db, {
-    userId: call.userId,
-    at: startedAt,
-    task: call.task,
-    site: call.site ?? "none",
-    company: call.company,
-    runId: call.runId,
-    provider,
-    model,
-    region: location,
-    tier,
-    pluginVersion: plugin.version,
-    status,
-    fallbackReason,
-    inputTokens: usage.input,
-    cachedInputTokens: usage.cachedInput,
-    cacheWriteTokens: usage.cacheWrite,
-    cacheWrite1hTokens: usage.cacheWrite1h,
-    outputTokens: usage.output,
-    longPrompt: usage.longPrompt,
-    durationMs,
-    costUsd: cost.usd,
-    costSource: cost.source,
-    providerCallId: callId,
-    costedConservatively: cost.conservative,
-  });
-  for (const tokenKind of Object.keys(cost.conservative)) {
-    const detail =
-      `${model} at ${PROVIDER_NAMES[provider]} (${location}) has no ${usage.longPrompt ? "long-prompt " : ""}list price for ${tokenKind}; ` +
-      "its calls are costed above it, each ledger row naming the rate, until the price table has the row.";
-    if (await addAlertOncePerDay(db, startedAt, "price_missing", detail)) console.warn(`price missing: ${detail}`);
+  if (!reply) {
+    const body = { error: `no reply from ${PROVIDER_NAMES[provider]}` };
+    const { durationMs } = await ledger({ status: 0, streamed: false });
+    return { kind: "provider_error", ...base, status: 0, body, durationMs };
   }
-
-  if (failure) {
+  const { status, body, callId } = reply;
+  if (reply.stream && reply.ended && status >= 200 && status < 300) {
+    // A failure after the stream began (OpenRouter's mid-stream error chunk)
+    // is the row's status: the caller already has the 2xx and the stream.
+    const ledgered = reply.ended.then(async (end) => {
+      await ledger({ status: end.error?.status ?? status, usage: end.usage, unread: end.unread, callId: end.callId ?? callId, streamed: true });
+    });
+    return { kind: "streaming", ...base, status, stream: reply.stream, ledgered, ...(callId ? { callId } : {}) };
+  }
+  const { usage, cost, durationMs } = await ledger({ status, usage: reply.usage, unread: reply.unread, callId, streamed: false });
+  if (status < 200 || status >= 300) {
+    const failure: Failure = { step: "call", status, errorName: reply.error?.name ?? `HTTP ${status}`, message: reply.error?.message ?? "" };
     await recordIfRevoked(failure);
     return { kind: "provider_error", ...base, status, body, failure, durationMs };
   }
-  if (status === 0) return { kind: "provider_error", ...base, status, body, durationMs };
   return { kind: "answered", ...base, status, body, usage, costUsd: cost.usd, durationMs, ...(callId ? { callId } : {}) };
 }
 
@@ -325,6 +373,17 @@ export const handOver = (o: ProxyOutcome, fallbackElsewhere: boolean, keyRemoved
 
 // A call's outcome; when the fallback answered it, the main model's own.
 export type CallOutcome = ProxyOutcome & { fellBackFrom?: ProxyOutcome };
+
+// The outcome of a call whose request asks for no stream (a test call, Try
+// it), which is never `streaming`. Should a stream come anyway, it is
+// cancelled, its ledger row written, and the call refused as a fault.
+export async function unstreamed<T extends ProxyOutcome>(outcome: T): Promise<Exclude<T, { kind: "streaming" }>> {
+  if (outcome.kind !== "streaming") return outcome as Exclude<T, { kind: "streaming" }>;
+  const { stream, ledgered } = outcome as Extract<ProxyOutcome, { kind: "streaming" }>;
+  await stream.cancel();
+  await ledgered;
+  throw new Error("a call whose request asks for no stream was answered with one");
+}
 
 export async function callModel(
   db: D1Database,

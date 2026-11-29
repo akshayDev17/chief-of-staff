@@ -33,12 +33,12 @@ const spend = (costUsd: number, at = NOW) =>
   writeLedgerRow(env.DB, {
     userId, at, task: "cover_letter", site: "", provider: "openrouter", model: "test-sonnet", region: "global", pluginVersion: "test", status: 200,
     inputTokens: 1000, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, outputTokens: 100, longPrompt: false, durationMs: 10,
-    costUsd, costSource: "reported", costedConservatively: {},
+    costUsd, costSource: "reported", usageSource: "reply", streamed: false, reasoningTokens: 0, costedConservatively: {},
   });
 
 describe("OpenRouter's figures for the key", () => {
   it("are this month's usage plus the BYOK usage, with the key's limit only when it has one", () => {
-    expect(keyUsageFromBody({ data: { usage: 40, usage_monthly: 9.36, byok_usage_monthly: 0.5, limit: null, limit_remaining: null, limit_reset: null } })).toEqual({ monthlyUsd: 9.86 });
+    expect(keyUsageFromBody({ data: { usage: 40, usage_monthly: 9.36, byok_usage_monthly: 0.5, limit: null, limit_remaining: null, limit_reset: null } })).toEqual({ monthlyUsd: 9.86, totalUsd: 40 });
     expect(keyUsageFromBody({ data: { usage_monthly: 1, limit: 60, limit_remaining: 50.64, limit_reset: "monthly" } })).toEqual({
       monthlyUsd: 1, limitUsd: 60, limitRemainingUsd: 50.64, limitReset: "monthly",
     });
@@ -47,7 +47,7 @@ describe("OpenRouter's figures for the key", () => {
 
   it("are read from GET /api/v1/key with the key itself", async () => {
     const fetcher = fakeFetch({ currentKey: () => keyReply({ usage_monthly: 2.5 }) });
-    expect(await readKeyUsage(ISSUED_KEY, fetcher)).toEqual({ monthlyUsd: 2.5 });
+    expect(await readKeyUsage(ISSUED_KEY, fetcher)).toEqual({ monthlyUsd: 2.5, totalUsd: 0 });
     expect(fetcher.sent).toHaveLength(1);
     expect(fetcher.sent[0]).toMatchObject({ url: "https://openrouter.ai/api/v1/key", method: "GET", headers: { authorization: `Bearer ${ISSUED_KEY}` } });
   });
@@ -56,7 +56,7 @@ describe("OpenRouter's figures for the key", () => {
     const secrets = testSecrets();
     expect(await readKeyFigure(secrets, userId, NOW, fakeFetch())).toEqual({ unread: "the app holds no OpenRouter key for you" });
     await secrets.put(userId, "openrouter", "key", ISSUED_KEY, NOW);
-    expect(await readKeyFigure(secrets, userId, NOW, fakeFetch())).toEqual({ usage: { monthlyUsd: 0 }, readAt: NOW.toISOString() });
+    expect(await readKeyFigure(secrets, userId, NOW, fakeFetch())).toEqual({ usage: { monthlyUsd: 0, totalUsd: 0 }, readAt: NOW.toISOString() });
     const deleted = fakeFetch({ currentKey: () => Response.json({ error: { code: 401, message: "User not found." } }, { status: 401 }) });
     expect(await readKeyFigure(secrets, userId, NOW, deleted)).toEqual({ unread: "OpenRouter no longer accepts the key" });
     for (const status of [402, 429, 503]) {

@@ -30,7 +30,7 @@ import { readConnection } from "../proxy/connections";
 import { readBudget } from "../proxy/budgets";
 import { monthSpend } from "../proxy/ledger";
 import type { Failure, Link, PluginRegistry, ProviderPlugin, Usage } from "../proxy/plugin";
-import { PROVIDER_NAMES, type ProxyOutcome } from "../proxy/proxy";
+import { PROVIDER_NAMES, unstreamed, type ProxyOutcome } from "../proxy/proxy";
 import type { Provider } from "../prices/types";
 import { CONNECT_AGAIN, reasonText, readCheck, removedText } from "../providers/check";
 import { rowAnchor, viewQuery } from "../providers/models-table";
@@ -136,13 +136,15 @@ export async function tryTask(db: D1Database, plugins: PluginRegistry, userId: s
   const chooseLink = { label: "Choose a model", href: `${TASK_MODELS_PATH}#task-${task.id}` };
   if (!saved) return { kind: "refused", task, reason: "Save a model for this task first.", action: chooseLink, failed: [] };
 
-  const outcome = await callTask(
+  const called = await callTask(
     db,
     plugins,
     { userId, task: task.id, request: (m) => plugins[m.provider]!.connect.promptRequest(task.sample, TRY_MAX_TOKENS) },
     now,
   );
-  if (outcome.kind === "no_model") return { kind: "refused", task, reason: "Its saved models are no longer offered. Choose another.", action: chooseLink, failed: [] };
+  if (called.kind === "no_model") return { kind: "refused", task, reason: "Its saved models are no longer offered. Choose another.", action: chooseLink, failed: [] };
+  // Try it's prompt asks for no stream.
+  const outcome = await unstreamed(called);
 
   const connection = await readConnection(db, userId, saved.main_provider);
   const main = outcome.fellBackFrom;

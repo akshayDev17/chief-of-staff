@@ -9,12 +9,21 @@ resume in a brand-new container continues from the record (2.6). A step
 ends `finished`, with the agent's last words; `waiting`, when a long-running
 tool left a call pending (the call the shell must answer, with the
 invocation it belongs to); or `failed`, with why.
+
+Every model call streams (RUN_CONFIG): ADK's connector asks models.cos for
+a stream, which the shell passes through from OpenRouter while it reads the
+call's usage from the stream's last chunk (shell/src/proxy/README.md, T118).
+A stream keeps a long call's connection busy, where a long unstreamed call
+sends nothing until it ends. Only the finished events are stored
+(sessions.py drops the partial ones), so a run's record is the same either
+way.
 """
 
 from collections.abc import Callable
 
 import openai
 from google.adk.agents import BaseAgent
+from google.adk.agents.run_config import RunConfig, StreamingMode
 from google.adk.apps import App, ResumabilityConfig
 from google.adk.events import Event
 from google.adk.runners import Runner
@@ -22,13 +31,18 @@ from google.adk.sessions import BaseSessionService
 from google.genai import types
 
 from .agents.proof import make_proof_agent
+from .agents.usage_check import make_usage_check_agent
 from .seam import Failure, Info, RunReply, RunRequest, Waiting
 
 APP_NAME = "chief_of_staff"
 
+RUN_CONFIG = RunConfig(streaming_mode=StreamingMode.SSE)
+
 # Each kind of run this image can do, and the factory of its root agent.
 RUN_TYPES: dict[str, Callable[[], BaseAgent]] = {
     "proof": make_proof_agent,
+    # M3 step 12: one model call of each kind, and each reply's usage.
+    "usage_check": make_usage_check_agent,
 }
 
 
@@ -99,7 +113,7 @@ async def _step(request: RunRequest, sessions: BaseSessionService, info: Info, m
     waiting: Waiting | None = None
     text: str | None = None
     async for event in runner.run_async(
-        user_id=run.user, session_id=run.id, invocation_id=invocation_id, new_message=message
+        user_id=run.user, session_id=run.id, invocation_id=invocation_id, new_message=message, run_config=RUN_CONFIG
     ):
         waiting = _waiting_call(event) or waiting
         text = _final_text(event) or text

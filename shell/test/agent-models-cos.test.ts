@@ -17,6 +17,7 @@ import { vaultSecrets } from "../src/providers/secrets";
 import { setBudget } from "../src/proxy/budgets";
 import { writeLedgerRow } from "../src/proxy/ledger";
 import { chatReply, fakeFetch, ISSUED_KEY, type Sent } from "./fake-sources";
+import SHAPES from "./fixtures/openrouter-usage-shapes.json";
 import { userFor, VAULT_KEY } from "./test-plugin";
 
 const NOW = new Date("2026-11-27T10:00:00Z");
@@ -38,7 +39,10 @@ const fromContainer = (body: Record<string, unknown>) =>
     headers: { "content-type": "application/json", authorization: "Bearer none" },
     body: JSON.stringify(body),
   });
-const ask = (body: Record<string, unknown>, p: CosProps = props()) => answerModels(fromContainer(body), p, { db: env.DB, plugins, now: () => NOW });
+// Work models.cos keeps the Worker alive for (a streamed call's ledger row).
+let pending: Promise<unknown>[] = [];
+const deps = () => ({ db: env.DB, plugins, now: () => NOW, waitUntil: (work: Promise<unknown>) => void pending.push(work) });
+const ask = (body: Record<string, unknown>, p: CosProps = props()) => answerModels(fromContainer(body), p, deps());
 const question = { model: "match", messages: [{ role: "system", content: "Reply with the fact." }, { role: "user", content: "Which fact?" }] };
 
 beforeEach(async () => {
@@ -59,6 +63,7 @@ beforeEach(async () => {
   expect(await changeTasks(env.DB, await plugins(), userId, [{ task: "match", main: modelKey(first), fallback: modelKey(second) }], NOW)).toBeUndefined();
   await setBudget(env.DB, userId, "openrouter", 5, "typed", NOW);
   fetcher.sent.length = 0;
+  pending = [];
 });
 
 describe("models.cos", () => {
@@ -88,7 +93,7 @@ describe("models.cos", () => {
   it("refuses a spent budget before any request reaches OpenRouter", async () => {
     await writeLedgerRow(env.DB, {
       userId, at: NOW, task: "match", site: "none", provider: "openrouter", model: main.model, region: "global", pluginVersion: "x", status: 200,
-      inputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, outputTokens: 1, longPrompt: false, durationMs: 1, costUsd: 5, costSource: "reported", costedConservatively: {},
+      inputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, outputTokens: 1, longPrompt: false, durationMs: 1, costUsd: 5, costSource: "reported", usageSource: "reply", streamed: false, reasoningTokens: 0, costedConservatively: {},
     });
     const response = await ask(question);
     expect(response.status).toBe(402);
@@ -98,7 +103,6 @@ describe("models.cos", () => {
 
   it("refuses what it cannot route, sending nothing", async () => {
     expect((await ask({ ...question, model: "openai/gpt-x" })).status).toBe(400);
-    expect((await ask({ ...question, stream: true })).status).toBe(400);
     expect((await ask({ model: "match" })).status).toBe(400);
     const noChoice = await ask({ ...question, model: "score" });
     expect(noChoice.status).toBe(409);
@@ -109,7 +113,105 @@ describe("models.cos", () => {
   });
 
   it("answers its ping with the run it serves", async () => {
-    const response = await answerModels(new Request("http://models.cos/v1/ping"), props(), { db: env.DB, plugins, now: () => NOW });
+    const response = await answerModels(new Request("http://models.cos/v1/ping"), props(), deps());
     expect(await response.json()).toEqual({ name: "models.cos", run: "run-0001" });
+  });
+});
+
+// OpenRouter's documented stream shapes and the agent's captured request
+// (fixtures/openrouter-usage-shapes.json, labelled there).
+const sseReply = (sse: string) => new Response(sse, { headers: { "content-type": "text/event-stream" } });
+const rowOf = async () =>
+  (await env.DB.prepare(
+    `SELECT m.status, m.streamed, m.usage_source, m.input_tokens, m.cached_input_tokens, m.cache_write_tokens, m.cache_write_1h_tokens,
+       m.output_tokens, m.reasoning_tokens, m.cost_usd, m.cost_source, m.provider_call_id, c.state, c.next_at
+     FROM model_calls m LEFT JOIN model_call_checks c ON c.call_id = m.id WHERE m.user_id = ?`,
+  ).bind(userId).all<Record<string, unknown>>()).results;
+
+describe("models.cos: streamed calls (T118)", () => {
+  it("passes OpenRouter's stream through byte for byte, and writes the row from its last chunk once it ends", async () => {
+    fetcher = fakeFetch({ chat: () => sseReply(SHAPES.streamedReply.sse) });
+    const response = await ask(SHAPES.agentStreamRequest.body);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toBe("text/event-stream");
+    // Nothing is written before the stream ends.
+    expect(await rowOf()).toEqual([]);
+    expect(await response.text()).toBe(SHAPES.streamedReply.sse);
+    await Promise.all(pending);
+    const sent = chatSent()[0]!.body as Record<string, unknown>;
+    expect(sent).toMatchObject({ model: main.model, stream: true, stream_options: { include_usage: true } });
+    // prompt_tokens 194 counts the 100 cache writes; with no breakpoint in the
+    // request they are counted as 1-hour writes, the dearer kind.
+    expect(await rowOf()).toEqual([
+      expect.objectContaining({
+        status: 200, streamed: 1, usage_source: "reply", input_tokens: 94, cached_input_tokens: 0, cache_write_tokens: 0, cache_write_1h_tokens: 100,
+        output_tokens: 2, cost_usd: 0.95, cost_source: "reported", provider_call_id: "gen-abc123", state: "pending", next_at: expect.any(String),
+      }),
+    ]);
+  });
+
+  it("counts cache writes as the kind the request's breakpoints asked for", async () => {
+    fetcher = fakeFetch({ chat: () => sseReply(SHAPES.streamedReply.sse) });
+    await (await ask(SHAPES.agentCacheRequest.body)).text();
+    const fiveMinute = structuredClone(SHAPES.agentCacheRequest.body) as { messages: Array<{ cache_control?: { ttl?: string } }> };
+    for (const m of fiveMinute.messages) delete m.cache_control!.ttl;
+    await (await ask(fiveMinute as unknown as Record<string, unknown>)).text();
+    await Promise.all(pending);
+    const [hour, five] = await rowOf();
+    expect([hour!.cache_write_tokens, hour!.cache_write_1h_tokens]).toEqual([0, 100]);
+    expect([five!.cache_write_tokens, five!.cache_write_1h_tokens]).toEqual([100, 0]);
+  });
+
+  it("stops the call at OpenRouter when the container closes the stream early, and never records it as $0", async () => {
+    let cancelled = false;
+    const first = SHAPES.streamedReply.sse.split("\n\n").slice(0, 2).join("\n\n") + "\n\n";
+    fetcher = fakeFetch({
+      chat: () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode(first));
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+          { headers: { "content-type": "text/event-stream", "x-generation-id": "gen-cut-1" } },
+        ),
+    });
+    const response = await ask({ ...question, stream: true, max_tokens: 1200 });
+    const reader = response.body!.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain("Used SQL");
+    await reader.cancel();
+    await Promise.all(pending);
+    expect(cancelled).toBe(true);
+    const [row] = await rowOf();
+    // An upper bound: a token for every byte of the request as sent, and the
+    // request's own cap on output, at list price until OpenRouter's record
+    // replaces it.
+    const sentBytes = new TextEncoder().encode(JSON.stringify(chatSent()[0]!.body)).length;
+    expect(row).toMatchObject({ status: 200, streamed: 1, usage_source: "none", cost_source: "list_price", input_tokens: sentBytes, output_tokens: 1200, provider_call_id: "gen-cut-1", state: "pending" });
+    expect(row!.cost_usd as number).toBeGreaterThan(0);
+  });
+
+  it("records a failure after the stream began as the row's status, with the reply's usage unread", async () => {
+    fetcher = fakeFetch({ chat: () => sseReply(SHAPES.midStreamError.sse) });
+    const response = await ask({ ...question, stream: true });
+    // The container already has its 200; the stream carries OpenRouter's error.
+    expect(response.status).toBe(200);
+    expect(await response.text()).toContain("Provider disconnected unexpectedly");
+    await Promise.all(pending);
+    const [row] = await rowOf();
+    expect(row).toMatchObject({ status: 502, streamed: 1, usage_source: "none", provider_call_id: "cmpl-abc123" });
+    expect(row!.cost_usd as number).toBeGreaterThan(0);
+  });
+
+  it("writes the row from an unstreamed reply as before, now with its reasoning tokens", async () => {
+    fetcher = fakeFetch({
+      chat: () => chatReply({ id: "gen-r-1" }, { prompt_tokens: 40, completion_tokens: 30, completion_tokens_details: { reasoning_tokens: 22 }, cost: 0.00002 }),
+    });
+    await ask(question);
+    expect(pending).toEqual([]);
+    expect(await rowOf()).toEqual([expect.objectContaining({ streamed: 0, usage_source: "reply", output_tokens: 30, reasoning_tokens: 22, provider_call_id: "gen-r-1", state: "pending" })]);
   });
 });

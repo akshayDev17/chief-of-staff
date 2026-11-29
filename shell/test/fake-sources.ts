@@ -2,7 +2,8 @@
 // model list from the saved 2026-11-27 entries in fixtures/, the per-account
 // list, the PKCE code exchange, the current key's figures and Chat
 // Completions, each overridable; a model's endpoints list answers 404 (its
-// figure is then its headline price) unless overridden. Every request it saw
+// figure is then its headline price) and a generation's record 404 (none
+// yet) unless overridden. Every request it saw
 // is kept, so a test can check what was sent.
 import models from "./fixtures/openrouter-models.json";
 
@@ -13,7 +14,7 @@ export interface Sent {
   body: unknown;
 }
 
-export type Overrides = Partial<Record<"models" | "userModels" | "keys" | "chat" | "currentKey" | "endpoints", (sent: Sent) => Response | Promise<Response>>>;
+export type Overrides = Partial<Record<"models" | "userModels" | "keys" | "chat" | "currentKey" | "endpoints" | "generation", (sent: Sent) => Response | Promise<Response>>>;
 
 // GET /api/v1/key's reply for the issued key: its figures this month, on an
 // account that has bought credits.
@@ -62,6 +63,8 @@ export function fakeFetch(overrides: Overrides = {}): typeof fetch & { sent: Sen
       return keyReply();
     }
     if (url.href === "https://openrouter.ai/api/v1/chat/completions") return overrides.chat ? overrides.chat(s) : chatReply({ model: (body as { model?: string }).model });
+    // A generation's record: none, unless overridden.
+    if (url.pathname === "/api/v1/generation") return overrides.generation ? overrides.generation(s) : json({ error: { code: 404, message: "Generation not found" } }, 404);
     return new Response("not found", { status: 404 });
   }) as typeof fetch & { sent: Sent[] };
   f.sent = sent;

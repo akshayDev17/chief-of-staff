@@ -37,9 +37,22 @@ switched off.
   to the model the user chose for that task through its model proxy (the
   user's own OpenRouter key, the budget stop, the fallback, the ledger).
   Calls are never retried here: the proxy owns the one fallback, and a
-  refused call is not asked again.
+  refused call is not asked again. Every run's model calls stream
+  (`cos_agent/runs.py` `RUN_CONFIG`): the shell passes OpenRouter's stream
+  through and reads each call's usage from its last chunk.
 - `hub.cos`, `vault.cos`, `files.cos`: answer their ping; their tickets give
   them work.
+
+## Run types
+
+`cos_agent/runs.py` `RUN_TYPES`: `proof`, M3's one real model call
+(`agents/proof.py`), and `usage_check`, M3 step 12
+(`agents/usage_check.py`): one model call of each kind the app must count
+exactly, on the task its start text names (a streamed call through ADK's
+connector; unstreamed and streamed calls with no caching; a 5-minute and a
+1-hour cache write, each followed by its read; and a streamed call it closes
+before its last chunk), ending with each reply's usage as it read it. The
+shell's Admin · Usage check starts it (`shell/src/proxy/README.md`).
 
 ## Prompts and their label
 
