@@ -130,7 +130,6 @@ function callsLine(checks: MonthChecks): string {
     checks.estimated.unbounded
       ? `<li>${plural(checks.estimated.unbounded, "of them is", "of them are")} not bounded: neither the request nor OpenRouter sets the most output ${checks.estimated.unbounded === 1 ? "it" : "they"} could give, so ${checks.estimated.unbounded === 1 ? "its cost is an estimate" : "their cost is an estimate"} from the output seen and may be below what OpenRouter bills.</li>`
       : "",
-    checks.filled ? `<li>${plural(checks.filled, "reply", "replies")} that gave no usage now ${checks.filled === 1 ? "carries" : "carry"} OpenRouter's own figures, from its record of the call.</li>` : "",
     c.unchecked ? `<li>${plural(c.unchecked, "call")} this month ${c.unchecked === 1 ? "was" : "were"} made before the app checked calls, and ${c.unchecked === 1 ? "is" : "are"} not checked.</li>` : "",
     c.no_id ? `<li>${plural(c.no_id, "call")} OpenRouter refused before ${c.no_id === 1 ? "it" : "they"} began ${c.no_id === 1 ? "has" : "have"} no record to check.</li>` : "",
   ];

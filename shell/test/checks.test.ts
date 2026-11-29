@@ -231,7 +231,7 @@ describe("a call's check against the provider's own record", () => {
     expect(JSON.parse(check!.differences as string)).toMatchObject({ prompt_tokens: [30_000, 7_000], cost_usd: [estimate, 0.021_525] });
     expect(await monthSpend(env.DB, userId, "openrouter", NOW)).toBe(0.021_525);
     month = await readMonthChecks(env.DB, userId, at(60_000));
-    expect(month).toMatchObject({ calls: { filled: 1 }, estimated: { calls: 0, usd: 0 }, filled: 1, attention: [] });
+    expect(month).toEqual({ calls: { filled: 1 }, estimated: { calls: 0, usd: 0, unbounded: 0 }, attention: [] });
   });
 });
 

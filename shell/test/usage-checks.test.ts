@@ -17,7 +17,7 @@ const LATER = new Date("2026-11-27T10:45:00Z");
 let userId: string;
 let openrouter: TestPlugin;
 
-const none: MonthChecks = { calls: {}, estimated: { calls: 0, usd: 0, unbounded: 0 }, filled: 0, attention: [] };
+const none: MonthChecks = { calls: {}, estimated: { calls: 0, usd: 0, unbounded: 0 }, attention: [] };
 const card = (over: Partial<ChecksCardInput>) =>
   renderChecksCard({ checks: none, key: { usage: { monthlyUsd: 0, totalUsd: 0 }, readAt: NOW.toISOString() }, taskName: (t) => `Task ${t}`, modelName: (m) => `Model ${m}`, ...over });
 // The page's words as read: a block (and a sub-line, which shows as its own
@@ -113,6 +113,12 @@ describe("the card", () => {
       "Not bounded: the reply gave no usage, and neither the request nor OpenRouter sets the most output it could give, so its cost, $0.0002, is an estimate from the output seen and may be below what OpenRouter bills, until OpenRouter's record is read.",
     );
     expect(attentionText(call)).not.toContain("upper bound");
+  });
+
+  it("counts a reply filled from OpenRouter's record once, in the per-call summary", () => {
+    const words = text(card({ checks: { ...none, calls: { agrees: 2, filled: 1 } } }));
+    expect(words).toContain("Each call this month against OpenRouter's record of it: 2 agree · 1 was taken from OpenRouter's record.");
+    expect(words).not.toContain("now carries OpenRouter's own figures");
   });
 
   it("gives dollars exactly, to seven places", () => {

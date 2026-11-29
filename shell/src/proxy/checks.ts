@@ -231,8 +231,6 @@ export interface MonthChecks {
   // but for the `unbounded` ones among them, whose output could not be
   // bounded, so their cost is an estimate that may be below OpenRouter's.
   estimated: { calls: number; usd: number; unbounded: number };
-  // Calls whose reply carried no usage, since filled from OpenRouter's record.
-  filled: number;
   // The newest calls that need a look: their figures differ, OpenRouter has
   // no record, the app could not ask, or they are still estimated.
   attention: AttentionCall[];
@@ -272,8 +270,7 @@ export async function readMonthChecks(db: D1Database, userId: string, now: Date)
         `SELECT ${state} AS state, count(*) AS calls,
            sum(CASE WHEN m.usage_source = 'none' THEN 1 ELSE 0 END) AS estimatedCalls,
            sum(CASE WHEN m.usage_source = 'none' THEN m.cost_usd ELSE 0 END) AS estimatedUsd,
-           sum(CASE WHEN m.usage_source = 'none' AND m.output_unbounded = 1 THEN 1 ELSE 0 END) AS unboundedCalls,
-           sum(CASE WHEN m.usage_source = 'generation' THEN 1 ELSE 0 END) AS filled
+           sum(CASE WHEN m.usage_source = 'none' AND m.output_unbounded = 1 THEN 1 ELSE 0 END) AS unboundedCalls
          FROM model_calls m LEFT JOIN model_call_checks c ON c.call_id = m.id
          WHERE m.user_id = ?1 AND m.provider = 'openrouter' AND m.at >= ?2 GROUP BY 1`,
       )
@@ -289,13 +286,12 @@ export async function readMonthChecks(db: D1Database, userId: string, now: Date)
       )
       .bind(userId, since, ATTENTION_ROWS),
   ]);
-  const out: MonthChecks = { calls: {}, estimated: { calls: 0, usd: 0, unbounded: 0 }, filled: 0, attention: [] };
+  const out: MonthChecks = { calls: {}, estimated: { calls: 0, usd: 0, unbounded: 0 }, attention: [] };
   for (const r of counts!.results) {
     out.calls[r.state as keyof MonthChecks["calls"]] = Number(r.calls);
     out.estimated.calls += Number(r.estimatedCalls ?? 0);
     out.estimated.usd += Number(r.estimatedUsd ?? 0);
     out.estimated.unbounded += Number(r.unboundedCalls ?? 0);
-    out.filled += Number(r.filled ?? 0);
   }
   out.attention = attention!.results.map((r) => {
     const differences = parseDifferences(r.differences as string | null);
