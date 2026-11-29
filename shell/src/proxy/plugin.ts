@@ -47,7 +47,7 @@ export interface Usage {
 // is bounded by the request's cap or, with none, by the most any host of the
 // model can give (a call is not pinned to one host), else by its context
 // window; `outputBounded` is false only when the plug-in knows none, so the
-// output is what the stream carried (its text, reasoning and tool calls, a
+// output is what the reply carried (its text, reasoning and tool calls, a
 // token a byte), an estimate that may be below what the
 // provider charges, and the row is flagged as not bounded.
 export interface Unread {
@@ -240,7 +240,8 @@ export interface ConnectMethod {
   // cap (models/price-caps.ts), which `call` passes on as `maxPrice`.
   isRouter?(model: string): boolean;
   // The fee per search, in USD, for a model that searches the web on its own,
-  // which a test call pays on top of its tokens. Undefined: none known.
+  // which a call pays on top of its tokens (the upper bound on a call whose
+  // reply carried no usage adds it, proxy.ts boundCost). Undefined: none known.
   searchFee?(model: string): number | undefined;
   // The IDs of the models the user's own provider account offers, live,
   // read with the user's credential (OpenRouter's /models/user honours the

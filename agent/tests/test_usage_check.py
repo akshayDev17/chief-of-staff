@@ -148,6 +148,26 @@ def test_a_refused_call_is_reported_with_models_cos_words_and_the_rest_still_run
     assert report["calls"][2]["status"] == 402 and "budget_spent" in report["calls"][2]["error"]
 
 
+def test_a_reply_that_is_not_a_json_object_is_that_calls_error_and_the_report_still_ends():
+    def answer(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content).get("stream"):
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"data: [1, 2]\n\ndata: [DONE]\n\n")
+        return httpx.Response(502, headers={"content-type": "text/html"}, content=b"<html>502 Bad Gateway</html>")
+
+    async def go(handler):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await check_usage("match", "run-1", client, StreamingConnector(model="openai/match"))
+
+    report = asyncio.run(go(answer))
+    assert len(report["calls"]) == 8
+    assert report["calls"][1] == {"kind": "plain", "streamed": False, "status": 502, "error": "<html>502 Bad Gateway</html>"}
+    assert report["calls"][2] == {"kind": "streamed", "streamed": True, "status": 200, "id": None, "usage": None}
+
+    report = asyncio.run(go(lambda request: httpx.Response(200, json=["not", "an", "object"])))
+    assert len(report["calls"]) == 8
+    assert report["calls"][1] == {"kind": "plain", "streamed": False, "status": 200, "error": "the reply was not a JSON object"}
+
+
 def test_the_stream_reader_keeps_the_id_the_last_usage_and_a_mid_stream_error():
     seen: dict = {}
     assert read_stream_line(seen, ": OPENROUTER PROCESSING") is False

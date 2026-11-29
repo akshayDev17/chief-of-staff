@@ -220,6 +220,18 @@ describe("a reply with no readable usage (T118)", () => {
     expect(outcome).toMatchObject({ kind: "answered", costUsd: (2000 * 0.25 + 100 * 1) / 1e6 });
     expect(await ledger()).toEqual([expect.objectContaining({ usage_source: "none", cost_source: "list_price", input_tokens: 2000, output_tokens: 100, cost_usd: (2000 * 0.25 + 100 * 1) / 1e6 })]);
   });
+
+  it("adds the fee per search of a model that searches the web on its own", async () => {
+    openrouter = testPlugin("openrouter", { searchFees: { "test-mini": 0.01 } });
+    const bound = { input: 2000, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 100, longPrompt: false };
+    openrouter.replies.push({ status: 200, body: {}, unread: { why: "the reply carried no usage", bound, outputBounded: true }, callId: "gen-w" });
+    const outcome = await callModel(env.DB, plugins(), call({ main: mini, fallback: undefined }), clock);
+    const usd = (2000 * 0.25 + 100 * 1) / 1e6 + 0.01;
+    expect(outcome).toMatchObject({ kind: "answered" });
+    expect((outcome as { costUsd: number }).costUsd).toBeCloseTo(usd, 12);
+    expect(await ledger()).toEqual([expect.objectContaining({ usage_source: "none", cost_source: "list_price", provider_call_id: "gen-w" })]);
+    expect((await ledger())[0]!.cost_usd).toBeCloseTo(usd, 12);
+  });
 });
 
 describe("what is never kept", () => {

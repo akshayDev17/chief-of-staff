@@ -94,6 +94,8 @@ def read_stream_line(seen: dict[str, Any], line: str) -> bool:
         chunk = json.loads(data)
     except json.JSONDecodeError:
         return False
+    if not isinstance(chunk, dict):
+        return False
     if isinstance(chunk.get("id"), str) and "id" not in seen:
         seen["id"] = chunk["id"]
     if isinstance(chunk.get("usage"), dict):
@@ -112,10 +114,18 @@ async def _post(client: httpx.AsyncClient, kind: str, body: dict[str, Any]) -> d
     try:
         if not body.get("stream"):
             response = await client.post(url, json=body)
-            reply = response.json()
-            result.update(status=response.status_code, id=reply.get("id"), usage=reply.get("usage"))
+            result["status"] = response.status_code
+            try:
+                reply = response.json()
+            except ValueError:
+                reply = None
+            if not isinstance(reply, dict):
+                result["error"] = (response.text if response.is_error and response.text else "the reply was not a JSON object")[:300]
+                return result
+            result.update(id=reply.get("id"), usage=reply.get("usage"))
             if response.is_error:
-                result["error"] = ((reply.get("error") or {}).get("message") or response.text)[:300]
+                error = reply.get("error")
+                result["error"] = ((error.get("message") if isinstance(error, dict) else None) or response.text)[:300]
             return result
         cut = kind == "cut"
         seen: dict[str, Any] = {}

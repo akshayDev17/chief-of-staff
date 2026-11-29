@@ -80,12 +80,13 @@ no key in the vault) records the connection as revoked, for T49's alert
    host in its endpoints list, stored with its price figure
    (`model_price_figures.max_output`), else, when any host lists none or the
    hosts were not read, the model's `context_length` from OpenRouter's model
-   list; or a token per byte of output streamed, text, reasoning and tool
-   calls, if more), the core costs that at the
-   model's dearest input-side and output rates with its fee per call
+   list; or a token per byte of output the reply carried, text, reasoning
+   and tool calls, if more), the core costs that at the
+   model's dearest input-side and output rates with its fee per call and,
+   for a model that searches the web on its own, its fee per search
    (`boundCost`), and the row says so (`usage_source` `none`) until
    OpenRouter's record replaces it. Only when the request sets no cap and
-   OpenRouter gives neither figure is the output what the stream carried: the
+   OpenRouter gives neither figure is the output what the reply carried: the
    row is then an estimate, flagged as not bounded (`output_unbounded`) on
    Models › Usage.
    Nothing falls back once a stream has begun.

@@ -181,18 +181,19 @@ export function costOf(usage: Usage, short: Prices, long: Prices): Cost {
 // those tokens: its cached part and its cache writes are unknown, so every
 // input token is at the dearest input-side rate the model lists (input,
 // cached input or either cache write, at either prompt length), every output
-// token at the dearer output rate of the two lengths, plus the fee per call.
-// The output is the request's cap or, with none, the most any of the model's
+// token at the dearer output rate of the two lengths, plus the fee per call
+// and, for a model that searches the web on its own, its fee per search
+// (`searchFeeUsd`, connect.searchFee). The output is the request's cap or, with none, the most any of the model's
 // hosts can give (else its context window), so the cost is an upper bound on
 // the call wherever OpenRouter routes it; only for an Unread whose output is not bounded
 // (`outputBounded` false) is it an estimate, which the row flags. $0 only for
 // a model whose every rate is $0.
-export function boundCost(bound: Usage, short: Prices, long: Prices): Cost {
+export function boundCost(bound: Usage, short: Prices, long: Prices, searchFeeUsd = 0): Cost {
   const dearest = (kinds: TokenKind[]) => Math.max(0, ...kinds.flatMap((k) => [short[k]?.usdPerMTok ?? 0, long[k]?.usdPerMTok ?? 0]));
   const input = bound.input + bound.cachedInput + bound.cacheWrite + bound.cacheWrite1h;
   const fee = Math.max(short.request?.usdPerMTok ?? 0, long.request?.usdPerMTok ?? 0);
   const usd = input * dearest(["input", "cached_input", "cache_write", "cache_write_1h"]) + bound.output * dearest(["output"]) + fee;
-  return { usd: usd / 1_000_000, source: "list_price", conservative: {} };
+  return { usd: usd / 1_000_000 + searchFeeUsd, source: "list_price", conservative: {} };
 }
 
 const NO_USAGE: Usage = { input: 0, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 0, longPrompt: false };
@@ -297,7 +298,7 @@ async function attempt(
     const durationMs = Date.now() - t0;
     const unread = end.usage ? undefined : end.unread;
     const usage = end.usage ?? unread?.bound ?? NO_USAGE;
-    const cost = unread ? boundCost(unread.bound, prices, longPrices) : costOf(usage, prices, longPrices);
+    const cost = unread ? boundCost(unread.bound, prices, longPrices, plugin.connect.searchFee?.(model) ?? 0) : costOf(usage, prices, longPrices);
     await writeLedgerRow(db, {
       userId: call.userId,
       at: startedAt,

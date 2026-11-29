@@ -404,4 +404,12 @@ describe("usage honesty: streams, caches and OpenRouter's own record", () => {
     expect(unread.unread).toMatchObject({ why: "the reply carried no usage", bound: { output: 9 } });
     expect(unread.unread!.bound.input).toBeGreaterThan(0);
   });
+
+  it("counts every byte an unstreamed reply with no usage carried, its text, reasoning and tool calls, when no output bound is known", async () => {
+    const message = { content: "Héllo", reasoning: "think", tool_calls: [{ function: { name: "lookup", arguments: '{"q":"x"}' } }, null] };
+    const bare = fakeFetch({ chat: () => Response.json({ id: "gen-bare", choices: [{ message }] }) });
+    const catalog = { readAt: NOW.toISOString(), models: [{ id: "maker/unlisted", name: "Unlisted", tools: true }] };
+    const reply = await openrouterPlugin(ENV, memorySecrets(), catalog, bare).call({ credential: ISSUED_KEY, connection: {}, model: "maker/unlisted", location: "global", request: { messages: [] } });
+    expect(reply.unread).toMatchObject({ why: "the reply carried no usage", bound: { output: 6 + 5 + 6 + 9 }, outputBounded: false });
+  });
 });

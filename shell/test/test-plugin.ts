@@ -38,9 +38,10 @@ export const HAS_CREDIT: AccountInfo = { freeTier: false, usageUsd: 0 };
 // `account`: the plug-in reads the account line (Ready's credit figure);
 // without it, the plug-in cannot, and credit is no part of Ready.
 // `noToolUse`: models the provider lists with no tool use.
+// `searchFees`: each model that searches the web on its own, with its fee per search.
 export const testPlugin = (
   provider: Provider = "openrouter",
-  opts: { failMint?: boolean; refuseMint?: boolean; cannotCall?: string[]; routers?: string[]; account?: AccountInfo; noToolUse?: string[] } = {},
+  opts: { failMint?: boolean; refuseMint?: boolean; cannotCall?: string[]; routers?: string[]; account?: AccountInfo; noToolUse?: string[]; searchFees?: Record<string, number> } = {},
 ): TestPlugin => {
   const plugin: TestPlugin = {
     provider,
@@ -66,6 +67,7 @@ export const testPlugin = (
       noToolUse: (m) => (opts.noToolUse?.includes(m) ? "lists no tool support for it" : undefined),
       ...(opts.account ? { readAccount: async () => plugin.account } : {}),
       isRouter: (m) => opts.routers?.includes(m) ?? false,
+      searchFee: (m) => opts.searchFees?.[m],
       notCallableReason: () => "the test plug-in cannot call it",
       replyModel: (body) => {
         const model = (body as { model?: unknown } | null)?.model;
