@@ -2,18 +2,19 @@
 // a run starts, so every new run takes the tag new runs are pointed at, and
 // a rollback of the image (a pointer back to the previous tag) reaches every
 // run started after it. A parked run never comes here: it resumes on the tag
-// its record holds (`Run.step` with a resume).
+// its record holds (src/objects/run.ts).
 //
-//   startAgentRun(env, { userId, type, text }) -> { record, reply }
+//   startAgentRun(env, { userId, type, text, mail?, waitTimeoutSeconds? }) -> RunRecord
 //
-// The user's Chief names the run and records it, with the tag, in its own Run
-// object (src/objects/chief.ts); that object then takes the first step in a
-// container on the tag.
+// The user's Chief names the run and records it, with the tag and its first
+// message, in its own Run object (src/objects/chief.ts); that object's alarm
+// then takes the first step in a container on the tag, so the caller does
+// not wait for it.
 
+import type { MailExpect } from "../mail/match";
 import type { Chief } from "../objects/chief";
-import { runObjectName, type Run, type RunRecord } from "../objects/run";
+import type { Run, RunRecord } from "../objects/run";
 import { readCurrentImage } from "./images";
-import type { RunReply } from "./seam";
 
 export interface StartRunEnv {
   DB: D1Database;
@@ -28,10 +29,16 @@ export class NoImageReleased extends Error {
   }
 }
 
-export async function startAgentRun(env: StartRunEnv, input: { userId: string; type: string; text: string }): Promise<{ record: RunRecord; reply: RunReply }> {
+export interface AgentRunStart {
+  userId: string;
+  type: string;
+  text: string;
+  mail?: MailExpect;
+  waitTimeoutSeconds?: number;
+}
+
+export async function startAgentRun(env: StartRunEnv, input: AgentRunStart): Promise<RunRecord> {
   const image = await readCurrentImage(env.DB);
   if (!image) throw new NoImageReleased();
-  const record = await env.CHIEF.getByName(input.userId).startRun({ userId: input.userId, type: input.type, imageTag: image.tag });
-  const reply = await env.RUN.getByName(runObjectName(input.userId, record.runId)).step({ start: { text: input.text } });
-  return { record, reply };
+  return env.CHIEF.getByName(input.userId).startRun({ ...input, imageTag: image.tag });
 }

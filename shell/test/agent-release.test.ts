@@ -2,7 +2,7 @@
 // Worker release's image map, and the refusal of a Worker that would not
 // speak a kept image's seam.
 import { describe, expect, it } from "vitest";
-import { isImageTag, isRunUrl, previousRelease, releaseConfig, seamsRefused, type ImagePointer, type KeptImage } from "../src/release/agent-images";
+import { isImageTag, isRunUrl, previousRelease, releaseConfig, seamsRefused, tagsToRetire, type ImagePointer, type KeptImage } from "../src/release/agent-images";
 import { ACCEPTED_SEAMS } from "../src/agent/seam";
 
 const ACCOUNT = "0123456789abcdef0123456789abcdef";
@@ -64,6 +64,31 @@ describe("a rollback's target", () => {
     expect(previousRelease(after(["A", "release"]))).toBeNull();
     expect(previousRelease(after(["A", "release"], ["A", "release"]))).toBeNull();
     expect(previousRelease(after(["A", "release"], ["B", "release"], ["A", "rollback"], ["C", "release"]))).toBe("B");
+  });
+});
+
+describe("the tags a release retires", () => {
+  const image = (tag: string): KeptImage => ({ tag, digest: `sha256:${"a".repeat(64)}`, seam: 1 });
+  const pointers = (...p: Array<[string, ImagePointer["kind"]]>) => p.map(([tag, kind]) => ({ tag, kind })).reverse();
+
+  it("are every kept tag but the current one, the previous one, and any an unfinished run uses", () => {
+    const kept = ["A", "B", "C", "D", "E"].map(image);
+    const released = pointers(["A", "release"], ["B", "release"], ["C", "release"], ["D", "release"]);
+    expect(tagsToRetire(kept, released, new Set())).toEqual(["A", "B", "E"]);
+    // A run parked on A resumes on A: A stays.
+    expect(tagsToRetire(kept, released, new Set(["A"]))).toEqual(["B", "E"]);
+  });
+
+  it("keep a rollback's target, and the tag rolled back from while a run uses it", () => {
+    const kept = ["A", "B", "C"].map(image);
+    const rolledBack = pointers(["A", "release"], ["B", "release"], ["C", "release"], ["B", "rollback"]);
+    expect(tagsToRetire(kept, rolledBack, new Set(["C"]))).toEqual([]);
+    expect(tagsToRetire(kept, rolledBack, new Set())).toEqual(["C"]);
+  });
+
+  it("are none before the first release, when a kept tag is the one being released", () => {
+    expect(tagsToRetire([image("A")], [], new Set())).toEqual([]);
+    expect(tagsToRetire([], [], new Set())).toEqual([]);
   });
 });
 

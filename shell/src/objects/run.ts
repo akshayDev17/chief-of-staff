@@ -1,29 +1,78 @@
 // The `Run` object (design-v3 2.4): one per run, named by its user and run
 // (runObjectName). It owns the run's record: whose run it is, its type, its
 // state, the agent image tag it started on and the prompt version label that
-// image carries (design-v3 2.4, 2.5), and the run's memory, its ADK session
-// (sessions.ts), all in its own SQLite storage, which it upgrades itself
-// when it wakes (storage.ts).
+// image carries (design-v3 2.4, 2.5), the run's memory, its ADK session
+// (sessions.ts), and what it waits on (waits.ts), all in its own SQLite
+// storage, which it upgrades itself when it wakes (storage.ts).
 //
 // The image tag is fixed at `begin` and never changes, so a parked run
-// resumes on the tag it started on (T22). The prompt version label is
-// recorded at `begin` when the caller knows it, or once afterwards with
-// `recordPromptVersion` when the container reports it; a different label for
-// the same run is refused. A new run's tag is the current one
-// (src/agent/start-run.ts); `step` starts the run's container on the tag its
-// record holds and records the label the image reports.
+// resumes on the tag it started on, whatever tag new runs start on by then
+// (T22). The prompt version label is recorded at `begin` when the caller
+// knows it, or once afterwards when the container reports it; a different
+// label for the same run is refused. A new run's tag is the current one
+// (src/agent/start-run.ts).
 //
 // States: running -> parked -> running -> ... -> finished. Each change is a
-// row in `run_moves` with its time. What a parked run waits on is the
-// `waiting` key of its session state (design-v3 2.5), written by the agent.
+// row in `run_moves` with its time, and each step in a container a row in
+// `run_steps`, with the tag it ran on and how it ended.
+//
+// Every step runs from the object's alarm, so nothing waits on a caller:
+//   - the start: `begin` with the run's first message queues it;
+//   - a timeout: an open waiting record past its time closes with the
+//     timeout's result (waits.ts WAIT_POLICIES: the defined next step);
+//   - a delivery: a closed record's result goes to the agent as the function
+//     response of the call it closes, in a new container on the run's own tag.
+// A reply (`answer`) or a matching mail (the user's Chief, handMail) closes a
+// record; a second one finds it closed and changes nothing. A step's time is
+// bounded by the alarm's: Cloudflare gives an alarm handler 15 minutes of
+// wall time, and the longest step, a start that holds its container open for
+// an answer (L17, 10 minutes), fits inside it.
+//
+// A step that fails: a start ends the run (finished, its step failed), since
+// what it did is unknown; a delivery leaves the run parked and tries again
+// (waits.ts DELIVERY_RETRY_SECONDS), then waits for the reply control's
+// Deliver again. The container is stopped when every step ends, whatever
+// happened. A step whose instance ended during it (the alarm's wall time ran
+// out, or the instance was evicted) is found still open by the next alarm
+// and counted as failed the same way.
 
 import { DurableObject } from "cloudflare:workers";
-import { agentImage, checkAgentImage, NO_BROWSER_SIZE, sendStep, startAgent, stopAgent, type ImageCheck } from "../agent/container";
+import { agentImage, checkAgentImage, NO_BROWSER_SIZE, sendStep, startAgent, stopAgent, type AgentStarted, type ImageCheck } from "../agent/container";
 import { cosFetchers } from "../agent/names";
-import type { RunReply, RunStep } from "../agent/seam";
+import type { RunReply, RunStep, WaitingCall } from "../agent/seam";
+import { readMailExpect, type MailExpect } from "../mail/match";
 import { recordContainerStart, recordContainerStop, type OpenContainerRun, type StrandedEnd } from "../meter/container-runs";
+import type { Chief } from "./chief";
 import { handleSessionRequest } from "./sessions";
 import { appliedSteps, upgradeStorage, wakeStorage, type AppliedStep, type StorageStep, type StorageUpgrade } from "./storage";
+import {
+  claimEffect,
+  closeWait,
+  createWaitTables,
+  deliverAgain,
+  dueDelivery,
+  dueTimeouts,
+  handleWaitRequest,
+  isWaitPath,
+  LONGEST_WAIT_SECONDS,
+  markDelivered,
+  markDeliveryFailed,
+  nextWaitTime,
+  openWait,
+  readEffects,
+  readWait,
+  readWaits,
+  recordEffect,
+  Refusal,
+  timedOutResult,
+  type ClosedBy,
+  type EffectRecord,
+  type JsonObject,
+  type OpenWait,
+  type PollReply,
+  type RunWaitFacts,
+  type WaitRecord,
+} from "./waits";
 
 export type RunState = "running" | "parked" | "finished";
 
@@ -34,6 +83,14 @@ export interface RunStart {
   type: string;
   imageTag: string;
   promptVersion?: string;
+  // The run's first message to its agent: given, the start is queued at once.
+  text?: string;
+  // The mail the run may wake on (await_email), set by the shell, never by
+  // the model.
+  mail?: MailExpect;
+  // A timeout for the run's waits shorter than their own (the reply
+  // control's short-timeout proof, M3 step 6).
+  waitTimeoutSeconds?: number;
 }
 
 export interface RunRecord {
@@ -43,6 +100,8 @@ export interface RunRecord {
   state: RunState;
   imageTag: string;
   promptVersion: string | null;
+  mail: MailExpect | null;
+  waitTimeoutSeconds: number | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -51,6 +110,21 @@ export interface RunMove {
   at: string;
   from: RunState | null;
   to: RunState;
+}
+
+export type StepOutcome = "finished" | "waiting" | "failed";
+
+// One step in a container: a start, or a delivery of the result of `callId`.
+export interface RunStepRecord {
+  kind: "start" | "resume";
+  callId: string | null;
+  imageTag: string;
+  prompts: string | null;
+  startedAt: string;
+  endedAt: string | null;
+  outcome: StepOutcome | null;
+  // The agent's last words when it finished, the call it waits on, or why it failed.
+  detail: string | null;
 }
 
 // User ids are the users table's UUIDs (and the storage check's own ids,
@@ -113,6 +187,27 @@ export const RUN_STEPS: readonly StorageStep[] = [
       )`);
     },
   },
+  {
+    name: "waits, effects and steps",
+    apply(sql) {
+      createWaitTables(sql);
+      sql.exec(`CREATE TABLE run_steps (
+        seq INTEGER PRIMARY KEY,
+        kind TEXT NOT NULL CHECK (kind IN ('start', 'resume')),
+        call_id TEXT,
+        image_tag TEXT NOT NULL,
+        prompts TEXT,
+        started_at TEXT NOT NULL,
+        ended_at TEXT,
+        outcome TEXT CHECK (outcome IN ('finished', 'waiting', 'failed')),
+        detail TEXT
+      )`);
+      // The run's first message, its mail and its waits' timeout.
+      sql.exec("ALTER TABLE run ADD COLUMN start_text TEXT");
+      sql.exec("ALTER TABLE run ADD COLUMN mail TEXT");
+      sql.exec("ALTER TABLE run ADD COLUMN wait_timeout_seconds INTEGER");
+    },
+  },
 ];
 
 const MOVES: Record<RunState, readonly RunState[]> = { running: ["parked", "finished"], parked: ["running"], finished: [] };
@@ -126,6 +221,9 @@ type RunRow = {
   prompt_version: string | null;
   created_at: string;
   updated_at: string;
+  start_text: string | null;
+  mail: string | null;
+  wait_timeout_seconds: number | null;
 };
 
 const toRecord = (r: RunRow): RunRecord => ({
@@ -135,6 +233,8 @@ const toRecord = (r: RunRow): RunRecord => ({
   state: r.state,
   imageTag: r.image_tag,
   promptVersion: r.prompt_version,
+  mail: r.mail ? (JSON.parse(r.mail) as MailExpect) : null,
+  waitTimeoutSeconds: r.wait_timeout_seconds,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -152,16 +252,33 @@ export interface StorageCheckSeed {
   at: string;
 }
 
-// The owner-cost meter's rows for the run's containers are in D1
-// (container_runs, src/meter/container-runs.ts).
 export interface RunEnv {
+  // agent_runs: the tag each unfinished run uses (migration 0021), and the
+  // owner-cost meter's rows for the run's containers (container_runs,
+  // src/meter/container-runs.ts).
   DB: D1Database;
+  // The run's user's Chief, which lists what the user's runs wait on.
+  CHIEF: DurableObjectNamespace<Chief>;
 }
+
+// A wait's shortest timeout: long enough for a reply control's test.
+export const MIN_WAIT_TIMEOUT_SECONDS = 60;
+
+// What `answer` did: closed the record with this result, or found it
+// already closed and changed nothing.
+export interface Answered {
+  changed: boolean;
+  wait: WaitRecord;
+}
+
+const describeError = (error: unknown): string => (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).slice(0, 500);
 
 export class Run extends DurableObject<RunEnv> {
   private readonly woke: Promise<StorageUpgrade>;
-  // A step is in its container (step): a second one is refused, never run beside it.
+  // A step is in its container: a second one is never run beside it.
   private stepping = false;
+  // The container's long polls of a held record, each woken when it closes.
+  private readonly pollers = new Map<string, Set<() => void>>();
 
   constructor(ctx: DurableObjectState, env: RunEnv) {
     super(ctx, env);
@@ -196,30 +313,73 @@ export class Run extends DurableObject<RunEnv> {
       .map((m) => ({ at: m.at, from: m.from_state, to: m.to_state }));
   }
 
+  steps(): RunStepRecord[] {
+    return this.ctx.storage.sql
+      .exec<{
+        kind: "start" | "resume";
+        call_id: string | null;
+        image_tag: string;
+        prompts: string | null;
+        started_at: string;
+        ended_at: string | null;
+        outcome: StepOutcome | null;
+        detail: string | null;
+      }>("SELECT * FROM run_steps ORDER BY seq")
+      .toArray()
+      .map((s) => ({ kind: s.kind, callId: s.call_id, imageTag: s.image_tag, prompts: s.prompts, startedAt: s.started_at, endedAt: s.ended_at, outcome: s.outcome, detail: s.detail }));
+  }
+
+  waits(): WaitRecord[] {
+    return readWaits(this.ctx.storage.sql);
+  }
+
+  effects(): EffectRecord[] {
+    return readEffects(this.ctx.storage.sql);
+  }
+
   storageSteps(): AppliedStep[] {
     return appliedSteps(this.ctx.storage.sql);
   }
 
-  // Records the run, running. The same start again returns the record as it
+  // Records the run, running, and the tag it uses in D1; with a first
+  // message, queues its start. The same start again returns the record as it
   // is; any other run is refused, since one object holds one run.
-  begin(start: RunStart, at: Date = new Date()): RunRecord {
+  async begin(start: RunStart, at: Date = new Date()): Promise<RunRecord> {
     const name = runObjectName(start.userId, start.runId);
     const named = this.ctx.id.name;
     if (named !== undefined && named !== name) throw new Error(`this Run object is named for ${named}`);
     if (!start.type || !start.imageTag) throw new Error("a run starts with a type and an image tag");
     if (start.promptVersion === "") throw new Error("a prompt version label is not empty");
+    if (start.text !== undefined && !start.text.trim()) throw new Error("a run's first message is not empty");
+    const mail = start.mail === undefined ? null : readMailExpect(start.mail);
+    const timeout = start.waitTimeoutSeconds;
+    if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < MIN_WAIT_TIMEOUT_SECONDS || timeout > LONGEST_WAIT_SECONDS)) {
+      throw new Error(`a run's wait timeout is a whole number of seconds from ${MIN_WAIT_TIMEOUT_SECONDS} to ${LONGEST_WAIT_SECONDS}`);
+    }
     const existing = this.row();
     if (existing) {
-      if (existing.user_id !== start.userId || existing.run_id !== start.runId || existing.type !== start.type || existing.image_tag !== start.imageTag) {
+      if (
+        existing.user_id !== start.userId ||
+        existing.run_id !== start.runId ||
+        existing.type !== start.type ||
+        existing.image_tag !== start.imageTag ||
+        existing.start_text !== (start.text ?? null) ||
+        existing.mail !== (mail ? JSON.stringify(mail) : null) ||
+        existing.wait_timeout_seconds !== (timeout ?? null)
+      ) {
         throw new Error(`this Run object holds run ${existing.run_id} of user ${existing.user_id}, type ${existing.type}, image ${existing.image_tag}`);
       }
       if (start.promptVersion !== undefined) return this.recordPromptVersion(start.promptVersion, at);
       return toRecord(existing);
     }
     const when = at.toISOString();
+    // D1 first: a tag is never retired while a run that uses it is unfinished.
+    await this.env.DB.prepare("INSERT INTO agent_runs (run_id, user_id, type, image_tag, started_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT (run_id) DO NOTHING")
+      .bind(start.runId, start.userId, start.type, start.imageTag, when)
+      .run();
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
-        "INSERT INTO run (only, run_id, user_id, type, state, image_tag, prompt_version, created_at, updated_at) VALUES (1, ?, ?, ?, 'running', ?, ?, ?, ?)",
+        "INSERT INTO run (only, run_id, user_id, type, state, image_tag, prompt_version, created_at, updated_at, start_text, mail, wait_timeout_seconds) VALUES (1, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?)",
         start.runId,
         start.userId,
         start.type,
@@ -227,9 +387,13 @@ export class Run extends DurableObject<RunEnv> {
         start.promptVersion ?? null,
         when,
         when,
+        start.text ?? null,
+        mail ? JSON.stringify(mail) : null,
+        timeout ?? null,
       );
       this.ctx.storage.sql.exec("INSERT INTO run_moves (at, from_state, to_state) VALUES (?, NULL, 'running')", when);
     });
+    await this.scheduleNext();
     return toRecord(this.held());
   }
 
@@ -261,24 +425,229 @@ export class Run extends DurableObject<RunEnv> {
     return this.move("running", at);
   }
 
-  finish(at: Date = new Date()): RunRecord {
-    return this.move("finished", at);
+  // Finishes the run, marks its tag free in D1, and takes its open waits off
+  // the user's list. A D1 failure leaves the tag kept: the safe side.
+  async finish(at: Date = new Date()): Promise<RunRecord> {
+    const record = this.move("finished", at);
+    try {
+      await this.env.DB.prepare("UPDATE agent_runs SET finished_at = ? WHERE run_id = ? AND finished_at IS NULL").bind(at.toISOString(), record.runId).run();
+    } catch (error) {
+      console.error(`run ${record.runId}: finished, but its tag was not marked free: ${describeError(error)}`);
+    }
+    for (const wait of this.waits().filter((w) => w.state === "open")) await this.unlist(wait.callId);
+    await this.ctx.storage.deleteAlarm();
+    return record;
   }
 
-  // The `sessions.cos` API for this run's container (sessions.ts).
-  sessions(request: Request): Promise<Response> {
-    return handleSessionRequest(this.ctx.storage, this.held().user_id, request);
+  private facts(): RunWaitFacts {
+    const row = this.held();
+    return { mail: row.mail ? (JSON.parse(row.mail) as MailExpect) : null, timeoutSeconds: row.wait_timeout_seconds };
   }
 
-  // One step of this run, in a container on the run's own image tag
-  // (src/agent/container.ts): a start while the run is running, or the result
-  // of the call it waits on once it is parked. The prompt label the image
-  // reports is recorded before the step is sent; a step that leaves a call
-  // waiting parks the run, one that finishes it finishes it, and a failed
-  // step leaves the state as it was before it, for its caller to decide
-  // (T22, T24): a failed resume parks the run again, so the same resume can
-  // be sent again. The container is stopped when the step ends, whatever
-  // happened.
+  private chief() {
+    return this.env.CHIEF.getByName(this.held().user_id);
+  }
+
+  // Lists an open record on the user's Chief, so a reply or a mail can find
+  // it (chief.ts). Opening the same call again lists it again.
+  private async list(wait: WaitRecord): Promise<void> {
+    const row = this.held();
+    await this.chief().listWait({
+      userId: row.user_id,
+      runId: row.run_id,
+      callId: wait.callId,
+      name: wait.name,
+      mail: wait.mail,
+      openedAt: wait.openedAt,
+      timeoutAt: wait.timeoutAt,
+    });
+  }
+
+  private async unlist(callId: string): Promise<void> {
+    const row = this.held();
+    try {
+      await this.chief().unlistWait(row.user_id, row.run_id, callId);
+    } catch (error) {
+      // The Chief drops a stale entry itself when the record answers closed.
+      console.error(`run ${row.run_id}: wait ${callId} closed, but not taken off the user's list: ${describeError(error)}`);
+    }
+  }
+
+  // Opens a waiting record for the agent's call (the tool, over
+  // sessions.cos), lists it on the user's Chief, and sets the alarm for its
+  // timeout.
+  async openWaitFor(input: OpenWait, at: Date = new Date()): Promise<WaitRecord> {
+    const row = this.held();
+    if (row.state === "finished") throw new Refusal(409, `run ${row.run_id} is finished`);
+    const wait = openWait(this.ctx.storage.sql, input, this.facts(), at);
+    if (wait.state === "open") await this.list(wait);
+    await this.scheduleNext();
+    return wait;
+  }
+
+  // The container's long poll of a held record (waits.ts): its result as
+  // soon as it closes, marked delivered live in the same write; or, when
+  // nothing came, whether the hold still lasts. A result already delivered
+  // to another step is refused.
+  async pollWait(callId: string, waitSeconds: number): Promise<PollReply> {
+    const deadline = Date.now() + waitSeconds * 1000;
+    for (;;) {
+      const wait = readWait(this.ctx.storage.sql, callId);
+      if (!wait) throw new Refusal(404, `no wait ${callId}`);
+      if (wait.state !== "open") {
+        const taken = markDelivered(this.ctx.storage.sql, callId, "live", new Date()) || wait.deliveredBy === "live";
+        if (!taken) throw new Refusal(409, `the result of ${callId} was delivered to another step`);
+        return { closed: true, result: wait.result! };
+      }
+      const now = Date.now();
+      const holdEnds = wait.holdUntil ? Date.parse(wait.holdUntil) : 0;
+      if (now >= holdEnds) return { closed: false, holding: false };
+      const until = Math.min(deadline, holdEnds);
+      if (now >= until) return { closed: false, holding: true };
+      await new Promise<void>((resolve) => {
+        const wake = () => {
+          clearTimeout(timer);
+          this.pollers.get(callId)?.delete(wake);
+          resolve();
+        };
+        const timer = setTimeout(wake, until - now);
+        const set = this.pollers.get(callId) ?? new Set();
+        set.add(wake);
+        this.pollers.set(callId, set);
+      });
+    }
+  }
+
+  private wakePollers(callId: string): void {
+    for (const wake of [...(this.pollers.get(callId) ?? [])]) wake();
+  }
+
+  // Closes the call's record with its result: the user's reply (the reply
+  // control) or a matching mail (the user's Chief). The record closes in one
+  // write, so a second answer finds it closed and changes nothing. A held
+  // container's poll takes the result at once; a parked run is delivered it
+  // by the alarm, in a new container.
+  async answer(callId: string, result: JsonObject, by: Exclude<ClosedBy, "timeout">, at: Date = new Date()): Promise<Answered> {
+    const row = this.held();
+    const existing = readWait(this.ctx.storage.sql, callId);
+    if (!existing) throw new Error(`run ${row.run_id} has no wait ${callId}`);
+    if (existing.state !== "open") return { changed: false, wait: existing };
+    if (row.state === "finished") throw new Error(`run ${row.run_id} is finished`);
+    const closed = closeWait(this.ctx.storage.sql, callId, result, by, at);
+    if (!closed) return { changed: false, wait: readWait(this.ctx.storage.sql, callId)! };
+    this.wakePollers(callId);
+    await this.unlist(callId);
+    await this.scheduleNext();
+    return { changed: true, wait: closed };
+  }
+
+  // The reply control's Deliver again, for a closed record whose automatic
+  // retries are spent.
+  async deliverAgain(callId: string, at: Date = new Date()): Promise<WaitRecord> {
+    const wait = deliverAgain(this.ctx.storage.sql, callId, at);
+    if (!wait) throw new Error(`wait ${callId} has no result waiting to be delivered`);
+    await this.scheduleNext();
+    return wait;
+  }
+
+  // The `sessions.cos` API for this run's container: its session
+  // (sessions.ts), and its waiting records and effect keys (waits.ts).
+  async sessions(request: Request): Promise<Response> {
+    const row = this.held();
+    if (!isWaitPath(new URL(request.url).pathname)) return handleSessionRequest(this.ctx.storage, row.user_id, request);
+    return handleWaitRequest(request, {
+      open: (input) => this.openWaitFor(input),
+      poll: (callId, seconds) => this.pollWait(callId, seconds),
+      claim: (key) => claimEffect(this.ctx.storage.sql, key, new Date()),
+      record: (key, outcome) => recordEffect(this.ctx.storage.sql, key, outcome, new Date()),
+    });
+  }
+
+  private hasStarted(): boolean {
+    return this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM run_steps WHERE kind = 'start'").toArray()[0]!.n > 0;
+  }
+
+  // Sets the alarm for the next thing due: a queued start, a timeout, or a
+  // delivery; none for a finished run.
+  private async scheduleNext(): Promise<void> {
+    const row = this.row();
+    if (!row || row.state === "finished") {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    const times: number[] = [];
+    if (row.state === "running" && row.start_text !== null && !this.hasStarted()) times.push(Date.now());
+    const waits = nextWaitTime(this.ctx.storage.sql, row.state === "parked");
+    if (waits !== undefined) times.push(waits);
+    if (times.length) await this.ctx.storage.setAlarm(Math.max(Date.now(), Math.min(...times)));
+    else await this.ctx.storage.deleteAlarm();
+  }
+
+  // Whatever is due: timeouts first, then the queued start or one delivery.
+  // Every error is caught here and the next alarm set, so Cloudflare's own
+  // retries (at most six) are never what keeps a run going.
+  override async alarm(): Promise<void> {
+    // Alarms of one object never overlap, and only the alarm takes a step,
+    // so this is a guard, not a path: try again shortly.
+    if (this.stepping) {
+      await this.ctx.storage.setAlarm(Date.now() + 30_000);
+      return;
+    }
+    try {
+      if (!this.row() || this.row()!.state === "finished") return;
+      await this.recoverLostStep();
+      const row = this.row();
+      if (!row || row.state === "finished") return;
+      const now = new Date();
+      for (const wait of dueTimeouts(this.ctx.storage.sql, now)) {
+        if (closeWait(this.ctx.storage.sql, wait.callId, timedOutResult(wait, now), "timeout", now)) await this.unlist(wait.callId);
+      }
+      if (row.state === "running" && row.start_text !== null && !this.hasStarted()) {
+        await this.takeStart(row.start_text);
+      } else if (row.state === "parked") {
+        const due = dueDelivery(this.ctx.storage.sql, now);
+        if (due) await this.deliver(due);
+      }
+    } catch (error) {
+      console.error(`run alarm: ${describeError(error)}`);
+    } finally {
+      await this.scheduleNext().catch((error) => console.error(`run alarm: the next alarm was not set: ${describeError(error)}`));
+    }
+  }
+
+  // A step this instance is not taking, still open: the instance that took
+  // it ended during it (its alarm's wall time ran out, or it was evicted),
+  // so its container is gone too. A lost start ends the run, as a failed one
+  // does; a lost delivery parks the run and is tried again.
+  private async recoverLostStep(): Promise<void> {
+    const lost = this.ctx.storage.sql
+      .exec<{ seq: number; kind: "start" | "resume"; call_id: string | null }>("SELECT seq, kind, call_id FROM run_steps WHERE ended_at IS NULL ORDER BY seq DESC LIMIT 1")
+      .toArray()[0];
+    if (!lost || this.stepping) return;
+    const why = "the step was lost: the object's instance ended during it";
+    this.endStep(lost.seq, "failed", why, null);
+    if (this.held().state !== "running") return;
+    if (lost.kind === "start") {
+      await this.finish();
+      return;
+    }
+    this.park();
+    if (lost.call_id) markDeliveryFailed(this.ctx.storage.sql, lost.call_id, why, new Date());
+  }
+
+  private beginStep(kind: "start" | "resume", callId: string | null, at: Date): number {
+    return this.ctx.storage.sql
+      .exec<{ seq: number }>("INSERT INTO run_steps (kind, call_id, image_tag, started_at) VALUES (?, ?, ?, ?) RETURNING seq", kind, callId, this.held().image_tag, at.toISOString())
+      .toArray()[0]!.seq;
+  }
+
+  private endStep(seq: number, outcome: StepOutcome, detail: string | null, prompts: string | null, at: Date = new Date()): void {
+    this.ctx.storage.sql.exec("UPDATE run_steps SET ended_at = ?, outcome = ?, detail = ?, prompts = COALESCE(?, prompts) WHERE seq = ?", at.toISOString(), outcome, detail, prompts, seq);
+  }
+
+  // One step in a container on the run's own tag: start it, record the
+  // label the image reports, run `before` (a resume moves the run to
+  // running), send the step, stop the container whatever happened.
   //
   // The owner-cost meter (T23) counts the container's time from a
   // container_runs row written just before it starts and closed just after
@@ -286,40 +655,100 @@ export class Run extends DurableObject<RunEnv> {
   // that cannot be written refuses the step before the container starts, so
   // no container runs unmetered. A row that cannot be closed is left to the
   // every-minute sweep (endStrandedContainerRun).
-  async step(step: RunStep): Promise<RunReply> {
+  private async inContainer(step: RunStep, before: () => void): Promise<{ started: AgentStarted; reply: RunReply }> {
     const row = this.held();
-    const resuming = "resume" in step;
-    if (resuming ? row.state !== "parked" : row.state !== "running") {
-      throw new Error(`run ${row.run_id} is ${row.state}: ${resuming ? "only a parked run is resumed" : "a start goes to a running run"}`);
-    }
-    if (this.stepping) throw new Error(`run ${row.run_id} is already in a step`);
-    this.stepping = true;
-    let metered: OpenContainerRun | undefined;
+    const props = { run: row.run_id, user: row.user_id, object: this.ctx.id.toString() };
+    agentImage(this.ctx, row.image_tag);
+    const metered: OpenContainerRun = { id: await recordContainerStart(this.env.DB, { userId: row.user_id, runId: row.run_id, size: NO_BROWSER_SIZE }, new Date()), userId: row.user_id, runId: row.run_id };
     try {
-      const props = { run: row.run_id, user: row.user_id, object: this.ctx.id.toString() };
-      agentImage(this.ctx, row.image_tag);
-      metered = { id: await recordContainerStart(this.env.DB, { userId: row.user_id, runId: row.run_id, size: NO_BROWSER_SIZE }, new Date()), userId: row.user_id, runId: row.run_id };
       const started = await startAgent(this.ctx, { tag: row.image_tag, size: NO_BROWSER_SIZE, props, fetchers: cosFetchers(this.ctx.exports as unknown as Record<string, unknown>, props) });
       try {
         this.recordPromptVersion(started.prompts);
-        if (resuming) this.resume();
-        let reply: RunReply;
-        try {
-          reply = await sendStep(this.ctx, started, { id: row.run_id, user: row.user_id, type: row.type }, step);
-        } catch (error) {
-          if (resuming) this.park();
-          throw error;
-        }
-        if (reply.outcome === "waiting" || (resuming && reply.outcome === "failed")) this.park();
-        if (reply.outcome === "finished") this.finish();
-        return reply;
+        before();
+        return { started, reply: await sendStep(this.ctx, started, { id: row.run_id, user: row.user_id, type: row.type }, step) };
       } finally {
         await stopAgent(this.ctx);
       }
     } finally {
       // After the container is stopped: by the step above, or by startAgent
       // itself when it fails once the container has started.
-      if (metered) await this.closeContainerRun(metered);
+      await this.closeContainerRun(metered);
+    }
+  }
+
+  // The agent stopped on a waiting call: its record is opened (the tool has
+  // usually opened it already) and the run parks. A call that is no waiting
+  // tool of this Worker's is refused, so a run never parks on a wait that
+  // could not end.
+  private async parkOn(call: WaitingCall): Promise<void> {
+    const wait = openWait(this.ctx.storage.sql, { callId: call.callId, invocationId: call.invocationId, name: call.name, args: call.args as JsonObject }, this.facts(), new Date());
+    this.park();
+    if (wait.state === "open") {
+      await this.list(wait).catch((error) => console.error(`run ${this.held().run_id}: wait ${call.callId} not listed on the user's Chief: ${describeError(error)}`));
+    }
+  }
+
+  private async takeStart(text: string): Promise<void> {
+    this.stepping = true;
+    const seq = this.beginStep("start", null, new Date());
+    let prompts: string | null = null;
+    try {
+      const { started, reply } = await this.inContainer({ start: { text } }, () => undefined);
+      prompts = started.prompts;
+      if (reply.outcome === "waiting") {
+        await this.parkOn(reply.waiting);
+        this.endStep(seq, "waiting", `${reply.waiting.name} ${reply.waiting.callId}`, prompts);
+      } else if (reply.outcome === "finished") {
+        this.endStep(seq, "finished", reply.text ?? null, prompts);
+        await this.finish();
+      } else {
+        this.endStep(seq, "failed", `${reply.error.kind}: ${reply.error.message}`, prompts);
+        await this.finish();
+      }
+    } catch (error) {
+      this.endStep(seq, "failed", describeError(error), prompts);
+      if (this.held().state === "running") await this.finish();
+    } finally {
+      this.stepping = false;
+    }
+  }
+
+  // Delivers a closed record's result. Until the agent has taken it, a
+  // failure parks the run again and the delivery is tried again; once taken,
+  // a run that stops on a call no waiting tool knows cannot go on, so it ends.
+  private async deliver(wait: WaitRecord): Promise<void> {
+    this.stepping = true;
+    const seq = this.beginStep("resume", wait.callId, new Date());
+    let prompts: string | null = null;
+    const resume: RunStep = { resume: { invocationId: wait.invocationId, callId: wait.callId, name: wait.name, response: wait.result! } };
+    try {
+      let reply: RunReply;
+      try {
+        const done = await this.inContainer(resume, () => this.resume());
+        prompts = done.started.prompts;
+        reply = done.reply;
+        if (reply.outcome === "failed") throw new Error(`${reply.error.kind}: ${reply.error.message}`);
+      } catch (error) {
+        const why = describeError(error);
+        if (this.held().state === "running") this.park();
+        markDeliveryFailed(this.ctx.storage.sql, wait.callId, why, new Date());
+        this.endStep(seq, "failed", why, prompts);
+        return;
+      }
+      markDelivered(this.ctx.storage.sql, wait.callId, "resume", new Date());
+      try {
+        if (reply.outcome === "waiting") {
+          await this.parkOn(reply.waiting);
+          this.endStep(seq, "waiting", `${reply.waiting.name} ${reply.waiting.callId}`, prompts);
+        } else {
+          this.endStep(seq, "finished", reply.text ?? null, prompts);
+          await this.finish();
+        }
+      } catch (error) {
+        this.endStep(seq, "failed", describeError(error), prompts);
+        if (this.held().state !== "finished") await this.finish();
+      }
+    } finally {
       this.stepping = false;
     }
   }

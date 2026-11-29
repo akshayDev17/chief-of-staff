@@ -1,34 +1,43 @@
 """One step of a run: start it, or deliver the result it waits on, and say
 what happened (design-v3 2.4, 2.6).
 
-  run_step(request, sessions, info, run_types?) -> RunReply
+  run_step(request, client, info, run_types?) -> RunReply
 
 The run's ADK session is its record: it is read from and written to
 sessions.cos as the step goes, so a step that dies loses only itself, and a
 resume in a brand-new container continues from the record (2.6). A step
 ends `finished`, with the agent's last words; `waiting`, when a long-running
 tool left a call pending (the call the shell must answer, with the
-invocation it belongs to); or `failed`, with why.
+invocation it belongs to); or `failed`, with why. A long-running call the
+step itself answered (an answer that reached a held container) is not
+waiting: the agent went on with it.
 """
 
 from collections.abc import Callable
 
+import httpx
 import openai
 from google.adk.agents import BaseAgent
 from google.adk.apps import App, ResumabilityConfig
 from google.adk.events import Event
 from google.adk.runners import Runner
-from google.adk.sessions import BaseSessionService
 from google.genai import types
 
-from .agents.proof import make_proof_agent
+from .agents.proof import make_proof_agent, make_proof_email_agent
 from .seam import Failure, Info, RunReply, RunRequest, Waiting
+from .sessions import CosSessionService
 
 APP_NAME = "chief_of_staff"
 
-# Each kind of run this image can do, and the factory of its root agent.
-RUN_TYPES: dict[str, Callable[[], BaseAgent]] = {
-    "proof": make_proof_agent,
+# Each kind of run this image can do, and the factory of its root agent,
+# given the client its tools reach the five names with.
+RUN_TYPES: dict[str, Callable[[httpx.AsyncClient], BaseAgent]] = {
+    # M3's proof runs (the shell's reply control): one real model call, then
+    # a question for the run's user; the same holding its container open for
+    # the answer first, as a browser run will; and a wait for an email.
+    "proof": lambda client: make_proof_agent(client),
+    "proof_hot": lambda client: make_proof_agent(client, hold=True),
+    "proof_email": lambda client: make_proof_email_agent(client),
 }
 
 
@@ -40,14 +49,26 @@ def failed(info: Info, kind: str, message: str) -> RunReply:
     return _reply(info, outcome="failed", error=Failure(kind=kind, message=message))
 
 
-def _waiting_call(event: Event) -> Waiting | None:
-    """The call a long-running tool left pending in this event, if any."""
+def _long_running_calls(event: Event) -> list[Waiting]:
+    """The long-running calls the model made in this event."""
     if not event.long_running_tool_ids:
-        return None
-    for call in event.get_function_calls():
-        if call.id in event.long_running_tool_ids:
-            return Waiting(invocation_id=event.invocation_id, call_id=call.id, name=call.name, args=dict(call.args or {}))
-    return None
+        return []
+    return [
+        Waiting(invocation_id=event.invocation_id, call_id=call.id, name=call.name, args=dict(call.args or {}))
+        for call in event.get_function_calls()
+        if call.id in event.long_running_tool_ids
+    ]
+
+
+def _answered_ids(event: Event) -> set[str]:
+    """The calls this event answers. A long-running tool's own
+    {"status": "pending"} (ADK's convention for "not yet") answers nothing."""
+    return {r.id for r in event.get_function_responses() if r.id and (r.response or {}).get("status") != "pending"}
+
+
+def _pending(calls: list[Waiting], answered: set[str]) -> Waiting | None:
+    """The first long-running call of the step that nothing answered."""
+    return next((c for c in calls if c.call_id not in answered), None)
 
 
 def _final_text(event: Event) -> str | None:
@@ -59,16 +80,16 @@ def _final_text(event: Event) -> str | None:
 
 async def run_step(
     request: RunRequest,
-    sessions: BaseSessionService,
+    client: httpx.AsyncClient,
     info: Info,
-    run_types: dict[str, Callable[[], BaseAgent]] = RUN_TYPES,
+    run_types: dict[str, Callable[[httpx.AsyncClient], BaseAgent]] = RUN_TYPES,
 ) -> RunReply:
     run = request.run
     make_agent = run_types.get(run.type)
     if make_agent is None:
         return failed(info, "bad_request", f"this image has no run type {run.type!r}")
     try:
-        return await _step(request, sessions, info, make_agent)
+        return await _step(request, client, info, make_agent)
     except openai.APIError as e:
         # models.cos's own words: why the shell refused or failed the call.
         return failed(info, "model_refused", str(getattr(e, "message", e))[:500])
@@ -76,9 +97,10 @@ async def run_step(
         return failed(info, "agent_error", f"{type(e).__name__}: {e}"[:500])
 
 
-async def _step(request: RunRequest, sessions: BaseSessionService, info: Info, make_agent: Callable[[], BaseAgent]) -> RunReply:
+async def _step(request: RunRequest, client: httpx.AsyncClient, info: Info, make_agent: Callable[[httpx.AsyncClient], BaseAgent]) -> RunReply:
     run = request.run
-    app = App(name=APP_NAME, root_agent=make_agent(), resumability_config=ResumabilityConfig(is_resumable=True))
+    sessions = CosSessionService(client)
+    app = App(name=APP_NAME, root_agent=make_agent(client), resumability_config=ResumabilityConfig(is_resumable=True))
     runner = Runner(app=app, session_service=sessions)
 
     session = await sessions.get_session(app_name=APP_NAME, user_id=run.user, session_id=run.id)
@@ -96,13 +118,16 @@ async def _step(request: RunRequest, sessions: BaseSessionService, info: Info, m
         message = types.Content(role="user", parts=[types.Part(function_response=response)])
         invocation_id = resume.invocation_id
 
-    waiting: Waiting | None = None
+    calls: list[Waiting] = []
+    answered: set[str] = set()
     text: str | None = None
     async for event in runner.run_async(
         user_id=run.user, session_id=run.id, invocation_id=invocation_id, new_message=message
     ):
-        waiting = _waiting_call(event) or waiting
+        calls += _long_running_calls(event)
+        answered |= _answered_ids(event)
         text = _final_text(event) or text
+    waiting = _pending(calls, answered)
     if waiting:
         return _reply(info, outcome="waiting", waiting=waiting)
     return _reply(info, outcome="finished", text=text)

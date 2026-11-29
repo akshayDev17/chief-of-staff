@@ -6,8 +6,9 @@
 // the agent image map, that a kept tag in a seam this Worker does not speak
 // stops the release, that an image in such a seam is never recorded, that
 // recording the same image again passes and another under its tag does not,
-// and that a live check passes for a release only on its own Worker version.
-// No account is touched.
+// that a live check passes for a release only on its own Worker version,
+// and that retiring keeps the current tag, the previous one and any an
+// unfinished run uses (migration 0021). No account is touched.
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -129,7 +130,36 @@ exec node --no-warnings "${join(d1Bin, "d1.mjs")}" "$@"
     fail(`a check another Worker version ran passed for the release: ${otherVersion.stderr}`);
   }
 
-  console.log("check-agent-images: 5 cases passed");
+  // Retiring, on the same database with migration 0021: every kept tag but
+  // the current one, the previous one, and one an unfinished run uses; a
+  // second retire changes nothing.
+  const retireDb = new DatabaseSync(d1);
+  retireDb.exec(readFileSync(join(shell, "migrations", "0001_create_users.sql"), "utf8"));
+  retireDb.exec(readFileSync(join(shell, "migrations", "0021_create_agent_runs.sql"), "utf8"));
+  retireDb.exec("INSERT INTO users (id, access_subject, email, created_at) VALUES ('u-1', 'sub-1', 'morgan.sample@example.com', '2026-11-29T00:00:00Z')");
+  for (const [n, hex] of [[2, "b"], [3, "c"], [4, "d"], [5, "e"]]) {
+    retireDb.exec(`INSERT INTO agent_images (tag, digest, seam, prompts, commit_sha, pushed_at) VALUES ('agent-v0.1.0-${n}', 'sha256:${hex.repeat(64)}', 1, 'prompts-v1', '${"a".repeat(40)}', '2026-11-29T0${n}:00:00Z')`);
+  }
+  for (const n of [1, 2, 3, 4]) retireDb.exec(`INSERT INTO agent_image_releases (tag, kind, at, by) VALUES ('agent-v0.1.0-${n}', 'release', '2026-11-29T0${n}:30:00Z', '${by}')`);
+  retireDb.exec("INSERT INTO agent_runs (run_id, user_id, type, image_tag, started_at) VALUES ('r-parked', 'u-1', 'proof', 'agent-v0.1.0-1', '2026-11-29T01:40:00Z')");
+  retireDb.exec("INSERT INTO agent_runs (run_id, user_id, type, image_tag, started_at, finished_at) VALUES ('r-done', 'u-1', 'proof', 'agent-v0.1.0-2', '2026-11-29T02:40:00Z', '2026-11-29T02:50:00Z')");
+  retireDb.close();
+  const retire = () => spawnSync("node", [script, "retire"], { cwd: dir, encoding: "utf8", env: { PATH: `${d1Bin}:${process.env.PATH}`, CLOUDFLARE_ACCOUNT_ID: ACCOUNT } });
+  const retiredRows = () => {
+    const read = new DatabaseSync(d1);
+    const rows = read.prepare("SELECT tag FROM agent_images WHERE retired_at IS NOT NULL ORDER BY tag").all().map((r) => r.tag);
+    read.close();
+    return rows.join();
+  };
+  const retired = retire();
+  if (retired.status !== 0) fail(`retire failed: ${retired.stderr}`);
+  const said = JSON.parse(retired.stdout.trim().split("\n").at(-1));
+  if (said.retired.join() !== "agent-v0.1.0-2,agent-v0.1.0-5" || JSON.stringify(said.inUse) !== '{"agent-v0.1.0-1":1}') fail(`retire printed ${retired.stdout}`);
+  if (retiredRows() !== "agent-v0.1.0-2,agent-v0.1.0-5") fail(`retire retired ${retiredRows()}`);
+  const retiredAgain = retire();
+  if (retiredAgain.status !== 0 || JSON.parse(retiredAgain.stdout.trim().split("\n").at(-1)).retired.length !== 0) fail(`a second retire did something: ${retiredAgain.stdout}${retiredAgain.stderr}`);
+
+  console.log("check-agent-images: 6 cases passed");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

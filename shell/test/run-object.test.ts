@@ -1,11 +1,13 @@
 // The Run object (src/objects/run.ts): the run's record, its moves, and its
 // own storage upgrade when it wakes one step behind its code.
 import { env, runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { RUN_STEPS, runObjectName, STORAGE_CHECK_USER_PREFIX, type RunStart } from "../src/objects/run";
-import { at, refusal } from "./objects-fixture";
+import { addUser, at, refusal } from "./objects-fixture";
 
 const USER = "6f1c2a7e-0d4b-4f6e-9a51-3b2c1d0e9f87";
+
+beforeEach(() => addUser(USER));
 
 const freshRun = () => {
   const runId = crypto.randomUUID();
@@ -26,7 +28,7 @@ describe("a Run object's storage", () => {
     const runId = crypto.randomUUID();
     const stub = env.RUN.getByName(runObjectName(userId, runId));
     const seeded = await stub.seedStorageCheck({ userId, runId, at: at(0).toISOString() });
-    expect(seeded.map((s) => s.step)).toEqual([1]);
+    expect(seeded.map((s) => s.step)).toEqual(RUN_STEPS.slice(0, -1).map((_, i) => i + 1));
     expect(await refusal(stub.evict())).toContain("storage check: wake this object again");
 
     // A new instance: its constructor applies the last step before this call.
@@ -34,8 +36,8 @@ describe("a Run object's storage", () => {
     expect(await woken.wakeUpgrade()).toEqual({ from: RUN_STEPS.length - 1, to: RUN_STEPS.length });
     const steps = await woken.storageSteps();
     expect(steps.map((s) => s.name)).toEqual(RUN_STEPS.map((s) => s.name));
-    expect(steps[0]!.appliedAt).toBe(at(0).toISOString());
-    expect(new Date(steps[1]!.appliedAt).getTime()).toBeGreaterThan(at(0).getTime());
+    expect(steps.slice(0, -1).map((s) => s.appliedAt)).toEqual(RUN_STEPS.slice(0, -1).map(() => at(0).toISOString()));
+    expect(new Date(steps.at(-1)!.appliedAt).getTime()).toBeGreaterThan(at(0).getTime());
     expect(await woken.record()).toMatchObject({ runId, userId, state: "parked", imageTag: "storage-check", promptVersion: "storage-check" });
     const session = await (await woken.sessions(new Request(`http://sessions.cos/apps/storage_check/users/${userId}/sessions/${runId}`))).json<{
       events: Array<{ id: string }>;
@@ -84,10 +86,35 @@ describe("a Run object's record", () => {
       state: "running",
       imageTag: "agent-v0.1.0-7",
       promptVersion: "prompts-3",
+      mail: null,
+      waitTimeoutSeconds: null,
       createdAt: at(0).toISOString(),
       updatedAt: at(0).toISOString(),
     });
     expect(await stub.moves()).toEqual([{ at: at(0).toISOString(), from: null, to: "running" }]);
+  });
+
+  it("records the tag it uses in D1 at begin, and frees it when the run finishes", async () => {
+    const { runId, stub } = freshRun();
+    const tagRow = () => env.DB.prepare("SELECT user_id, type, image_tag, started_at, finished_at FROM agent_runs WHERE run_id = ?").bind(runId).first();
+    await stub.begin(start(runId), at(0));
+    expect(await tagRow()).toEqual({ user_id: USER, type: "proof", image_tag: "agent-v0.1.0-7", started_at: at(0).toISOString(), finished_at: null });
+    await stub.park(at(1));
+    expect((await tagRow())!.finished_at).toBeNull();
+    await stub.resume(at(2));
+    await stub.finish(at(3));
+    expect((await tagRow())!.finished_at).toBe(at(3).toISOString());
+  });
+
+  it("records the mail a run expects and its waits' timeout, checked, and refuses them changed", async () => {
+    const { runId, stub } = freshRun();
+    expect(await refusal(stub.begin(start(runId, { mail: { from: ["not a sender"] } })))).toContain("is not an email address or a domain");
+    expect(await refusal(stub.begin(start(runId, { waitTimeoutSeconds: 5 })))).toContain("a run's wait timeout is a whole number of seconds from 60");
+    expect(await refusal(stub.begin(start(runId, { text: "  " })))).toBe("a run's first message is not empty");
+    expect(await stub.record()).toBeNull();
+    const record = await stub.begin(start(runId, { mail: { from: ["Codes@Example.com", "example.org"], subject: " test code " }, waitTimeoutSeconds: 120 }));
+    expect(record).toMatchObject({ mail: { from: ["codes@example.com", "example.org"], subject: "test code" }, waitTimeoutSeconds: 120 });
+    expect(await refusal(stub.begin(start(runId, { waitTimeoutSeconds: 180 })))).toContain(`this Run object holds run ${runId}`);
   });
 
   it("answers the same begin again with the record as it is", async () => {

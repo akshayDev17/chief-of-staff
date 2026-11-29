@@ -5,18 +5,18 @@ import { describe, expect, it } from "vitest";
 import { CHIEF_STEPS, runStub } from "../src/objects/chief";
 import { OWNER_OBJECT_NAME } from "../src/objects/owner";
 import { VERSION_TABLE } from "../src/objects/storage";
-import { at, refusal } from "./objects-fixture";
+import { addUser, at, refusal } from "./objects-fixture";
 
-const newUser = () => crypto.randomUUID();
+const newUser = () => addUser();
 
 describe("a Chief object", () => {
   it("is at the code's last step from its first wake", async () => {
-    const chief = env.CHIEF.getByName(newUser());
+    const chief = env.CHIEF.getByName(await newUser());
     expect((await chief.storageSteps()).map((s) => s.name)).toEqual(CHIEF_STEPS.map((s) => s.name));
   });
 
   it("starts a run: names it, lists it, and records it in its own Run object", async () => {
-    const userId = newUser();
+    const userId = await newUser();
     const chief = env.CHIEF.getByName(userId);
     const record = await chief.startRun({ userId, type: "proof", imageTag: "agent-v0.1.0-7", promptVersion: "prompts-3" }, at(0));
     expect(record).toMatchObject({ userId, type: "proof", state: "running", imageTag: "agent-v0.1.0-7", promptVersion: "prompts-3", createdAt: at(0).toISOString() });
@@ -30,18 +30,18 @@ describe("a Chief object", () => {
   });
 
   it("serves one user only, the one it is named for", async () => {
-    const userId = newUser();
+    const userId = await newUser();
     const chief = env.CHIEF.getByName(userId);
-    expect(await refusal(chief.startRun({ userId: newUser(), type: "proof", imageTag: "agent-v0.1.0-7" }))).toBe(`this Chief serves user ${userId}`);
+    expect(await refusal(chief.startRun({ userId: await newUser(), type: "proof", imageTag: "agent-v0.1.0-7" }))).toBe(`this Chief serves user ${userId}`);
     expect(await chief.runs(userId)).toEqual([]);
     await chief.startRun({ userId, type: "proof", imageTag: "agent-v0.1.0-7" });
-    expect(await refusal(chief.startRun({ userId: newUser(), type: "proof", imageTag: "agent-v0.1.0-7" }))).toBe(`this Chief serves user ${userId}`);
-    expect(await refusal(chief.runs(newUser()))).toBe(`this Chief serves user ${userId}`);
+    expect(await refusal(chief.startRun({ userId: await newUser(), type: "proof", imageTag: "agent-v0.1.0-7" }))).toBe(`this Chief serves user ${userId}`);
+    expect(await refusal(chief.runs(await newUser()))).toBe(`this Chief serves user ${userId}`);
     expect(await chief.runs(userId)).toHaveLength(1);
   });
 
   it("lists no run whose Run object refused it", async () => {
-    const userId = newUser();
+    const userId = await newUser();
     const chief = env.CHIEF.getByName(userId);
     expect(await refusal(chief.startRun({ userId, type: "proof", imageTag: "" }))).toBe("a run starts with a type and an image tag");
     expect(await chief.runs(userId)).toEqual([]);

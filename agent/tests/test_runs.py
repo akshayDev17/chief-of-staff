@@ -10,7 +10,6 @@ from google.adk.tools import LongRunningFunctionTool
 from cos_agent.agents.proof import make_proof_agent
 from cos_agent.runs import run_step
 from cos_agent.seam import Info, RunRequest
-from cos_agent.sessions import CosSessionService
 
 from fakes import FakeSessionStore, ScriptedLlm, refused_by_models_cos
 
@@ -24,15 +23,19 @@ def start(run_type="proof", text="Which fact answers it?", run_id="run-1"):
 def step(store, request, run_types):
     async def go():
         async with store.client() as client:
-            return await run_step(request, CosSessionService(client), INFO, run_types)
+            return await run_step(request, client, INFO, run_types)
 
     return asyncio.run(go())
+
+
+def proof(llm):
+    return {"proof": lambda client: make_proof_agent(client, llm)}
 
 
 def test_a_proof_run_finishes_with_the_models_answer_and_keeps_its_record_in_sessions_cos():
     store = FakeSessionStore()
     llm = ScriptedLlm(model="scripted", script=["Used SQL daily for 4 years"])
-    reply = step(store, start(), {"proof": lambda: make_proof_agent(llm)})
+    reply = step(store, start(), proof(llm))
     assert reply.outcome == "finished"
     assert reply.text == "Used SQL daily for 4 years"
     assert (reply.image, reply.prompts) == ("agent-v0.1.0-1", "prompts-v1")
@@ -47,7 +50,7 @@ def test_a_proof_run_finishes_with_the_models_answer_and_keeps_its_record_in_ses
 def test_a_model_refusal_from_models_cos_ends_the_step_failed_with_its_words():
     store = FakeSessionStore()
     llm = ScriptedLlm(model="scripted", script=[refused_by_models_cos("budget_spent: this month's budget is spent")])
-    reply = step(store, start(), {"proof": lambda: make_proof_agent(llm)})
+    reply = step(store, start(), proof(llm))
     assert reply.outcome == "failed"
     assert reply.error.kind == "model_refused"
     assert "budget_spent" in reply.error.message
@@ -58,7 +61,7 @@ def ask_owner(question: str) -> dict:
 
 
 def waiting_agent(llm):
-    return lambda: LlmAgent(name="waits", model=llm, instruction="Ask, then finish.", tools=[LongRunningFunctionTool(ask_owner)])
+    return lambda client: LlmAgent(name="waits", model=llm, instruction="Ask, then finish.", tools=[LongRunningFunctionTool(ask_owner)])
 
 
 def test_a_step_parks_on_a_long_running_call_and_a_fresh_container_resumes_it_from_the_record():
@@ -101,15 +104,15 @@ def test_a_request_the_image_cannot_serve_fails_as_a_bad_request():
     assert step(store, start("no_such_type"), {}).error.kind == "bad_request"
 
     llm = ScriptedLlm(model="scripted", script=["first"])
-    step(store, start(), {"proof": lambda: make_proof_agent(llm)})
-    again = step(store, start(), {"proof": lambda: make_proof_agent(llm)})
+    step(store, start(), proof(llm))
+    again = step(store, start(), proof(llm))
     assert again.error.kind == "bad_request"
     assert "already started" in again.error.message
 
     resume = RunRequest.model_validate(
         {"seam": 1, "run": {"id": "never", "user": "user-1", "type": "proof"}, "resume": {"invocation_id": "i", "call_id": "c", "name": "ask_owner", "response": {}}}
     )
-    assert step(store, resume, {"proof": lambda: make_proof_agent(llm)}).error.kind == "bad_request"
+    assert step(store, resume, proof(llm)).error.kind == "bad_request"
 
 
 class FailingSessionStore(FakeSessionStore):
@@ -119,11 +122,11 @@ class FailingSessionStore(FakeSessionStore):
 
 def test_anything_else_the_step_raises_ends_it_failed_as_an_agent_error_with_its_type_and_words():
     llm = ScriptedLlm(model="scripted", script=[ValueError("the agent tripped")])
-    reply = step(FakeSessionStore(), start(), {"proof": lambda: make_proof_agent(llm)})
+    reply = step(FakeSessionStore(), start(), proof(llm))
     assert reply.outcome == "failed"
     assert reply.error.kind == "agent_error"
     assert reply.error.message == "ValueError: the agent tripped"
 
-    down = step(FailingSessionStore(), start(), {"proof": lambda: make_proof_agent(llm)})
+    down = step(FailingSessionStore(), start(), proof(llm))
     assert down.error.kind == "agent_error"
     assert down.error.message.startswith("SessionStoreError:")

@@ -24,7 +24,16 @@ NO_KEY = "none"
 # twice, and LiteLLM has its own retries.
 NO_RETRIES = {"max_retries": 0, "num_retries": 0}
 
+# LiteLLM 1.106.2 sends every call that carries tools through its MCP
+# handler first, which imports the `mcp` package, an optional dependency of
+# LiteLLM's proxy that this image does not install: without this, every call
+# with a tool fails with "No module named 'mcp'". ADK runs the agent's tools
+# itself, so no call here uses LiteLLM's MCP tools. LiteLLM's own switch
+# (main.py, `_skip_mcp_handler`); a LiteLLM upgrade re-checks it (the smoke
+# test makes a call with tools through the real image).
+NO_MCP = {"_skip_mcp_handler": True}
+
 
 def task_model(task: str) -> LiteLlm:
     """ADK's model for one task's calls, through models.cos."""
-    return LiteLlm(model=f"openai/{task}", api_base=name_url("models.cos", "/v1"), api_key=NO_KEY, **NO_RETRIES)
+    return LiteLlm(model=f"openai/{task}", api_base=name_url("models.cos", "/v1"), api_key=NO_KEY, **NO_RETRIES, **NO_MCP)

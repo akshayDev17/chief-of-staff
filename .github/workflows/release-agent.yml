@@ -208,6 +208,14 @@ jobs:
           echo "previous=$(node scripts/agent-images.mjs current)" >> "$GITHUB_OUTPUT"
           node scripts/agent-images.mjs point "$TAG" release "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
 
+      # A tag is kept until no unfinished run uses it (T22): every kept tag
+      # but this one, the previous one and those a parked or running run
+      # started on leaves the next Worker release's image map. The Worker
+      # versions already deployed keep theirs, so nothing is deleted from the
+      # registry.
+      - name: Retire the tags no run needs
+        run: node scripts/agent-images.mjs retire
+
       - name: Record the release
         env:
           GH_TOKEN: ${{ github.token }}

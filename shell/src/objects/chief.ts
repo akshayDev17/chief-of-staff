@@ -2,13 +2,22 @@
 // user's id. It is where that user's runs start: it names each run, keeps the
 // user's list of runs, and records the run in its own `Run` object. One
 // Chief per user, handling one request at a time, is where the user's caps,
-// switches, schedule and waiting list go as their tickets build them (T22,
-// T54), each as a storage step of its own (storage.ts). The caps count
-// against the owner-cost meter, which is D1's container_runs (src/meter/).
+// switches and schedule go as their tickets build them (T54), each as a
+// storage step of its own (storage.ts). The caps count against the
+// owner-cost meter, which is D1's container_runs (src/meter/).
+//
+// It keeps the user's waiting list (T22): every open waiting record of the
+// user's runs, listed by the run when the record opens and taken off when it
+// closes (run.ts). A mail for the user, from any source (src/mail/match.ts),
+// is handed here (`handMail`) and given to the oldest waiting run that
+// expects it; the run's own record decides, so an entry left on the list
+// after its record closed only answers closed, and is dropped.
 
 import { DurableObject } from "cloudflare:workers";
-import { runObjectName, type Run, type RunRecord } from "./run";
+import { matchMail, type Mail, type MailExpect, type MailKind, type MailMatch } from "../mail/match";
+import { runObjectName, type Run, type RunRecord, type RunStart } from "./run";
 import { appliedSteps, wakeStorage, type AppliedStep, type StorageStep } from "./storage";
+import type { WaitName } from "./waits";
 
 export interface ChiefEnv {
   RUN: DurableObjectNamespace<Run>;
@@ -20,6 +29,19 @@ export interface RunListing {
   imageTag: string;
   startedAt: string;
 }
+
+// One open waiting record of one of the user's runs.
+export interface WaitListing {
+  runId: string;
+  callId: string;
+  name: WaitName;
+  mail: { kind: MailKind; expects: MailExpect } | null;
+  openedAt: string;
+  timeoutAt: string;
+}
+
+// What a handed mail did: the run it woke, or why none woke.
+export type MailHanded = { woke: { runId: string; callId: string } } | { woke: null; why: string };
 
 // Append only, never edit (storage.ts).
 export const CHIEF_STEPS: readonly StorageStep[] = [
@@ -39,9 +61,36 @@ export const CHIEF_STEPS: readonly StorageStep[] = [
       )`);
     },
   },
+  {
+    name: "the user's waiting list",
+    apply(sql) {
+      sql.exec(`CREATE TABLE waits (
+        run_id TEXT NOT NULL,
+        call_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        mail TEXT,
+        opened_at TEXT NOT NULL,
+        timeout_at TEXT NOT NULL,
+        PRIMARY KEY (run_id, call_id)
+      )`);
+    },
+  },
 ];
 
 export const runStub = (env: ChiefEnv, userId: string, runId: string): DurableObjectStub<Run> => env.RUN.getByName(runObjectName(userId, runId));
+
+type WaitRow = { run_id: string; call_id: string; name: WaitName; mail: string | null; opened_at: string; timeout_at: string };
+
+const toListing = (r: WaitRow): WaitListing => ({
+  runId: r.run_id,
+  callId: r.call_id,
+  name: r.name,
+  mail: r.mail ? (JSON.parse(r.mail) as WaitListing["mail"]) : null,
+  openedAt: r.opened_at,
+  timeoutAt: r.timeout_at,
+});
+
+const domainOf = (address: string): string => address.slice(address.lastIndexOf("@") + 1).toLowerCase();
 
 export class Chief extends DurableObject<ChiefEnv> {
   constructor(ctx: DurableObjectState, env: ChiefEnv) {
@@ -65,17 +114,14 @@ export class Chief extends DurableObject<ChiefEnv> {
   }
 
   // Starts a run of `type` for the user on `imageTag`: names it, lists it,
-  // and records it in its `Run` object. Starting its container is the
-  // caller's next step (T21 part B).
-  async startRun(input: { userId: string; type: string; imageTag: string; promptVersion?: string }, at: Date = new Date()): Promise<RunRecord> {
+  // and records it in its `Run` object, which takes its first step from its
+  // own alarm when `text` is given (run.ts).
+  async startRun(input: Omit<RunStart, "runId">, at: Date = new Date()): Promise<RunRecord> {
     this.claim(input.userId, at);
     const runId = crypto.randomUUID();
     this.ctx.storage.sql.exec("INSERT INTO runs (run_id, type, image_tag, started_at) VALUES (?, ?, ?, ?)", runId, input.type, input.imageTag, at.toISOString());
     try {
-      return await runStub(this.env, input.userId, runId).begin(
-        { userId: input.userId, runId, type: input.type, imageTag: input.imageTag, ...(input.promptVersion !== undefined ? { promptVersion: input.promptVersion } : {}) },
-        at,
-      );
+      return await runStub(this.env, input.userId, runId).begin({ ...input, runId }, at);
     } catch (error) {
       this.ctx.storage.sql.exec("DELETE FROM runs WHERE run_id = ?", runId);
       throw error;
@@ -91,7 +137,66 @@ export class Chief extends DurableObject<ChiefEnv> {
       .map((r) => ({ runId: r.run_id, type: r.type, imageTag: r.image_tag, startedAt: r.started_at }));
   }
 
+  // Lists an open waiting record of one of the user's runs, sent by that
+  // run's own object; listing the same record again keeps one entry.
+  listWait(entry: WaitListing & { userId: string }, at: Date = new Date()): void {
+    this.claim(entry.userId, at);
+    this.ctx.storage.sql.exec(
+      "INSERT INTO waits (run_id, call_id, name, mail, opened_at, timeout_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (run_id, call_id) DO UPDATE SET timeout_at = excluded.timeout_at",
+      entry.runId,
+      entry.callId,
+      entry.name,
+      entry.mail ? JSON.stringify(entry.mail) : null,
+      entry.openedAt,
+      entry.timeoutAt,
+    );
+  }
+
+  unlistWait(userId: string, runId: string, callId: string): void {
+    this.servedUser(userId);
+    this.ctx.storage.sql.exec("DELETE FROM waits WHERE run_id = ? AND call_id = ?", runId, callId);
+  }
+
+  // Everything the user's runs wait on, oldest first.
+  waitingList(userId: string): WaitListing[] {
+    if (this.servedUser(userId) === undefined) return [];
+    return this.ctx.storage.sql.exec<WaitRow>("SELECT * FROM waits ORDER BY opened_at, run_id, call_id").toArray().map(toListing);
+  }
+
+  // A mail for this user, from whichever source received it: given to the
+  // oldest waiting run whose expectation it meets, which wakes with it. Mail
+  // that wakes no run is dropped here, unstored; the caller logs one line
+  // naming the sender's domain, never its subject or body (design-v3 9.4).
+  async handMail(userId: string, mail: Mail, at: Date = new Date()): Promise<MailHanded> {
+    if (this.servedUser(userId) === undefined) return { woke: null, why: "this user has no runs" };
+    const waiting = this.ctx.storage.sql.exec<WaitRow>("SELECT * FROM waits WHERE name = 'await_email' ORDER BY opened_at, run_id, call_id").toArray().map(toListing);
+    if (!waiting.length) return { woke: null, why: "no run waits for mail" };
+    let closest: MailMatch | undefined;
+    for (const wait of waiting) {
+      if (!wait.mail) continue;
+      const match = matchMail(mail, { kind: wait.mail.kind, expects: wait.mail.expects, openedAt: wait.openedAt, timeoutAt: wait.timeoutAt });
+      if (!match.matched) {
+        if (!closest || rank(match) > rank(closest)) closest = match;
+        continue;
+      }
+      try {
+        const answered = await runStub(this.env, userId, wait.runId).answer(wait.callId, match.result, "mail", at);
+        if (answered.changed) return { woke: { runId: wait.runId, callId: wait.callId } };
+      } catch (error) {
+        console.error(`chief: mail for run ${wait.runId} not taken: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      // Closed, or its run finished: the entry was stale.
+      this.unlistWait(userId, wait.runId, wait.callId);
+    }
+    return { woke: null, why: closest && !closest.matched ? `${closest.why} (from ${domainOf(mail.from)})` : "no waiting run took it" };
+  }
+
   storageSteps(): AppliedStep[] {
     return appliedSteps(this.ctx.storage.sql);
   }
 }
+
+// How near a mail came to a wait, for the one log line: the furthest check
+// it passed.
+const ORDER: Array<Extract<MailMatch, { matched: false }>["why"]> = ["sender not verified", "sender not expected", "outside the window", "subject not expected", "no code", "no link"];
+const rank = (m: MailMatch): number => (m.matched ? ORDER.length : ORDER.indexOf(m.why));

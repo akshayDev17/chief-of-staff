@@ -1,11 +1,14 @@
 // The run's ADK session in its Run object, served as `sessions.cos`
 // (src/objects/sessions.ts), through the Run object's own `sessions` call.
 import { env } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { runObjectName } from "../src/objects/run";
 import type { Session } from "../src/objects/sessions";
+import { addUser } from "./objects-fixture";
 
 const USER = "6f1c2a7e-0d4b-4f6e-9a51-3b2c1d0e9f87";
+
+beforeEach(() => addUser(USER));
 const APP = "chief_of_staff";
 
 const newRun = async () => {

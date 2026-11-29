@@ -1,0 +1,86 @@
+// Runs driven through their real `Run` object, its alarm taking every step,
+// with a stand-in for Cloudflare's container API (fake-container.ts) whose
+// image is `agent`: given each /v1/run body, it replies as the image would,
+// and may call the run's sessions.cos on the way, as the image's waiting
+// tools do (agent/cos_agent/waits.py).
+
+import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { runObjectName, type Run, type RunRecord, type RunStart, type RunStepRecord } from "../src/objects/run";
+import { fakeContainer, IMAGE_MAP } from "./fake-container";
+
+export const USER = "6f1c2a7e-0d4b-4f6e-9a51-3b2c1d0e9f87";
+export const TAG = "agent-v0.1.0-1";
+
+export type Agent = (body: Record<string, unknown>, run: Run) => unknown | Promise<unknown>;
+
+// The image's reply fields every reply carries.
+export const said = { seam: 1, prompts: "prompts-v1" };
+
+export async function runWith(agent: Agent, start: Partial<RunStart> = {}, opts: { userId?: string; runId?: string; tag?: string } = {}) {
+  const userId = opts.userId ?? USER;
+  const tag = opts.tag ?? start.imageTag ?? TAG;
+  const runId = opts.runId ?? crypto.randomUUID();
+  const stub = env.RUN.getByName(runObjectName(userId, runId));
+  let instance: Run | undefined;
+  const fake = fakeContainer(IMAGE_MAP, async (_path, body) => ({ ...said, ...((await agent(body as Record<string, unknown>, instance!)) as object), image: tag }));
+  // The container is attached before the run begins: its alarm takes the
+  // first step at once.
+  await runInDurableObject(stub, (run: Run, state) => {
+    Object.defineProperty(state, "container", { value: fake.container, configurable: true });
+    instance = run;
+  });
+  const begin = () => stub.begin({ userId, runId, type: "proof", imageTag: tag, text: "Which fact?", ...start });
+  return { runId, stub, fake, begin };
+}
+
+// Waits until the run's record and steps say it is done with what it was
+// doing: `done` holds, and no step is still in its container.
+export async function settle(stub: DurableObjectStub<Run>, done: (record: RunRecord, steps: RunStepRecord[]) => boolean, ms = 4000): Promise<{ record: RunRecord; steps: RunStepRecord[] }> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const record = (await stub.record())!;
+    const steps = await stub.steps();
+    if (done(record, steps) && steps.every((s) => s.endedAt !== null)) return { record, steps };
+    if (Date.now() > deadline) throw new Error(`the run did not settle: ${JSON.stringify({ record, steps })}`);
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
+export const parked = (stub: DurableObjectStub<Run>, steps = 1) => settle(stub, (r, s) => r.state === "parked" && s.length >= steps);
+export const finished = (stub: DurableObjectStub<Run>) => settle(stub, (r) => r.state === "finished");
+
+// What the image's tools send to sessions.cos.
+const call = async (run: Run, method: string, path: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {
+  const response = await run.sessions(
+    new Request(`http://sessions.cos${path}`, { method, ...(body !== undefined ? { body: JSON.stringify(body), headers: { "content-type": "application/json" } } : {}) }),
+  );
+  return { status: response.status, body: await response.json<Record<string, unknown>>() };
+};
+
+export const openWaitIn = (run: Run, wait: { callId: string; invocationId?: string; name: string; args: Record<string, unknown>; hold?: boolean }) =>
+  call(run, "POST", "/v1/waits", { invocationId: "e-1", ...wait });
+
+export const pollWaitIn = (run: Run, callId: string, waitSeconds = 0) => call(run, "GET", `/v1/waits/${encodeURIComponent(callId)}?waitSeconds=${waitSeconds}`);
+
+export const effectIn = (run: Run, key: string, outcome?: unknown) =>
+  outcome === undefined ? call(run, "POST", `/v1/effects/${encodeURIComponent(key)}`) : call(run, "PUT", `/v1/effects/${encodeURIComponent(key)}`, { outcome });
+
+// A reply that the run stops on `name`'s call.
+export const waiting = (callId: string, name = "ask_owner", args: Record<string, unknown> = { question: "Notice period?" }) => ({
+  outcome: "waiting",
+  waiting: { invocation_id: "e-1", call_id: callId, name, args },
+});
+
+export const finishedWith = (text: string) => ({ outcome: "finished", text });
+
+// Runs the object's alarm now, as if its time had come: moves the given
+// times to the past first (a wait's timeout, a delivery's retry).
+export async function fireAlarm(stub: DurableObjectStub<Run>, sql?: string): Promise<boolean> {
+  if (sql) {
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec(sql);
+    });
+    await runInDurableObject(stub, (_, state) => state.storage.setAlarm(Date.now()));
+  }
+  return runDurableObjectAlarm(stub);
+}

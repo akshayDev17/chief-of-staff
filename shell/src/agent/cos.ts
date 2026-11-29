@@ -20,8 +20,9 @@
 // `model`, `models`, `route`, `provider` and `plugins` are the shell's.
 // Streamed calls are not served yet (T118 makes them honest first).
 //
-// sessions.cos: the run's ADK session, kept and served by its own `Run`
-// object (`Run.sessions`, src/objects/sessions.ts, whose header is the
+// sessions.cos: the run's ADK session, and its waiting records and effect
+// keys, kept and served by its own `Run` object (`Run.sessions`;
+// src/objects/sessions.ts and src/objects/waits.ts, whose headers are the
 // contract), reached by the object id in the props, so the container's
 // requests reach that run's object and no other; the object answers only for
 // its run's own user.

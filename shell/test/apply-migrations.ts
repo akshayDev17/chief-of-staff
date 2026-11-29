@@ -48,6 +48,8 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM agent_image_checks"),
     env.DB.prepare("DELETE FROM agent_image_releases"),
     env.DB.prepare("DELETE FROM agent_images"),
+    env.DB.prepare("DELETE FROM agent_runs"),
+    env.DB.prepare("DELETE FROM app_mail_addresses"),
     env.DB.prepare("DELETE FROM users"),
     env.DB.prepare("DELETE FROM sqlite_sequence"),
   ]);

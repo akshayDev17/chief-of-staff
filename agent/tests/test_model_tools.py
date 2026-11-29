@@ -1,0 +1,69 @@
+"""A model call that carries the agent's tools, made through LiteLLM exactly
+as the image makes it (models.py), to a made-up OpenAI endpoint on this
+machine: no key, no spend. LiteLLM 1.106.2 fails every such call ("No
+module named 'mcp'") unless its MCP handler is skipped (models.NO_MCP); the
+scripted model of the other tests never reaches LiteLLM, so this is the
+test that would see it."""
+
+import asyncio
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+from google.adk.models.lite_llm import LiteLlm
+
+from cos_agent.agents.proof import make_proof_agent
+from cos_agent.models import NO_KEY, NO_MCP, NO_RETRIES
+from cos_agent.runs import run_step
+from cos_agent.seam import Info, RunRequest
+
+from fakes import FakeSessionStore
+
+INFO = Info(image="agent-v0.2.0-1", prompts="prompts-v2", adk="2.15.0")
+ASKED: list[dict] = []
+
+
+class MadeUpModel(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers.get("content-length") or 0)))
+        ASKED.append(body)
+        call = {"id": "call_made_up_1", "type": "function", "function": {"name": "ask_owner", "arguments": json.dumps({"question": "Notice period?"})}}
+        reply = {
+            "id": "gen-1",
+            "object": "chat.completion",
+            "created": 1,
+            "model": "made-up/model",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": None, "tool_calls": [call]}, "finish_reason": "tool_calls"}],
+            "usage": {"prompt_tokens": 30, "completion_tokens": 8, "total_tokens": 38},
+        }
+        data = json.dumps(reply).encode()
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, *args):
+        pass
+
+
+def test_a_call_with_the_agents_tools_goes_through_litellm_and_the_run_parks_on_its_wait():
+    server = ThreadingHTTPServer(("127.0.0.1", 0), MadeUpModel)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        model = LiteLlm(model="openai/match", api_base=f"http://127.0.0.1:{server.server_address[1]}/v1", api_key=NO_KEY, **NO_RETRIES, **NO_MCP)
+        store = FakeSessionStore()
+        start = RunRequest.model_validate({"seam": 1, "run": {"id": "run-1", "user": "user-1", "type": "proof"}, "start": {"text": 'A form asks: "Notice period?" Facts: "Speaks French".'}})
+
+        async def go():
+            async with store.client() as client:
+                return await run_step(start, client, INFO, {"proof": lambda c: make_proof_agent(c, model)})
+
+        reply = asyncio.run(go())
+    finally:
+        server.shutdown()
+    assert reply.outcome == "waiting", reply
+    assert (reply.waiting.name, reply.waiting.args) == ("ask_owner", {"question": "Notice period?"})
+    assert len(ASKED) == 1
+    assert ASKED[0]["model"] == "match"
+    assert [t["function"]["name"] for t in ASKED[0]["tools"]] == ["ask_owner"]

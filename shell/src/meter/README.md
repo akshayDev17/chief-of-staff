@@ -18,9 +18,10 @@ Usage (design-v3 10.1: Platform Usage "holds only non-model running cost").
 
 ## How a container run is counted
 
-- **The row.** `Run.step` (`src/objects/run.ts`) writes the row just before
-  its container starts and closes it just after the container is stopped
-  (`container-runs.ts`), so the row holds the container's whole billed life.
+- **The row.** Each step of a `Run` (`src/objects/run.ts`) writes the row
+  just before its container starts and closes it just after the container
+  is stopped (`container-runs.ts`), so the row holds the container's whole
+  billed life.
   A tag the image map lacks is refused before the row; a row that cannot be
   written refuses the step before its container starts, so no container
   runs unmetered. A start first closes any earlier row of the same run left

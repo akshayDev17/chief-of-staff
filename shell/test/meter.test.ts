@@ -20,7 +20,7 @@ import v1Finished from "../../testdata/seam/v1/run-finished.reply.json";
 import v1Waiting from "../../testdata/seam/v1/run-waiting.reply.json";
 import { ENV, generateKey, serveCerts, signToken, type TestKey } from "./access-fixture";
 import { fakeContainer, IMAGE_MAP } from "./fake-container";
-import { refusal } from "./objects-fixture";
+import { finished, parked } from "./run-fixture";
 import { userFor } from "./test-plugin";
 
 const TAG = "agent-v0.1.0-1";
@@ -122,11 +122,15 @@ describe("the readouts' figures", () => {
 // A Run object holding a running run of `userId`, with the stand-in
 // container as its own; `answers` are the image's replies, in order.
 // `beforeRequest` runs before each request reaches the image.
-async function runOf(userId: string, answers: unknown[], opts: Parameters<typeof fakeContainer>[2] & { beforeRequest?: (path: string) => Promise<void> } = {}) {
+// A run whose steps its alarm takes (test/run-fixture.ts), with the
+// stand-in container as its own before it begins; `answers` are the image's
+// replies to its steps, in order. `begin` queues the first step when
+// `text` is given; without it the run takes no step.
+async function runOf(userId: string, answers: unknown[], opts: Parameters<typeof fakeContainer>[2] & { tag?: string; beforeRequest?: (path: string) => Promise<void> } = {}) {
   const runId = crypto.randomUUID();
+  const tag = opts.tag ?? TAG;
   const stub = env.RUN.getByName(runObjectName(userId, runId));
-  await stub.begin({ userId, runId, type: "proof", imageTag: TAG });
-  const fake = fakeContainer(IMAGE_MAP, () => ({ ...(answers.shift() as object), image: TAG }), opts);
+  const fake = fakeContainer(IMAGE_MAP, () => ({ ...(answers.shift() as object), image: tag }), opts);
   // Each request to the container first notes the meter's open rows, so a
   // test sees the row open while its container runs.
   const openAtRequest: number[] = [];
@@ -138,12 +142,11 @@ async function runOf(userId: string, answers: unknown[], opts: Parameters<typeof
       return port(p).fetch(url, init);
     },
   });
-  const inObject = <R>(fn: (run: Run) => Promise<R>) =>
-    runInDurableObject(stub, (run: Run, state) => {
-      Object.defineProperty(state, "container", { value: fake.container, configurable: true });
-      return fn(run);
-    });
-  return { runId, stub, fake, inObject, openAtRequest };
+  await runInDurableObject(stub, (_run: Run, state) => {
+    Object.defineProperty(state, "container", { value: fake.container, configurable: true });
+  });
+  const begin = (text?: string) => stub.begin({ userId, runId, type: "proof", imageTag: tag, text });
+  return { runId, stub, fake, begin, openAtRequest };
 }
 
 describe("a run's step, metered", () => {
@@ -153,8 +156,9 @@ describe("a run's step, metered", () => {
   });
 
   it("writes one basic row, open while its container runs and closed once the container is stopped", async () => {
-    const { runId, fake, inObject, openAtRequest } = await runOf(userId, [v1Finished]);
-    await inObject((run) => run.step({ start: { text: "x" } }));
+    const { runId, stub, fake, begin, openAtRequest } = await runOf(userId, [v1Finished]);
+    await begin("x");
+    await finished(stub);
     expect(fake.isRunning()).toBe(false);
     expect(openAtRequest.length).toBeGreaterThan(0);
     expect(openAtRequest.every((n) => n === 1)).toBe(true);
@@ -166,10 +170,11 @@ describe("a run's step, metered", () => {
   });
 
   it("writes a row for each container: a parked run's resume is a new row with the same run", async () => {
-    const { runId, inObject } = await runOf(userId, [v1Waiting, v1Finished]);
-    await inObject((run) => run.step({ start: { text: "x" } }));
-    const w = v1Waiting.waiting;
-    await inObject((run) => run.step({ resume: { invocationId: w.invocation_id, callId: w.call_id, name: w.name, response: { answer: "yes" } } }));
+    const { runId, stub, begin } = await runOf(userId, [v1Waiting, v1Finished]);
+    await begin("x");
+    await parked(stub);
+    expect(await stub.answer(v1Waiting.waiting.call_id, { answer: "yes" }, "reply")).toMatchObject({ changed: true });
+    await finished(stub);
     const rows = await allRows();
     expect(rows.map((r) => r.run_id)).toEqual([runId, runId]);
     expect(rows.every((r) => r.ended_at !== null)).toBe(true);
@@ -177,44 +182,46 @@ describe("a run's step, metered", () => {
 
   it("closes the row when the step fails, or the image started is not the tag", async () => {
     const failing = await runOf(userId, [{ ...v1Finished, outcome: "lost" }]);
-    expect(await refusal(failing.inObject((run) => run.step({ start: { text: "x" } })))).toContain("no such outcome lost");
+    await failing.begin("x");
+    expect((await finished(failing.stub)).steps[0]!.detail).toContain("no such outcome lost");
     // Fails just after its container starts, in startAgent.
     const wrong = await runOf(userId, [], { infoTag: "agent-v0.1.0-2" });
-    expect(await refusal(wrong.inObject((run) => run.step({ start: { text: "x" } })))).toContain("the image says it is agent-v0.1.0-2");
+    await wrong.begin("x");
+    expect((await finished(wrong.stub)).steps[0]!.detail).toContain("the image says it is agent-v0.1.0-2");
     expect(wrong.fake.isRunning()).toBe(false);
     expect(await allRows()).toHaveLength(2);
     expect(await open()).toEqual([]);
   });
 
   it("writes nothing for a tag not in the image map, which starts nothing", async () => {
-    const runId = crypto.randomUUID();
-    const stub = env.RUN.getByName(runObjectName(userId, runId));
-    await stub.begin({ userId, runId, type: "proof", imageTag: "agent-v0.0.9-1" });
-    const fake = fakeContainer(IMAGE_MAP, () => v1Finished);
-    const refused = await refusal(
-      runInDurableObject(stub, (run: Run, state) => {
-        Object.defineProperty(state, "container", { value: fake.container, configurable: true });
-        return run.step({ start: { text: "x" } });
-      }),
-    );
-    expect(refused).toContain("not in this Worker version's image map");
+    const { stub, fake, begin } = await runOf(userId, [v1Finished], { tag: "agent-v0.0.9-1" });
+    await begin("x");
+    expect((await finished(stub)).steps[0]!.detail).toContain("not in this Worker version's image map");
     expect(fake.calls).toEqual([]);
     expect(await allRows()).toEqual([]);
   });
 
   it("refuses the step before its container starts when the row cannot be written, so no container runs unmetered", async () => {
-    // A run whose user is no users-table user: its row is refused.
-    const { stub, fake, inObject } = await runOf("0f0e0d0c-0b0a-4909-8807-060504030201", [v1Finished]);
-    expect(await refusal(inObject((run) => run.step({ start: { text: "x" } })))).toContain("FOREIGN KEY");
-    expect(fake.calls.filter((c) => c[0] === "start")).toEqual([]);
-    expect(await stub.record()).toMatchObject({ state: "running", promptVersion: null });
-    expect(await allRows()).toEqual([]);
+    // container_runs refuses every new row while this trigger stands.
+    await env.DB.prepare("CREATE TRIGGER meter_refuses BEFORE INSERT ON container_runs BEGIN SELECT RAISE(ABORT, 'container_runs refused'); END").run();
+    try {
+      const { stub, fake, begin } = await runOf(userId, [v1Finished]);
+      await begin("x");
+      const { record, steps } = await finished(stub);
+      expect(steps[0]!.detail).toContain("container_runs refused");
+      expect(fake.calls.filter((c) => c[0] === "start")).toEqual([]);
+      expect(record).toMatchObject({ promptVersion: null });
+      expect(await allRows()).toEqual([]);
+    } finally {
+      await env.DB.prepare("DROP TRIGGER meter_refuses").run();
+    }
   });
 
   it("closes an earlier row of the same run left open when its next step starts", async () => {
-    const { runId, inObject } = await runOf(userId, [v1Finished]);
+    const { runId, stub, begin } = await runOf(userId, [v1Finished]);
     const stranded = await recordContainerStart(env.DB, { userId, runId, size: "basic" }, new Date("2026-11-20T10:00:00Z"));
-    await inObject((run) => run.step({ start: { text: "x" } }));
+    await begin("x");
+    await finished(stub);
     const rows = await allRows();
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({ id: stranded });
@@ -257,51 +264,48 @@ describe("the sweep of rows a step left open", () => {
   });
 
   it("closes a row whose run has no step in its container, stopping a container left running for no step", async () => {
-    const { runId, fake, inObject } = await runOf(userId, []);
+    const { runId, stub, fake, begin } = await runOf(userId, []);
+    await begin();
     const id = await recordContainerStart(env.DB, { userId, runId, size: "basic" }, new Date("2026-11-20T10:00:00Z"));
     // A container its object's earlier instance left running.
     fake.container.start({ image: IMAGE_MAP[TAG], instance: "basic" } as ContainerStartupOptions);
-    const swept = await endStrandedContainerRuns(env.DB, (o) => inObject((run) => run.endStrandedContainerRun(o.id)));
+    const swept = await endStrandedContainerRuns(env.DB, (o) => stub.endStrandedContainerRun(o.id));
     expect(swept).toEqual({ ended: [id], stepping: [], failed: [] });
     expect(fake.isRunning()).toBe(false);
     expect(await open()).toEqual([]);
   });
 
   it("keeps the row of a step in its container now open", async () => {
-    // The step's request to the image waits at the gate until the sweep has
-    // run. All of it runs in the object, so every promise is the object's own.
-    let gate: { reached: () => void; held: Promise<void> } | undefined;
-    const { inObject } = await runOf(userId, [v1Finished], {
+    // The step's request to the image waits until the sweep has run. The
+    // step runs in the object's alarm and the sweep in the test, so they
+    // share flags, not promises, which belong to one request each.
+    let reached = false;
+    let released = false;
+    const pause = () => new Promise((r) => setTimeout(r, 5));
+    const { stub, begin } = await runOf(userId, [v1Finished], {
       beforeRequest: async (path) => {
-        if (path !== "/v1/run" || !gate) return;
-        gate.reached();
-        await gate.held;
+        if (path !== "/v1/run") return;
+        reached = true;
+        while (!released) await pause();
       },
     });
-    const seen = await inObject(async (run) => {
-      let release!: () => void;
-      let reached!: () => void;
-      const held = new Promise<void>((r) => (release = r));
-      const inStep = new Promise<void>((r) => (reached = r));
-      gate = { reached, held };
-      const step = run.step({ start: { text: "x" } });
-      await inStep;
-      const [row] = await open();
-      const sweepDb = watched(env.DB);
-      const swept = await endStrandedContainerRuns(sweepDb.db, (o) => run.endStrandedContainerRun(o.id));
-      release();
-      return { id: row!.id as number, swept, sent: sweepDb.sent, reply: await step };
-    });
-    expect(seen.swept).toEqual({ ended: [], stepping: [seen.id], failed: [] });
+    await begin("x");
+    while (!reached) await pause();
+    const [row] = await open();
+    const sweepDb = watched(env.DB);
+    const swept = await endStrandedContainerRuns(sweepDb.db, (o) => stub.endStrandedContainerRun(o.id));
+    released = true;
+    expect(swept).toEqual({ ended: [], stepping: [row!.id], failed: [] });
     // A live step's row costs the sweep its one read and no write.
-    expect(seen.sent).toHaveLength(1);
-    expect(seen.sent[0]).toMatch(/^SELECT\b/i);
-    expect(seen.reply).toMatchObject({ outcome: "finished" });
+    expect(sweepDb.sent).toHaveLength(1);
+    expect(sweepDb.sent[0]).toMatch(/^SELECT\b/i);
+    expect((await finished(stub)).steps[0]).toMatchObject({ outcome: "finished" });
     expect(await open()).toEqual([]);
   });
 
   it("ends each row on its own: one whose object refuses fails alone", async () => {
     const good = await runOf(userId, []);
+    await good.begin();
     const kept = await recordContainerStart(env.DB, { userId, runId: good.runId, size: "basic" }, new Date("2026-11-20T10:00:00Z"));
     const orphan = await recordContainerStart(env.DB, { userId, runId: crypto.randomUUID(), size: "basic" }, new Date("2026-11-20T10:00:00Z"));
     const swept = await endStrandedContainerRuns(env.DB, (o) => env.RUN.getByName(runObjectName(o.userId, o.runId)).endStrandedContainerRun(o.id));

@@ -22,13 +22,18 @@
 //       runs it, src/agent/image-checks.ts) and waits for the answer, at most
 //       CHECK_TIMEOUT_S (default 300) seconds. Exits 1 unless it passed, and,
 //       given a Worker version tag, unless that version ran it.
+//   node scripts/agent-images.mjs retire
+//       Retires every kept tag that is neither the current one, nor the
+//       previous one, nor used by an unfinished run (agent_runs, migration
+//       0021; tagsToRetire). Prints {"retired": [...], "inUse": {tag: runs}}.
+//       The next Worker release leaves them out of its image map.
 //
 // `wrangler d1 execute` takes no bound parameters, so every value written
 // into SQL is first checked against its exact form.
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { experimental_readRawConfig } from "wrangler";
-import { isImageTag, isRunUrl, previousRelease, releaseConfig, seamsRefused } from "../src/release/agent-images.ts";
+import { isImageTag, isRunUrl, previousRelease, releaseConfig, seamsRefused, tagsToRetire } from "../src/release/agent-images.ts";
 
 const DATABASE = "chief-of-staff";
 const accepted = JSON.parse(readFileSync(new URL("../src/agent/accepted-seams.json", import.meta.url), "utf8"));
@@ -106,6 +111,21 @@ const commands = {
       return;
     }
     fail(`check ${id} of ${tag} was not answered in time: is the Worker's every-minute cron running?`);
+  },
+
+  retire: () => {
+    const used = query("SELECT image_tag, COUNT(*) AS runs FROM agent_runs WHERE finished_at IS NULL GROUP BY image_tag");
+    const inUse = Object.fromEntries(used.map((r) => [r.image_tag, Number(r.runs)]));
+    const retired = tagsToRetire(keptImages(), releases(), new Set(Object.keys(inUse)));
+    for (const tag of retired) {
+      need(isImageTag(tag), `agent_images holds a row that is no image tag: ${tag}`);
+      query(`UPDATE agent_images SET retired_at = '${new Date().toISOString()}' WHERE tag = '${tag}' AND retired_at IS NULL`);
+    }
+    console.log(JSON.stringify({ retired, inUse }));
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      const line = retired.length ? `Retired ${retired.map((t) => `\`${t}\``).join(", ")}: no unfinished run uses them.` : "No tag retired.";
+      writeFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n\n`, { flag: "a" });
+    }
   },
 };
 

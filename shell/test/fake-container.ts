@@ -1,7 +1,9 @@
 // A stand-in for Cloudflare's container API (`ctx.container`), for tests of
 // the `Run` object's control of its container: an image map, a start that
 // records its options, and an image that answers /v1/info as the tag it was
-// started as and every other request with `answer(path, body)`.
+// started as and every other request with `answer(path, body)`, which may
+// take its time, as a real step does (calling the run's sessions.cos on the
+// way, for one).
 
 export type Call = [string, ...unknown[]];
 
@@ -12,7 +14,7 @@ export const IMAGE_MAP = {
 
 export function fakeContainer(
   images: Record<string, string>,
-  answer: (path: string, body: unknown) => unknown,
+  answer: (path: string, body: unknown) => unknown | Promise<unknown>,
   opts: { infoTag?: string; notReadyFor?: number } = {},
 ) {
   const calls: Call[] = [];
@@ -49,7 +51,7 @@ export function fakeContainer(
             return Response.json({ seam: 1, image: opts.infoTag ?? Object.keys(images).find((t) => images[t] === (started as { image: string }).image), prompts: "prompts-v1", adk: "2.15.0" });
           }
           calls.push(["post", port, path, JSON.parse(String(init?.body))]);
-          return Response.json(answer(path, JSON.parse(String(init?.body))));
+          return Response.json(await answer(path, JSON.parse(String(init?.body))));
         },
       };
     },

@@ -1,7 +1,8 @@
 // The `Run` object's control of its container (design-v3 2.4): start it on
 // an image tag, send it a step, check it, stop it. Plain functions over the
-// object's own state; `Run.step` and `Run.checkImage` (src/objects/run.ts)
-// call them and record what they return.
+// object's own state; the `Run` object's steps (its alarm's start and
+// deliveries) and `Run.checkImage` (src/objects/run.ts) call them and record
+// what they return.
 //
 //   agentImage(ctx, tag) -> image                  refused for a tag the image map lacks
 //   startAgent(ctx, start) -> AgentStarted
