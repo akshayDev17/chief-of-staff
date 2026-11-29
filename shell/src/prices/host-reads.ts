@@ -29,7 +29,6 @@
 // page that shows strength says so (models-table.ts, models/picker-page.ts,
 // prices/page.ts), and Providers redraws in place as they land.
 
-import { withPriceLease } from "./lease";
 import { readAllHosts } from "./openrouter";
 import { headlineFigures, headlinePrices, linesOver, strengthKey } from "./strength";
 import {
@@ -130,22 +129,16 @@ export async function readWaitingHosts(input: { db: D1Database; fetcher: typeof 
     return undefined;
   }
 
-  return withPriceLease(db, now, () => readBatch(input, due.id, queuedAt));
-}
-
-// One batch of the waiting hosts of snapshot `snapshotId`, its lease held.
-async function readBatch(input: { db: D1Database; fetcher: typeof fetch; now: Date; hostRetryPauseMs?: number }, snapshotId: number, queuedAt: string): Promise<Batch | undefined> {
-  const { db, now } = input;
   const at = now.toISOString();
   const { meta } = await db
     .prepare("UPDATE price_host_reads SET started_at = ?1 WHERE snapshot_id = ?2 AND finished_at IS NULL AND (started_at IS NULL OR started_at < ?3)")
-    .bind(at, snapshotId, new Date(now.getTime() - HOST_READ_LEASE_MS).toISOString())
+    .bind(at, due.id, new Date(now.getTime() - HOST_READ_LEASE_MS).toISOString())
     .run();
   if (!meta.changes) return undefined;
 
-  const waiting = (await readFigures(db, snapshotId)).filter((f) => !f.free && f.basis === "unread" && f.readAt <= queuedAt).sort((a, b) => (a.model < b.model ? -1 : 1));
+  const waiting = (await readFigures(db, due.id)).filter((f) => !f.free && f.basis === "unread" && f.readAt <= queuedAt).sort((a, b) => (a.model < b.model ? -1 : 1));
   const batch = waiting.slice(0, HOST_READS_PER_RUN);
-  const headlines = headlinePrices(await readRowsOf(db, snapshotId, batch.map((f) => f.model)));
+  const headlines = headlinePrices(await readRowsOf(db, due.id, batch.map((f) => f.model)));
   const hosts = await readAllHosts(input.fetcher, batch.map((f) => f.model), input.hostRetryPauseMs);
   // A model tried now waits no more, its list read or not.
   const tried: StoredFigure[] = batch.map((f) => {
@@ -154,17 +147,17 @@ async function readBatch(input: { db: D1Database; fetcher: typeof fetch; now: Da
   });
   const left = waiting.length - batch.length;
   const statements = [
-    ...tried.map((f) => figureUpdate(db, snapshotId, f)),
+    ...tried.map((f) => figureUpdate(db, due.id, f)),
     db
       .prepare("UPDATE price_host_reads SET done = done + ?1, started_at = NULL, finished_at = ?2 WHERE snapshot_id = ?3")
-      .bind(tried.length, left ? null : at, snapshotId),
+      .bind(tried.length, left ? null : at, due.id),
   ];
   // The last batch draws the first lines of all, from host figures.
   if (!left && !(await readLatestLines(db))) {
     const byKey = new Map(tried.map((f) => [strengthKey(f), f]));
-    const lines = linesOver((await readFigures(db, snapshotId)).map((f) => byKey.get(strengthKey(f)) ?? f), now);
-    if (lines) statements.push(linesInsert(db, lines, snapshotId));
+    const lines = linesOver((await readFigures(db, due.id)).map((f) => byKey.get(strengthKey(f)) ?? f), now);
+    if (lines) statements.push(linesInsert(db, lines, due.id));
   }
   await db.batch(statements);
-  return { snapshotId, tried: tried.length, left };
+  return { snapshotId: due.id, tried: tried.length, left };
 }

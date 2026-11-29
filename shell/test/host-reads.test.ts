@@ -9,7 +9,7 @@ import worker from "../src/index";
 import { DAILY_CRON, HOST_READ_CRON } from "../src/crons";
 import wranglerConfig from "../wrangler.jsonc?raw";
 import { HOST_READ_LEASE_MS, HOST_READS_PER_RUN, readHostsWaiting, readWaitingHosts } from "../src/prices/host-reads";
-import { HOST_READS_NOW, refreshPrices, runPriceWork } from "../src/prices/refresh";
+import { HOST_READS_NOW, refreshPrices } from "../src/prices/refresh";
 import { currentSnapshot, readCurrentCatalog, readFigures, readHostReads, readLatestLines } from "../src/prices/store";
 import { readHostsMaxOutput } from "../src/providers/index";
 import { openrouterPlugin } from "../src/providers/openrouter";
@@ -221,111 +221,6 @@ describe("the most output a model's hosts can give, for a reply that carried no 
     await daily(sources(0, { endpoints: cappedHosts([8192, undefined]) }));
     expect(await readHostsMaxOutput(env.DB, LUNA.id)).toBeUndefined();
     expect(await cutStreamBound()).toMatchObject({ bound: { output: LUNA.context_length }, outputBounded: true });
-  });
-
-  // The M3 live run of 2026-11-29: the snapshot the daily refresh took at
-  // 06:00 was stored by the Worker before T118's release (its model list
-  // under version 3, with no context windows, and its figures with no most
-  // output), so a streamed call whose reply carried no usage came out not
-  // bounded (`output_unbounded` 1) until the next daily refresh.
-  const storeAsPreviousWorker = async () => {
-    const { id } = (await currentSnapshot(env.DB))!;
-    const catalog = (await readCurrentCatalog(env.DB))!;
-    const older = { ...catalog, version: 3, models: catalog.models.map(({ contextLength: _, ...m }) => m) };
-    await env.DB.batch([
-      env.DB.prepare("UPDATE openrouter_catalogs SET catalog = ? WHERE snapshot_id = ?").bind(JSON.stringify(older), id),
-      env.DB.prepare("UPDATE model_price_figures SET max_output = NULL WHERE snapshot_id = ?").bind(id),
-    ]);
-    return id;
-  };
-  const tick = (fetcher: typeof fetch, at: Date) => {
-    vi.spyOn(globalThis, "fetch").mockImplementation(fetcher);
-    return worker.scheduled({ cron: HOST_READ_CRON, scheduledTime: at.getTime(), noRetry: () => {} } as ScheduledController, { DB: env.DB } as never);
-  };
-
-  it("replaces a snapshot stored under older rules within minutes, so the call is bounded again", async () => {
-    await daily(sources(40, { endpoints: cappedHosts([8192, 32_000]) }));
-    const older = await storeAsPreviousWorker();
-    // As the live row was: no cap in the request, and neither figure.
-    expect(await cutStreamBound()).toMatchObject({ outputBounded: false });
-
-    const later = new Date(AT.getTime() + 2 * 3_600_000);
-    const fetcher = sources(40, { endpoints: cappedHosts([8192, 32_000]) });
-    await tick(fetcher, later);
-    // One read of OpenRouter's list: a new snapshot under this Worker's rules,
-    // none of the older figures kept, their hosts (more than Refresh reads
-    // at once, as the live list's 290) left for the background read.
-    const now = (await currentSnapshot(env.DB))!;
-    expect(now.id).toBeGreaterThan(older);
-    expect((await readCurrentCatalog(env.DB))?.version).toBe(4);
-    expect(endpointReads(fetcher)).toBe(0);
-    expect(await readHostsWaiting(env.DB)).toMatchObject({ waiting: FIXTURE_PAID + 40 });
-    // Bounded at once by the model's context window, then by its hosts.
-    expect(await cutStreamBound()).toMatchObject({ bound: { output: LUNA.context_length }, outputBounded: true });
-    await tick(sources(40, { endpoints: cappedHosts([8192, 32_000]) }), new Date(later.getTime() + 60_000));
-    expect(await readHostsMaxOutput(env.DB, LUNA.id)).toBe(32_000);
-    expect(await cutStreamBound()).toMatchObject({ bound: { output: 32_000 }, outputBounded: true });
-    // Current now: the next tick takes no snapshot.
-    await tick(sources(40), new Date(later.getTime() + 120_000));
-    expect((await currentSnapshot(env.DB))!.id).toBe(now.id);
-  });
-
-  it("tries again only an hour after a snapshot stored under older rules, so a refresh that cannot read OpenRouter is not repeated each minute", async () => {
-    await daily(sources(0));
-    const older = await storeAsPreviousWorker();
-    await tick(sources(), new Date(AT.getTime() + 30 * 60_000));
-    expect((await currentSnapshot(env.DB))!.id).toBe(older);
-    // OpenRouter not answering: the refresh keeps the older list, dated now.
-    const down = fakeFetch({ models: () => new Response("down", { status: 503 }) });
-    await tick(down, new Date(AT.getTime() + 2 * 3_600_000));
-    const kept = (await currentSnapshot(env.DB))!;
-    expect(kept.id).toBeGreaterThan(older);
-    expect((await readCurrentCatalog(env.DB))?.version).toBe(3);
-    await tick(down, new Date(AT.getTime() + 2 * 3_600_000 + 60_000));
-    expect((await currentSnapshot(env.DB))!.id).toBe(kept.id);
-  });
-
-  it("does nothing but read when the current snapshot's rules are current and no hosts wait", async () => {
-    await daily(sources(0));
-    await run(sources(0), minute(1));
-    expect(await readHostsWaiting(env.DB)).toBeUndefined();
-    const idle = watched(env.DB);
-    const fetcher = sources(0);
-    expect(await runPriceWork({ db: idle.db, fetcher, now: minute(30) })).toEqual({});
-    expect(fetcher.sent).toEqual([]);
-    expect(idle.sent.filter((sql) => !/^SELECT/i.test(sql))).toEqual([]);
-  });
-
-  it("stores one snapshot when two ticks overlap on a snapshot stored under older rules", async () => {
-    await daily(sources(40, { endpoints: cappedHosts([8192, 32_000]) }));
-    const older = await storeAsPreviousWorker();
-    const count = async () => (await env.DB.prepare("SELECT count(*) AS n FROM price_snapshots").first<{ n: number }>())!.n;
-    const before = await count();
-    const later = new Date(AT.getTime() + 2 * 3_600_000);
-    const fetcher = sources(40, { endpoints: cappedHosts([8192, 32_000]) });
-    vi.spyOn(globalThis, "fetch").mockImplementation(fetcher);
-    const cron = { cron: HOST_READ_CRON, scheduledTime: later.getTime(), noRetry: () => {} } as ScheduledController;
-    await Promise.all([worker.scheduled(cron, { DB: env.DB } as never), worker.scheduled(cron, { DB: env.DB } as never)]);
-    expect(await count()).toBe(before + 1);
-    expect((await currentSnapshot(env.DB))!.id).toBeGreaterThan(older);
-    expect((await readCurrentCatalog(env.DB))?.version).toBe(4);
-    expect(fetcher.sent.filter((s) => s.url === "https://openrouter.ai/api/v1/models")).toHaveLength(1);
-    // The lease is given up: the next tick reads the waiting hosts.
-    const hosts = await runPriceWork({ db: env.DB, fetcher: sources(40, { endpoints: cappedHosts([8192, 32_000]) }), now: new Date(later.getTime() + 60_000), hostRetryPauseMs: 0 });
-    expect(hosts.hosts).toMatchObject({ tried: FIXTURE_PAID + 40 });
-  });
-
-  it("neither replaces a snapshot nor reads hosts while another run holds the lease, and takes over once it has expired", async () => {
-    await daily(sources(40));
-    const older = await storeAsPreviousWorker();
-    const at = new Date(AT.getTime() + 2 * 3_600_000);
-    await env.DB.prepare("INSERT INTO price_work_lease (id, expires_at) VALUES (1, ?)").bind(new Date(at.getTime() + 60_000).toISOString()).run();
-    const held = sources(40);
-    expect(await runPriceWork({ db: env.DB, fetcher: held, now: at })).toEqual({});
-    expect(held.sent).toEqual([]);
-    expect((await currentSnapshot(env.DB))!.id).toBe(older);
-    const over = await runPriceWork({ db: env.DB, fetcher: sources(40), now: new Date(at.getTime() + 60_000), hostRetryPauseMs: 0 });
-    expect(over.replaced).toMatchObject({ older });
   });
 
   it("keeps the limit when the background read stores the hosts", async () => {
