@@ -5,7 +5,7 @@
 // stopped after every step. A new run starts on the current tag, so pointing
 // new runs back at the previous tag (an image rollback) reaches it.
 import { env, runInDurableObject } from "cloudflare:test";
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { readCurrentImage } from "../src/agent/images";
 import { NoImageReleased, startAgentRun } from "../src/agent/start-run";
 import { runObjectName, type Run, type RunStart } from "../src/objects/run";
@@ -18,6 +18,12 @@ import { refusal } from "./objects-fixture";
 
 const USER = "6f1c2a7e-0d4b-4f6e-9a51-3b2c1d0e9f87";
 const TAG = "agent-v0.1.0-1";
+
+// A step's container is metered in a container_runs row, which names a
+// users-table user (src/meter/container-runs.ts).
+beforeEach(async () => {
+  await env.DB.prepare("INSERT INTO users (id, access_subject, email, created_at) VALUES (?, 'run-steps-sub', 'run-steps@example.com', '2026-11-01T00:00:00Z')").bind(USER).run();
+});
 
 // A Run object holding a running run on `tag`, with the stand-in container
 // as its own; `answers` are the image's replies to its steps, in order.

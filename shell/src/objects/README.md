@@ -6,9 +6,9 @@ Three classes, each object with its own SQLite storage, declared in
 
 | Class | One per | Named | Holds |
 | --- | --- | --- | --- |
-| `Chief` (`chief.ts`) | user | the user's id | the user it serves, and the user's runs; later the user's caps, switches, schedule and waiting list (T22, T23) |
-| `Run` (`run.ts`) | run | `<user id>/<run id>` (`runObjectName`) | the run's record and its ADK session |
-| `Owner` (`owner.ts`) | app | `owner` | nothing yet: the base-tier meter (T23) and the user cap's count (T53) arrive as its first storage steps |
+| `Chief` (`chief.ts`) | user | the user's id | the user it serves, and the user's runs; later the user's caps, switches, schedule and waiting list (T22, T54) |
+| `Run` (`run.ts`) | run | `<user id>/<run id>` (`runObjectName`) | the run's record and its ADK session; its containers' meter rows are in D1 (`../meter/README.md`) |
+| `Owner` (`owner.ts`) | app | `owner` | nothing yet: the base tier's meter against its monthly ceiling (T54) and the user cap's count (T53) arrive as its first storage steps |
 
 A Chief serves one user and a Run object one run of one user: a call naming
 another user or run is refused.
@@ -90,6 +90,12 @@ part B; this side records what that side passes it:
   in `run_moves`. What a parked run waits on is the `waiting` key of its
   session state (design-v3 2.5), written by the agent; the waits themselves
   are T22's.
+- **The meter.** Each step's container is a `container_runs` row in D1,
+  written just before the container starts and closed just after it stops;
+  a row that cannot be written refuses the step before the container starts.
+  `Run.endStrandedContainerRun` is the every-minute sweep's way to close a
+  row a step left open (`../meter/README.md`). No storage step: the rows are
+  D1's.
 - **`sessions.cos`**, the run's memory: `Run.sessions(request)` answers the
   container's session-service requests, ADK's BaseSessionService over HTTP,
   for that run's user only. The routes, bodies and refusals are in

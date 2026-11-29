@@ -35,6 +35,7 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM price_snapshots"),
     env.DB.prepare("DELETE FROM price_alerts"),
     env.DB.prepare("DELETE FROM model_calls"),
+    env.DB.prepare("DELETE FROM container_runs"),
     env.DB.prepare("DELETE FROM vault_items"),
     env.DB.prepare("DELETE FROM vault_keys"),
     env.DB.prepare("DELETE FROM provider_connections"),

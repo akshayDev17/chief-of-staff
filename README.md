@@ -25,6 +25,9 @@ file and version, so a component's CI job sees only its own changes:
   (see `shell/src/providers/README.md`), with OpenRouter's model list on its
   Connect screen, the model for each task, and Models › Usage, the month's
   spend per model and per task (see `shell/src/models/README.md`).
+  It keeps the owner-cost meter on every account: each run's container
+  seconds by size, at Cloudflare's published prices, on Platform Usage and
+  Admin · Users (see `shell/src/meter/README.md`).
   It holds the Durable Objects: each user's `Chief`, each run's `Run` with
   the run's record and its ADK session, served to the run's container as
   `sessions.cos`, and the one `Owner`, each upgrading its own storage (see

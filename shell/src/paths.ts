@@ -25,3 +25,5 @@ export const BUDGETS_PATH = `${BASE_PATH}/models/setup/budgets`;
 export const ADD_MODEL_PATH = `${BASE_PATH}/models/setup/add`;
 export const TASK_MODELS_PATH = `${BASE_PATH}/models/setup/tasks`;
 export const USAGE_PATH = `${BASE_PATH}/models/usage`;
+export const PLATFORM_USAGE_PATH = `${BASE_PATH}/platform-usage`;
+export const ADMIN_USERS_PATH = `${BASE_PATH}/admin/users`;

@@ -3,7 +3,8 @@
 // user's list of runs, and records the run in its own `Run` object. One
 // Chief per user, handling one request at a time, is where the user's caps,
 // switches, schedule and waiting list go as their tickets build them (T22,
-// T23), each as a storage step of its own (storage.ts).
+// T54), each as a storage step of its own (storage.ts). The caps count
+// against the owner-cost meter, which is D1's container_runs (src/meter/).
 
 import { DurableObject } from "cloudflare:workers";
 import { runObjectName, type Run, type RunRecord } from "./run";

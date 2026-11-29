@@ -3,6 +3,7 @@
 // object's own state; `Run.step` and `Run.checkImage` (src/objects/run.ts)
 // call them and record what they return.
 //
+//   agentImage(ctx, tag) -> image                  refused for a tag the image map lacks
 //   startAgent(ctx, start) -> AgentStarted
 //   sendStep(ctx, started, run, step) -> RunReply
 //   stopAgent(ctx)
@@ -90,6 +91,16 @@ function containerOf(ctx: DurableObjectState): Container {
   return ctx.container;
 }
 
+// The image a tag starts: its entry in this Worker version's image map.
+// Refused before anything starts for a tag the map lacks, or an object with
+// no container attached, so a caller can ask before it meters a start.
+export function agentImage(ctx: DurableObjectState, tag: string): string {
+  const container = containerOf(ctx);
+  const image = container.images[tag];
+  if (!image) throw new ImageNotInMap(tag, Object.keys(container.images));
+  return image;
+}
+
 const agentUrl = (path: string): string => `http://agent${path}`;
 
 async function readyInfo(container: Container, timeoutMs: number, sleep: (ms: number) => Promise<void>): Promise<unknown> {
@@ -112,9 +123,8 @@ async function readyInfo(container: Container, timeoutMs: number, sleep: (ms: nu
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 export async function startAgent(ctx: DurableObjectState, start: AgentStart, opts: { readyTimeoutMs?: number; sleep?: (ms: number) => Promise<void> } = {}): Promise<AgentStarted> {
+  const image = agentImage(ctx, start.tag);
   const container = containerOf(ctx);
-  const image = container.images[start.tag];
-  if (!image) throw new ImageNotInMap(start.tag, Object.keys(container.images));
   // A container left from an earlier step is never reused: each step starts
   // clean, on the tag the run asks for.
   if (container.running) await container.destroy();

@@ -18,9 +18,10 @@
 // `waiting` key of its session state (design-v3 2.5), written by the agent.
 
 import { DurableObject } from "cloudflare:workers";
-import { checkAgentImage, NO_BROWSER_SIZE, sendStep, startAgent, stopAgent, type ImageCheck } from "../agent/container";
+import { agentImage, checkAgentImage, NO_BROWSER_SIZE, sendStep, startAgent, stopAgent, type ImageCheck } from "../agent/container";
 import { cosFetchers } from "../agent/names";
 import type { RunReply, RunStep } from "../agent/seam";
+import { recordContainerStart, recordContainerStop, type OpenContainerRun, type StrandedEnd } from "../meter/container-runs";
 import { handleSessionRequest } from "./sessions";
 import { appliedSteps, upgradeStorage, wakeStorage, type AppliedStep, type StorageStep, type StorageUpgrade } from "./storage";
 
@@ -151,12 +152,18 @@ export interface StorageCheckSeed {
   at: string;
 }
 
-export class Run extends DurableObject<unknown> {
+// The owner-cost meter's rows for the run's containers are in D1
+// (container_runs, src/meter/container-runs.ts).
+export interface RunEnv {
+  DB: D1Database;
+}
+
+export class Run extends DurableObject<RunEnv> {
   private readonly woke: Promise<StorageUpgrade>;
   // A step is in its container (step): a second one is refused, never run beside it.
   private stepping = false;
 
-  constructor(ctx: DurableObjectState, env: unknown) {
+  constructor(ctx: DurableObjectState, env: RunEnv) {
     super(ctx, env);
     this.woke = wakeStorage(ctx, "Run", RUN_STEPS);
   }
@@ -272,6 +279,13 @@ export class Run extends DurableObject<unknown> {
   // (T22, T24): a failed resume parks the run again, so the same resume can
   // be sent again. The container is stopped when the step ends, whatever
   // happened.
+  //
+  // The owner-cost meter (T23) counts the container's time from a
+  // container_runs row written just before it starts and closed just after
+  // it stops. A tag the image map lacks is refused before that row; a row
+  // that cannot be written refuses the step before the container starts, so
+  // no container runs unmetered. A row that cannot be closed is left to the
+  // every-minute sweep (endStrandedContainerRun).
   async step(step: RunStep): Promise<RunReply> {
     const row = this.held();
     const resuming = "resume" in step;
@@ -280,8 +294,11 @@ export class Run extends DurableObject<unknown> {
     }
     if (this.stepping) throw new Error(`run ${row.run_id} is already in a step`);
     this.stepping = true;
+    let metered: OpenContainerRun | undefined;
     try {
       const props = { run: row.run_id, user: row.user_id, object: this.ctx.id.toString() };
+      agentImage(this.ctx, row.image_tag);
+      metered = { id: await recordContainerStart(this.env.DB, { userId: row.user_id, runId: row.run_id, size: NO_BROWSER_SIZE }, new Date()), userId: row.user_id, runId: row.run_id };
       const started = await startAgent(this.ctx, { tag: row.image_tag, size: NO_BROWSER_SIZE, props, fetchers: cosFetchers(this.ctx.exports as unknown as Record<string, unknown>, props) });
       try {
         this.recordPromptVersion(started.prompts);
@@ -300,8 +317,45 @@ export class Run extends DurableObject<unknown> {
         await stopAgent(this.ctx);
       }
     } finally {
+      // After the container is stopped: by the step above, or by startAgent
+      // itself when it fails once the container has started.
+      if (metered) await this.closeContainerRun(metered);
       this.stepping = false;
     }
+  }
+
+  // A failed close is logged, never thrown: the step's outcome is already
+  // recorded, and the sweep closes the row.
+  private async closeContainerRun(metered: OpenContainerRun): Promise<void> {
+    try {
+      await recordContainerStop(this.env.DB, metered, new Date());
+    } catch (e) {
+      console.error(`meter: container run ${metered.id} of run ${metered.runId} not closed; the sweep closes it: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  // The every-minute sweep's (src/meter/container-runs.ts): ends this run's
+  // container_runs row `id`, left open by a step whose object ended mid-step
+  // or whose closing write failed. While a step is in its container the row
+  // stays open. Otherwise a container still running here belongs to no step,
+  // so it is stopped, and the row is closed at that moment; no other request
+  // reaches the object meanwhile, so no new step starts beside it. A failure
+  // is returned out of blockConcurrencyWhile, which would reset the object
+  // on a throw, and thrown to the sweep, which tries again a minute later.
+  async endStrandedContainerRun(id: number): Promise<StrandedEnd> {
+    if (this.stepping) return "stepping";
+    const row = this.held();
+    const failed = await this.ctx.blockConcurrencyWhile(async () => {
+      try {
+        await stopAgent(this.ctx);
+        await recordContainerStop(this.env.DB, { id, userId: row.user_id, runId: row.run_id }, new Date());
+        return undefined;
+      } catch (e) {
+        return e instanceof Error ? e : new Error(String(e));
+      }
+    });
+    if (failed) throw failed;
+    return "ended";
   }
 
   // A live check of one agent image tag (src/agent/image-checks.ts), in an
