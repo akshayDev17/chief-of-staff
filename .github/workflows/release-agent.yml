@@ -216,6 +216,8 @@ jobs:
       - name: Retire the tags no run needs
         run: node scripts/agent-images.mjs retire
 
+      # A re-run of this run records onto its own tag; a tag on another
+      # commit fails the step (scripts/release-record.sh).
       - name: Record the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -229,7 +231,7 @@ jobs:
             echo "New runs start on it. Before it they started on \`${PREVIOUS:-none}\`."
             echo "Roll back: run \"Release agent image\" with \`rollback\` ticked."
           } > release-notes.md
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file release-notes.md
+          scripts/release-record.sh release-notes.md
 
   rollback:
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.rollback
