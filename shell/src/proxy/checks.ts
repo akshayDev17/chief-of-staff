@@ -12,6 +12,10 @@
 //   cache-write count, so cache writes are checked only within every input
 //   token;
 // - `differs`: one or more do not; each is kept as [the row's, OpenRouter's];
+// - `corrected`: as `differs`, with OpenRouter's cost above the row's, so the
+//   row now holds OpenRouter's cost (`cost_source` 'reported'), and the
+//   monthly budget counts what OpenRouter billed; the check keeps the row's
+//   figures as they were;
 // - `filled`: the reply carried no usage (`usage_source` 'none', costed at
 //   list price as an upper bound), so the row now holds the record's tokens
 //   and cost (`usage_source` 'generation', `cost_source` 'reported'), and the
@@ -34,7 +38,7 @@ import { readConnection } from "./connections";
 import { monthStart } from "./ledger";
 import { ProviderRefusal, type CallRecord, type PluginRegistry } from "./plugin";
 
-export type CheckState = "pending" | "agrees" | "differs" | "filled" | "missing" | "failed";
+export type CheckState = "pending" | "agrees" | "differs" | "corrected" | "filled" | "missing" | "failed";
 
 // After each attempt that found no record or could not ask, the wait before
 // the next; once they are used up the check ends `missing` or `failed`. With
@@ -177,6 +181,12 @@ function attemptWrites(db: D1Database, row: DueRow, found: Found, now: Date): { 
       return { state: "filled", writes: [fill, done("filled", replaced)] };
     }
     const differences = compareWithRecord(figuresOf(row), r);
+    if (r.costUsd - row.cost_usd > COST_ROUNDING_USD) {
+      const correct = db
+        .prepare("UPDATE model_calls SET cost_usd = ?, cost_source = 'reported', costed_conservatively = NULL WHERE id = ?")
+        .bind(r.costUsd, row.call_id);
+      return { state: "corrected", writes: [correct, done("corrected", differences)] };
+    }
     const state: CheckState = Object.keys(differences).length ? "differs" : "agrees";
     return { state, writes: [done(state, differences)] };
   }
@@ -231,8 +241,9 @@ export interface MonthChecks {
   // but for the `unbounded` ones among them, whose output could not be
   // bounded, so their cost is an estimate that may be below OpenRouter's.
   estimated: { calls: number; usd: number; unbounded: number };
-  // The newest calls that need a look: their figures differ, OpenRouter has
-  // no record, the app could not ask, or they are still estimated.
+  // The newest calls that need a look: their figures differ (and the cost
+  // was corrected to OpenRouter's), OpenRouter has no record, the app could
+  // not ask, or they are still estimated.
   attention: AttentionCall[];
 }
 
@@ -281,7 +292,7 @@ export async function readMonthChecks(db: D1Database, userId: string, now: Date)
            m.usage_source = 'none' AS estimated, m.usage_source = 'none' AND m.output_unbounded = 1 AS unbounded, c.differences, c.last_error AS lastError
          FROM model_calls m LEFT JOIN model_call_checks c ON c.call_id = m.id
          WHERE m.user_id = ?1 AND m.provider = 'openrouter' AND m.at >= ?2
-           AND (c.state IN ('differs', 'missing', 'failed') OR m.usage_source = 'none')
+           AND (c.state IN ('differs', 'corrected', 'missing', 'failed') OR m.usage_source = 'none')
          ORDER BY m.id DESC LIMIT ?3`,
       )
       .bind(userId, since, ATTENTION_ROWS),

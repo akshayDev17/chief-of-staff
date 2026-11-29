@@ -86,6 +86,20 @@ describe("the card", () => {
     expect(text(html)).toContain("OpenRouter has no record of this call.");
   });
 
+  it("says when OpenRouter billed more than the app counted, and that the app now counts OpenRouter's cost", () => {
+    const html = card({
+      checks: {
+        ...none,
+        calls: { agrees: 2, corrected: 1 },
+        attention: [{ at: "2026-11-27T10:30:12.000Z", task: "fill_form", model: "m", callId: "gen-9", costUsd: 0.0131, state: "corrected", estimated: false, unbounded: false, differences: { cost_usd: [0.0123, 0.0131] } }],
+      },
+    });
+    expect(html).toContain('class="verdict warn"');
+    expect(text(html)).toContain("OpenRouter billed more than the app counted for 1 call this month; the app now counts OpenRouter's cost.");
+    expect(text(html)).toContain("2 agree · 1 was corrected up to OpenRouter's cost");
+    expect(text(html)).toContain("Corrected to OpenRouter's cost, $0.0131, which the budget now counts: Cost: $0.0123 as first recorded, $0.0131 at OpenRouter.");
+  });
+
   it("says what a reply with no usage holds until OpenRouter's record replaces it", () => {
     const pending = { at: "", task: "t", model: "m", callId: "gen-1", costUsd: 0.0421, state: "pending" as const, estimated: true, unbounded: false };
     expect(attentionText(pending)).toBe("The reply gave no usage: costed at list price as an upper bound, $0.0421, until OpenRouter's record is read.");
@@ -147,13 +161,14 @@ describe("on the page", () => {
     await call({ providerCallId: "gen-b", costUsd: 0.25 });
     openrouter.records["gen-a"] = { promptTokens: 1000, completionTokens: 100, cachedTokens: 0, reasoningTokens: 0, costUsd: 0.5 };
     openrouter.records["gen-b"] = { promptTokens: 1000, completionTokens: 100, cachedTokens: 0, reasoningTokens: 0, costUsd: 0.26 };
-    expect((await checkDueCalls(env.DB, async () => ({ openrouter }), LATER)).states).toEqual({ agrees: 1, differs: 1 });
+    expect((await checkDueCalls(env.DB, async () => ({ openrouter }), LATER)).states).toEqual({ agrees: 1, corrected: 1 });
     const response = await handleUsage({ db: env.DB, userId, now: LATER, secrets: testSecrets(), plugins: { openrouter }, fetcher: fakeFetch({ currentKey: () => keyReply({ usage: 0.76, usage_monthly: 0.76 }) }) });
     const html = await response.text();
     const checks = text(html.slice(html.indexOf('aria-labelledby="checks-h"'), html.indexOf('aria-labelledby="by-models-h"')));
-    expect(checks).toContain("1 call this month differs from OpenRouter's own record.");
-    expect(checks).toContain("$0.76 by OpenRouter's figure, $0.75 by the app's count of its 2 calls. The app's count is $0.01 less.");
-    expect(checks).toContain("Cover letters Test Sonnet gen-b Cost: $0.25 here, $0.26 at OpenRouter");
+    // OpenRouter billed more for gen-b: the app now counts its cost.
+    expect(checks).toContain("OpenRouter billed more than the app counted for 1 call this month; the app now counts OpenRouter's cost.");
+    expect(checks).toContain("$0.76 by OpenRouter's figure, $0.76 by the app's count of its 2 calls. They agree.");
+    expect(checks).toContain("Cover letters Test Sonnet gen-b Corrected to OpenRouter's cost, $0.26, which the budget now counts: Cost: $0.25 as first recorded, $0.26 at OpenRouter.");
     // It sits between the spend and the tables.
     expect(html.indexOf('id="spend-h"')).toBeLessThan(html.indexOf('id="checks-h"'));
   });

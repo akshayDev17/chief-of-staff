@@ -10,7 +10,8 @@
 //   count of its calls since then (the key is made at Connect, so every call
 //   since went through it);
 // - each call against OpenRouter's record of it (src/proxy/checks.ts), this
-//   month: how many agree, differ, wait, have no record or could not be
+//   month: how many agree, differ, were corrected up to OpenRouter's cost,
+//   wait, have no record or could not be
 //   checked, and the replies that gave no usage, still costed at list price
 //   as an upper bound (flagged as not bounded when the app could not bound
 //   their output) or since filled from OpenRouter's record.
@@ -71,6 +72,7 @@ export const differencesText = (differences: Differences, here = "here"): string
 // could not be checked, or that its reply gave no usage.
 export function attentionText(c: AttentionCall): string {
   if (c.state === "differs" && c.differences) return differencesText(c.differences);
+  if (c.state === "corrected" && c.differences) return `Corrected to OpenRouter's cost, ${exactUsd(c.costUsd)}, which the budget now counts: ${differencesText(c.differences, "as first recorded")}.`;
   if (c.state === "missing") return "OpenRouter has no record of this call.";
   if (c.state === "failed") return `The app could not ask OpenRouter${c.lastError ? ` (${c.lastError})` : ""}.`;
   if (c.estimated) {
@@ -118,6 +120,7 @@ function callsLine(checks: MonthChecks): string {
     says(c.agrees, "agrees", "agree"),
     says(c.filled, "was taken from OpenRouter's record", "were taken from OpenRouter's record"),
     says(c.differs, "differs", "differ"),
+    says(c.corrected, "was corrected up to OpenRouter's cost", "were corrected up to OpenRouter's cost"),
     says(c.pending, "waits to be checked", "wait to be checked"),
     says(c.missing, "has no record at OpenRouter", "have no record at OpenRouter"),
     says(c.failed, "could not be checked", "could not be checked"),
@@ -139,6 +142,7 @@ function callsLine(checks: MonthChecks): string {
 function headline(checks: MonthChecks): { text: string; warn: boolean } {
   const c = checks.calls;
   if (c.differs) return { text: `${plural(c.differs, "call")} this month ${c.differs === 1 ? "differs" : "differ"} from OpenRouter's own record.`, warn: true };
+  if (c.corrected) return { text: `OpenRouter billed more than the app counted for ${plural(c.corrected, "call")} this month; the app now counts OpenRouter's cost.`, warn: true };
   if (c.missing || c.failed) {
     const n = (c.missing ?? 0) + (c.failed ?? 0);
     return { text: `${plural(n, "call")} this month could not be checked against OpenRouter's record.`, warn: true };

@@ -81,7 +81,11 @@ on exactly that model and the proxy's fallback rule alone decides. It sends
 `X-OpenRouter-Title: Chief of staff`, OpenRouter's attribution headers
 (https://openrouter.ai/docs/api-reference/authentication). A generation that
 fails after it started answers 200 with an error in the body; that is read as
-the failure it is.
+the failure it is, and, with no usage in the body, as a reply whose usage is
+unread, bounded as a cut stream is. The `X-Generation-Id` header is kept as
+the call's ID only on a 2xx reply: a call refused before it began has no
+record to check. A streamed reply carries its bound from the request alone,
+which its row holds until the stream ends.
 
 Usage and cost come from the reply ("Full usage details are always included
 automatically in every response",

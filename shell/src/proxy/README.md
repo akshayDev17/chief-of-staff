@@ -69,11 +69,18 @@ no key in the vault) records the connection as revoked, for T49's alert
    reasoning rates (src/prices/openrouter.ts). The row also keeps OpenRouter's generation ID
    (`provider_call_id`), the reasoning tokens, whether the call streamed, and
    where its figures came from (`usage_source`). A streamed call's row is
-   written when its stream ends, or when the caller closes it, which also
-   stops the call at OpenRouter; its usage is the stream's last chunk, and a
+   written as its stream begins, at the plug-in's bound from the request
+   alone (`usage_source` `none`), so the budget counts the call while it
+   streams and should the stream never end (the Worker stopped mid-stream);
+   its check is first due an hour later, past any stream. When the stream
+   ends, or the caller closes it, which also stops the call at OpenRouter,
+   the same row is updated in place: its usage is the stream's last chunk, a
    failure after the stream began (OpenRouter's mid-stream error chunk) is
-   the row's status. A 2xx reply with no readable usage (a stream cut before
-   its last chunk) is never $0: the plug-in bounds its tokens from above (a
+   the row's status, and its check is due 30 seconds after the end. A reply
+   with no readable usage (a stream cut before its last chunk, or an
+   unstreamed generation that failed after it began, a 200 with an error in
+   its body) is never $0; a refusal before any generation (a 4xx) stays $0
+   and keeps no generation ID. The plug-in bounds its tokens from above (a
    token for every byte of the request as sent; output at the request's cap,
    or with none the most any of the model's hosts can give, since a call is
    not pinned to one host: the largest `max_completion_tokens` over every
@@ -128,8 +135,10 @@ runs it itself (`checks.ts`):
   row's; otherwise it differs, each figure kept as the row's and
   OpenRouter's. The record has no cache-write count, so cache writes are
   checked only within every input token. A row with no usage from its reply
-  takes the record's figures (`filled`; `usage_source` `generation`), so the
-  budget counts what OpenRouter billed. With no record yet, or when the app
+  takes the record's figures (`filled`; `usage_source` `generation`), and a
+  row whose cost is below the record's takes the record's cost (`corrected`,
+  the row's own figures kept on the check), so the budget counts what
+  OpenRouter billed. With no record yet, or when the app
   could not ask, the check tries again (after 1, 5 and 30 minutes, then 2
   and 12 hours), then ends `missing`, or `failed` when the last attempt
   could not ask (no key, a refusal, or the request timed out or failed,

@@ -49,13 +49,19 @@
 // logged or stored; the credential lives only for the call.
 //
 // A streamed answer (`streaming`) hands the caller the provider's stream as
-// it comes; its row is written when the stream ends, or when the caller
-// cancels it, which cancels the call at the provider, from the usage its last
-// chunk carried. Nothing falls back once a stream has begun. A 2xx reply that
-// carried no usage the plug-in can read (a stream cut short) is never
-// recorded as $0: the plug-in's upper bound on its tokens is costed at list
-// price (`boundCost`) and the row says so (`usage_source` 'none') until the
-// provider's own record of the call replaces it. When the plug-in could not
+// it comes. Its row is written as the stream begins, at the plug-in's bound
+// on the call, so the budget counts it while it streams, and stays so should
+// the stream never end (the Worker stopped mid-stream), until the provider's
+// own record replaces it; its check is first due long after any stream
+// (ledger.ts OPEN_STREAM_CHECK_AFTER_MS). When the stream ends, or the caller
+// cancels it, which cancels the call at the provider, the same row is
+// updated from the usage its last chunk carried, and its check is due soon
+// after. Nothing falls back once a stream has begun. A reply that carried no
+// usage the plug-in can read (a stream cut short, a generation that failed
+// after it began) is never recorded as $0: the plug-in's upper bound on its
+// tokens is costed at list price (`boundCost`) and the row says so
+// (`usage_source` 'none') until the provider's own record of the call
+// replaces it. A refusal before any generation stays $0. When the plug-in could not
 // bound the output (no cap in the request, and neither a most output for
 // every host of the model nor its context window listed), the row is flagged
 // as not bounded (`output_unbounded`).
@@ -75,7 +81,7 @@ import { readPriceCap } from "../models/price-caps";
 import type { Provider, TokenKind } from "../prices/types";
 import { readBudget } from "./budgets";
 import { readConnection } from "./connections";
-import { monthSpend, nextMonthStart, writeLedgerRow } from "./ledger";
+import { monthSpend, nextMonthStart, OPEN_STREAM_CHECK_AFTER_MS, updateStreamedRow, writeLedgerRow, type LedgerRow } from "./ledger";
 import { recordGrantRefused } from "../providers/revoked";
 import { ProviderRefusal, type Failure, type ModelRequest, type PluginRegistry, type ProviderReply, type Unread, type Usage } from "./plugin";
 
@@ -109,9 +115,10 @@ export type ProxyOutcome =
   // `callId`: the provider's own ID for the call, as the row keeps it.
   | { kind: "answered"; provider: Provider; model: string; fallback: boolean; status: number; body: unknown; usage: Usage; costUsd: number; durationMs: number; callId?: string }
   // A streamed answer, under way: the provider's bytes, untouched, for the
-  // caller, and the call's ledger row, written once the stream ends or the
-  // caller cancels it (`ledgered`, which the caller keeps the Worker alive
-  // for). Nothing falls back once a stream has begun.
+  // caller, and the call's ledger row, written at its bound as the stream
+  // began and updated once the stream ends or the caller cancels it
+  // (`ledgered`, which the caller keeps the Worker alive for). Nothing falls
+  // back once a stream has begun.
   | { kind: "streaming"; provider: Provider; model: string; fallback: boolean; status: number; stream: ReadableStream<Uint8Array>; ledgered: Promise<void>; callId?: string }
   // The provider's own refusal or failure, passed back as it came; `failure`
   // is its status, error name and message, absent when it did not reply.
@@ -289,17 +296,17 @@ async function attempt(
   }
 
   const t0 = Date.now();
-  // The call's ledger row, once what the reply says of its usage is known:
-  // the reply's own usage; or, for a 2xx reply that carried none, the
-  // plug-in's upper bound at list price (boundCost), flagged
-  // (`usage_source` 'none') until the provider's own record of the call
-  // replaces it (src/proxy/checks.ts).
-  const ledger = async (end: { status: number; usage?: Usage; unread?: Unread; callId?: string; streamed: boolean }): Promise<{ usage: Usage; cost: Cost; durationMs: number }> => {
+  // The call's ledger row, from what the reply says of its usage: the
+  // reply's own usage; or, for a reply that carried none, the plug-in's
+  // upper bound at list price (boundCost), flagged (`usage_source` 'none')
+  // until the provider's own record of the call replaces it
+  // (src/proxy/checks.ts).
+  const rowOf = (end: { status: number; usage?: Usage; unread?: Unread; callId?: string; streamed: boolean }) => {
     const durationMs = Date.now() - t0;
     const unread = end.usage ? undefined : end.unread;
     const usage = end.usage ?? unread?.bound ?? NO_USAGE;
     const cost = unread ? boundCost(unread.bound, prices, longPrices, plugin.connect.searchFee?.(model) ?? 0) : costOf(usage, prices, longPrices);
-    await writeLedgerRow(db, {
+    const row: LedgerRow = {
       userId: call.userId,
       at: startedAt,
       task: call.task,
@@ -328,7 +335,12 @@ async function attempt(
       streamed: end.streamed,
       providerCallId: end.callId,
       costedConservatively: cost.conservative,
-    });
+    };
+    return { row, usage, cost, unread };
+  };
+  // What a written row tells the maintainers: each kind costed above its
+  // missing list price, and a reply whose usage was unread.
+  const report = async ({ usage, cost, unread }: ReturnType<typeof rowOf>): Promise<void> => {
     for (const tokenKind of Object.keys(cost.conservative)) {
       const detail =
         `${model} at ${PROVIDER_NAMES[provider]} (${location}) has no ${usage.longPrompt ? "long-prompt " : ""}list price for ${tokenKind}; ` +
@@ -339,7 +351,12 @@ async function attempt(
       const costed = unread.outputBounded ? "as an upper bound" : "as an estimate, its output not bounded";
       console.warn(`usage unread: a ${model} call at ${PROVIDER_NAMES[provider]}: ${unread.why}; costed at list price ${costed} until its record is read`);
     }
-    return { usage, cost, durationMs };
+  };
+  const ledger = async (end: Parameters<typeof rowOf>[0]): Promise<ReturnType<typeof rowOf>> => {
+    const written = rowOf(end);
+    await writeLedgerRow(db, written.row);
+    await report(written);
+    return written;
   };
 
   let reply: ProviderReply | undefined;
@@ -350,19 +367,33 @@ async function attempt(
   }
   if (!reply) {
     const body = { error: `no reply from ${PROVIDER_NAMES[provider]}` };
-    const { durationMs } = await ledger({ status: 0, streamed: false });
+    const { durationMs } = (await ledger({ status: 0, streamed: false })).row;
     return { kind: "provider_error", ...base, status: 0, body, durationMs };
   }
   const { status, body, callId } = reply;
   if (reply.stream && reply.ended && status >= 200 && status < 300) {
-    // A failure after the stream began (OpenRouter's mid-stream error chunk)
-    // is the row's status: the caller already has the 2xx and the stream.
-    const ledgered = reply.ended.then(async (end) => {
-      await ledger({ status: end.error?.status ?? status, usage: end.usage, unread: end.unread, callId: end.callId ?? callId, streamed: true });
+    // The row is written as the stream begins, at the bound on the call
+    // (`usage_source` 'none'), so the budget counts it while it streams and
+    // should the stream never end; its check waits past any stream. The
+    // end updates it in place. A failure after the stream began
+    // (OpenRouter's mid-stream error chunk) is the row's status: the caller
+    // already has the 2xx and the stream.
+    const { stream, ended } = reply;
+    let id: number;
+    try {
+      id = await writeLedgerRow(db, rowOf({ status, unread: reply.unread, callId, streamed: true }).row, new Date(startedAt.getTime() + OPEN_STREAM_CHECK_AFTER_MS));
+    } catch (error) {
+      await stream.cancel().catch(() => undefined);
+      throw error;
+    }
+    const ledgered = ended.then(async (end) => {
+      const settled = rowOf({ status: end.error?.status ?? status, usage: end.usage, unread: end.unread, callId: end.callId ?? callId, streamed: true });
+      await updateStreamedRow(db, id, settled.row);
+      await report(settled);
     });
-    return { kind: "streaming", ...base, status, stream: reply.stream, ledgered, ...(callId ? { callId } : {}) };
+    return { kind: "streaming", ...base, status, stream, ledgered, ...(callId ? { callId } : {}) };
   }
-  const { usage, cost, durationMs } = await ledger({ status, usage: reply.usage, unread: reply.unread, callId, streamed: false });
+  const { usage, cost, row: { durationMs } } = await ledger({ status, usage: reply.usage, unread: reply.unread, callId, streamed: false });
   if (status < 200 || status >= 300) {
     const failure: Failure = { step: "call", status, errorName: reply.error?.name ?? `HTTP ${status}`, message: reply.error?.message ?? "" };
     await recordIfRevoked(failure);
@@ -388,7 +419,7 @@ export type CallOutcome = ProxyOutcome & { fellBackFrom?: ProxyOutcome };
 
 // The outcome of a call whose request asks for no stream (a test call, Try
 // it), which is never `streaming`. Should a stream come anyway, it is
-// cancelled, its ledger row written, and the call refused as a fault.
+// cancelled, its ledger row updated, and the call refused as a fault.
 export async function unstreamed<T extends ProxyOutcome>(outcome: T): Promise<Exclude<T, { kind: "streaming" }>> {
   if (outcome.kind !== "streaming") return outcome as Exclude<T, { kind: "streaming" }>;
   const { stream, ledgered } = outcome as Extract<ProxyOutcome, { kind: "streaming" }>;

@@ -148,6 +148,8 @@ export function recordVerdict(row: RunCall | undefined): Verdict | undefined {
       return { ok: true, text: "The reply had no usage: the row now holds this record's figures." };
     case "differs":
       return { ok: false, text: `Differs: ${differencesText(check.differences ?? {}, "in the row")}.` };
+    case "corrected":
+      return { ok: false, text: `OpenRouter billed more: the row now holds its cost. ${differencesText(check.differences ?? {}, "as first recorded")}.` };
     case "missing":
       return { ok: false, text: "OpenRouter had no record of the call by the last try." };
     case "failed":

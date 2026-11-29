@@ -111,13 +111,20 @@ describe("the caller", () => {
     await expect(plugin.mintCredential({}, { userId: "u1" })).rejects.toThrow(ProviderRefusal);
   });
 
-  it("reads a refusal's own words, and an error inside a 200 as a failure", async () => {
-    const refusing = openrouterPlugin(ENV, memorySecrets(), CATALOG, fakeFetch({ chat: () => Response.json({ error: { code: 402, message: "Insufficient credits" } }, { status: 402 }) }));
-    expect(await refusing.call({ credential: "k", connection: {}, model: "openai/gpt-6-luna", location: "global", request: {} })).toMatchObject({ status: 402, error: { name: "HTTP 402", message: "Insufficient credits" } });
+  it("reads a refusal's own words, keeping no generation ID for it, and an error inside a 200 as a failure whose usage is unread", async () => {
+    const refusing = openrouterPlugin(ENV, memorySecrets(), CATALOG, fakeFetch({ chat: () => Response.json({ error: { code: 402, message: "Insufficient credits" } }, { status: 402, headers: { "x-generation-id": "gen-refused" } }) }));
+    const refusal = await refusing.call({ credential: "k", connection: {}, model: "openai/gpt-6-luna", location: "global", request: {} });
+    expect(refusal).toMatchObject({ status: 402, error: { name: "HTTP 402", message: "Insufficient credits" } });
+    expect(refusal.callId).toBeUndefined();
+    expect(refusal.unread).toBeUndefined();
     const midway = openrouterPlugin(ENV, memorySecrets(), CATALOG, fakeFetch({ chat: () => Response.json({ id: "gen-2", error: { code: 502, message: "Provider returned error" } }) }));
-    const reply = await midway.call({ credential: "k", connection: {}, model: "openai/gpt-6-luna", location: "global", request: {} });
+    const reply = await midway.call({ credential: "k", connection: {}, model: "openai/gpt-6-luna", location: "global", request: { messages: [], max_tokens: 9 } });
     expect(reply).toMatchObject({ status: 502, callId: "gen-2", error: { message: "Provider returned error" } });
     expect(reply.usage).toBeUndefined();
+    expect(reply.unread).toMatchObject({ why: "the generation failed after it began, and the reply carried no usage", bound: { output: 9 }, outputBounded: true });
+    expect(reply.unread!.bound.input).toBeGreaterThan(0);
+    const headerOnly = openrouterPlugin(ENV, memorySecrets(), CATALOG, fakeFetch({ chat: () => Response.json({ error: { code: 502, message: "Provider returned error" } }, { headers: { "x-generation-id": "gen-3" } }) }));
+    expect(await headerOnly.call({ credential: "k", connection: {}, model: "openai/gpt-6-luna", location: "global", request: {} })).toMatchObject({ status: 502, callId: "gen-3" });
   });
 
   it("reads the account's own model list with the user's key", async () => {
@@ -395,7 +402,8 @@ describe("usage honesty: streams, caches and OpenRouter's own record", () => {
     const streams = fakeFetch({ chat: () => new Response(SHAPES.streamedReply.sse, { headers: { "content-type": "text/event-stream", "x-generation-id": "gen-abc123" } }) });
     const plugin = openrouterPlugin(ENV, memorySecrets(), CATALOG, streams);
     const reply = await plugin.call({ credential: ISSUED_KEY, connection: {}, model, location: "global", request: SHAPES.agentStreamRequest.body });
-    expect(reply).toMatchObject({ status: 200, body: undefined, callId: "gen-abc123" });
+    expect(reply).toMatchObject({ status: 200, body: undefined, callId: "gen-abc123", unread: { why: "the stream has not ended" } });
+    expect(reply.unread!.bound.input).toBeGreaterThan(0);
     expect(await new Response(reply.stream).text()).toBe(SHAPES.streamedReply.sse);
     expect(await reply.ended).toMatchObject({ callId: "gen-abc123", usage: { input: 94, cacheWrite1h: 100, output: 2, reportedCostUsd: 0.95 } });
     const bare = fakeFetch({ chat: () => Response.json({ id: "gen-bare", choices: [{ message: { content: "OK" } }] }) });

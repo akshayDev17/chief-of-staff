@@ -335,7 +335,8 @@ Under the month's figure, "Checked against OpenRouter" (`usage-checks.ts`,
 T118; `src/proxy/README.md`, "How token honesty is checked") compares the
 credit OpenRouter drew for the current key since it was made with the app's
 count since then, and this month's calls with OpenRouter's record of each:
-how many agree, differ, wait, have no record or could not be checked; the
+how many agree, differ, were corrected up to OpenRouter's cost (which the
+budget then counts), wait, have no record or could not be checked; the
 replies that gave no usage, still an upper bound at list price (flagged as
 not bounded, an estimate that may be low, when neither the request's cap nor
 the most any of the model's hosts can give nor its context window bounds the

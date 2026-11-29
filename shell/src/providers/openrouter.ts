@@ -671,33 +671,44 @@ export function openrouterPlugin(
       // Both from the request as sent.
       const writes = cacheWriteKind(body);
       // "The generation ID is returned in the `X-Generation-Id` response
-      // header for all endpoints" (the streaming page, read 2026-11-29).
-      const headerId = response.headers.get("x-generation-id") || undefined;
+      // header for all endpoints" (the streaming page, read 2026-11-29). Only
+      // a 2xx reply's is kept: a call refused before it began has no record
+      // to check.
+      const headerId = (response.ok && response.headers.get("x-generation-id")) || undefined;
       // A streamed reply: its bytes go to the caller as they come, and its
-      // usage is read from its last chunk once it ends. A refusal before the
-      // stream begins is plain JSON with its status, read below.
+      // usage is read from its last chunk once it ends; until then, it is
+      // unread, bounded from the request alone. A refusal before the stream
+      // begins is plain JSON with its status, read below.
       if (response.ok && response.body && (response.headers.get("content-type") ?? "").includes("text/event-stream")) {
         const { stream, seen } = passStream(response.body);
-        const ended: Promise<StreamEnd> = seen.then(async (s) => {
+        const bounds = { longPromptFrom, maxOutput: await mostOutput(model) };
+        const ended: Promise<StreamEnd> = seen.then((s) => {
           const usage = s.usage ? usageFromReply({ usage: s.usage }, longPromptFrom, writes) : undefined;
           const callId = headerId ?? s.id;
           const why = s.done ? "the stream ended with no usage" : "the stream was cut before its last chunk";
           return {
             ...(callId ? { callId } : {}),
-            ...(usage ? { usage } : { unread: { why, ...unreadBound(body, s.outputBytes, { longPromptFrom, maxOutput: await mostOutput(model) }) } }),
+            ...(usage ? { usage } : { unread: { why, ...unreadBound(body, s.outputBytes, bounds) } }),
             ...(s.error ? { error: s.error } : {}),
           };
         });
-        return { status: response.status, body: undefined, stream, ended, ...(headerId ? { callId: headerId } : {}) };
+        const unread = { why: "the stream has not ended", ...unreadBound(body, 0, bounds) };
+        return { status: response.status, body: undefined, stream, ended, unread, ...(headerId ? { callId: headerId } : {}) };
       }
       const reply = await readBody(response);
       const callId = typeof (reply as { id?: unknown } | null)?.id === "string" ? ((reply as { id: string }).id) : headerId;
       // A generation that fails after it started answers 200 with an error in
-      // the body ("Otherwise, the returned HTTP response status will be 200").
+      // the body ("Otherwise, the returned HTTP response status will be 200"):
+      // billed for what it used, so a reply with no usage is unread, as a
+      // stream cut short is.
       const bodyError = (reply as { error?: { code?: unknown } } | null)?.error;
       if (response.ok && bodyError && !(reply as { choices?: unknown }).choices) {
         const status = typeof bodyError.code === "number" && bodyError.code >= 400 ? bodyError.code : 502;
-        return { status, body: reply, callId, error: errorFromBody(status, reply) };
+        const usage = usageFromReply(reply, longPromptFrom, writes);
+        const read = usage
+          ? { usage }
+          : { unread: { why: "the generation failed after it began, and the reply carried no usage", ...unreadBound(body, 0, { longPromptFrom, maxOutput: await mostOutput(model) }) } };
+        return { status, body: reply, callId, error: errorFromBody(status, reply), ...read };
       }
       if (!response.ok) return { status: response.status, body: reply, callId, error: errorFromBody(response.status, reply) };
       const usage = usageFromReply(reply, longPromptFrom, writes);

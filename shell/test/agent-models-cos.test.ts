@@ -125,7 +125,7 @@ const rowOf = async () =>
   (await env.DB.prepare(
     `SELECT m.status, m.streamed, m.usage_source, m.input_tokens, m.cached_input_tokens, m.cache_write_tokens, m.cache_write_1h_tokens,
        m.output_tokens, m.reasoning_tokens, m.cost_usd, m.cost_source, m.provider_call_id, c.state, c.next_at
-     FROM model_calls m LEFT JOIN model_call_checks c ON c.call_id = m.id WHERE m.user_id = ?`,
+     FROM model_calls m LEFT JOIN model_call_checks c ON c.call_id = m.id WHERE m.user_id = ? ORDER BY m.id`,
   ).bind(userId).all<Record<string, unknown>>()).results;
 
 describe("models.cos: streamed calls (T118)", () => {
@@ -134,8 +134,10 @@ describe("models.cos: streamed calls (T118)", () => {
     const response = await ask(SHAPES.agentStreamRequest.body);
     expect(response.status).toBe(200);
     expect(response.headers.get("content-type")).toBe("text/event-stream");
-    // Nothing is written before the stream ends.
-    expect(await rowOf()).toEqual([]);
+    // The row is written as the stream begins, at its bound, never $0.
+    const [open] = await rowOf();
+    expect(open).toMatchObject({ status: 200, streamed: 1, usage_source: "none", cost_source: "list_price", provider_call_id: null, state: null });
+    expect(open!.cost_usd as number).toBeGreaterThan(0);
     expect(await response.text()).toBe(SHAPES.streamedReply.sse);
     await Promise.all(pending);
     const sent = chatSent()[0]!.body as Record<string, unknown>;
@@ -202,8 +204,22 @@ describe("models.cos: streamed calls (T118)", () => {
     expect(await response.text()).toContain("Provider disconnected unexpectedly");
     await Promise.all(pending);
     const [row] = await rowOf();
-    expect(row).toMatchObject({ status: 502, streamed: 1, usage_source: "none", provider_call_id: "cmpl-abc123" });
+    expect(row).toMatchObject({ status: 502, streamed: 1, usage_source: "none", provider_call_id: "cmpl-abc123", state: "pending" });
     expect(row!.cost_usd as number).toBeGreaterThan(0);
+  });
+
+  it("bounds an unstreamed reply whose generation failed after it began, never $0, and checks it; a refusal before any generation stays $0 with no ID", async () => {
+    fetcher = fakeFetch({
+      chat: (s: Sent) =>
+        (s.body as { model: string }).model === main.model
+          ? Response.json({ id: "gen-fail-1", error: { code: 502, message: "Provider returned error" } }, { headers: { "x-generation-id": "gen-fail-1" } })
+          : Response.json({ error: { code: 429, message: "Rate limited" } }, { status: 429, headers: { "x-generation-id": "gen-refused-1" } }),
+    });
+    await ask(question);
+    const rows = await rowOf();
+    expect(rows[0]).toMatchObject({ status: 502, streamed: 0, usage_source: "none", cost_source: "list_price", provider_call_id: "gen-fail-1", state: "pending" });
+    expect(rows[0]!.cost_usd as number).toBeGreaterThan(0);
+    for (const refusal of rows.slice(1)) expect(refusal).toMatchObject({ status: 429, usage_source: "reply", cost_usd: 0, provider_call_id: null, state: null });
   });
 
   it("writes the row from an unstreamed reply as before, now with its reasoning tokens", async () => {

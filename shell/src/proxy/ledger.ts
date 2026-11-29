@@ -49,9 +49,17 @@ export interface LedgerRow {
 // generation's record is written.
 export const FIRST_CHECK_AFTER_MS = 30_000;
 
+// A streamed call's row is written when its stream begins, its check first
+// due this long after: long past any stream, so the check never fills a row
+// whose stream is still open, and still tried for a stream that never ends
+// (the Worker stopped mid-stream). Its end moves the check to
+// FIRST_CHECK_AFTER_MS after the end (updateStreamedRow).
+export const OPEN_STREAM_CHECK_AFTER_MS = 3_600_000;
+
 // The call's row and, when it has the provider's ID for the call, its
-// pending check (model_call_checks), in one batch.
-export async function writeLedgerRow(db: D1Database, r: LedgerRow): Promise<void> {
+// pending check (model_call_checks), first due at `firstCheckAt`, in one
+// batch. Returns the row's id.
+export async function writeLedgerRow(db: D1Database, r: LedgerRow, firstCheckAt = new Date(r.at.getTime() + r.durationMs + FIRST_CHECK_AFTER_MS)): Promise<number> {
   const insert = db
     .prepare(
       `INSERT INTO model_calls (user_id, at, task, site, company, run_id, provider, model, region, tier, plugin_version, status,
@@ -64,20 +72,54 @@ export async function writeLedgerRow(db: D1Database, r: LedgerRow): Promise<void
       r.userId, r.at.toISOString(), r.task, r.site, r.company ?? null, r.runId ?? null, r.provider, r.model, r.region,
       r.tier ?? null, r.pluginVersion, r.status, r.fallbackReason ? 1 : 0, r.fallbackReason ?? null, r.inputTokens,
       r.cachedInputTokens, r.cacheWriteTokens, r.cacheWrite1hTokens, r.outputTokens, r.longPrompt ? 1 : 0, r.durationMs,
-      r.costUsd, Object.keys(r.costedConservatively).length ? JSON.stringify(r.costedConservatively) : null, r.costSource,
+      r.costUsd, costedConservativelyText(r), r.costSource,
       r.providerCallId ?? null, r.reasoningTokens, r.streamed ? 1 : 0, r.usageSource,
       r.outputUnbounded ? 1 : 0,
     );
+  if (!r.providerCallId) return (await insert.run()).meta.last_row_id;
+  const [inserted] = await db.batch([
+    insert,
+    db.prepare("INSERT INTO model_call_checks (call_id, user_id, state, next_at) VALUES (last_insert_rowid(), ?, 'pending', ?)").bind(r.userId, firstCheckAt.toISOString()),
+  ]);
+  return inserted!.meta.last_row_id;
+}
+
+// A streamed call's row, written when its stream began, once the stream has
+// ended: in place, never a second row. It takes what the end gave (the last
+// chunk's usage, or the bound on what the stream carried) and the provider's
+// ID where only the stream carried it; the call's check, written now if the
+// row had none, is first due FIRST_CHECK_AFTER_MS after the end. A row the
+// check has already filled from the provider's record is left as it is.
+export async function updateStreamedRow(db: D1Database, id: number, r: LedgerRow): Promise<void> {
+  const update = db
+    .prepare(
+      `UPDATE model_calls SET status = ?, input_tokens = ?, cached_input_tokens = ?, cache_write_tokens = ?, cache_write_1h_tokens = ?,
+         output_tokens = ?, reasoning_tokens = ?, long_prompt = ?, duration_ms = ?, cost_usd = ?, costed_conservatively = ?, cost_source = ?,
+         usage_source = ?, output_unbounded = ?, provider_call_id = coalesce(provider_call_id, ?)
+       WHERE id = ? AND usage_source = 'none'`,
+    )
+    .bind(
+      r.status, r.inputTokens, r.cachedInputTokens, r.cacheWriteTokens, r.cacheWrite1hTokens, r.outputTokens, r.reasoningTokens,
+      r.longPrompt ? 1 : 0, r.durationMs, r.costUsd, costedConservativelyText(r), r.costSource, r.usageSource, r.outputUnbounded ? 1 : 0,
+      r.providerCallId ?? null, id,
+    );
   if (!r.providerCallId) {
-    await insert.run();
+    await update.run();
     return;
   }
   const firstCheck = new Date(r.at.getTime() + r.durationMs + FIRST_CHECK_AFTER_MS).toISOString();
   await db.batch([
-    insert,
-    db.prepare("INSERT INTO model_call_checks (call_id, user_id, state, next_at) VALUES (last_insert_rowid(), ?, 'pending', ?)").bind(r.userId, firstCheck),
+    update,
+    db
+      .prepare(
+        `INSERT INTO model_call_checks (call_id, user_id, state, next_at) VALUES (?1, ?2, 'pending', ?3)
+         ON CONFLICT (call_id) DO UPDATE SET next_at = excluded.next_at WHERE model_call_checks.state = 'pending'`,
+      )
+      .bind(id, r.userId, firstCheck),
   ]);
 }
+
+const costedConservativelyText = (r: LedgerRow): string | null => (Object.keys(r.costedConservatively).length ? JSON.stringify(r.costedConservatively) : null);
 
 // Months run in UTC: spend counts from 00:00 UTC on the 1st.
 export const monthStart = (now: Date): Date => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));

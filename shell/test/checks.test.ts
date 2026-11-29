@@ -9,8 +9,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { setBudget } from "../src/proxy/budgets";
 import { compareWithRecord, checkDueCalls, COST_ROUNDING_USD, readKeySpend, readMonthChecks, RETRY_AFTER_MS } from "../src/proxy/checks";
 import { deleteConnection, writeConnection } from "../src/proxy/connections";
-import { FIRST_CHECK_AFTER_MS, monthSpend } from "../src/proxy/ledger";
-import { ProviderRefusal, type CallRecord } from "../src/proxy/plugin";
+import { FIRST_CHECK_AFTER_MS, monthSpend, OPEN_STREAM_CHECK_AFTER_MS } from "../src/proxy/ledger";
+import { ProviderRefusal, type CallRecord, type StreamEnd } from "../src/proxy/plugin";
 import { boundCost, callModel, modelPrices, type ModelCall } from "../src/proxy/proxy";
 import { ok, seedPrices, testPlugin, userFor, type TestPlugin } from "./test-plugin";
 
@@ -117,17 +117,38 @@ describe("a call's check against the provider's own record", () => {
 
   it("differs on any figure, keeping both sides, and within OpenRouter's rounding a cost still agrees", async () => {
     openrouter.replies.push({ ...ok(REPLY), callId: "gen-1" });
-    openrouter.records["gen-1"] = { ...AGREEING, promptTokens: 7400, costUsd: 0.0131 };
+    openrouter.records["gen-1"] = { ...AGREEING, promptTokens: 7400, costUsd: 0.0115 };
     await callModel(env.DB, { openrouter }, call(), () => NOW);
     expect((await tick(at(60_000))).states).toEqual({ differs: 1 });
     const [check] = await checkRow();
-    expect(JSON.parse(check!.differences as string)).toEqual({ prompt_tokens: [7500, 7400], cost_usd: [0.0123, 0.0131] });
+    expect(JSON.parse(check!.differences as string)).toEqual({ prompt_tokens: [7500, 7400], cost_usd: [0.0123, 0.0115] });
+    // OpenRouter's cost below the row's leaves the row as it was.
+    expect(await callRow()).toEqual([expect.objectContaining({ cost_usd: 0.0123, cost_source: "reported" })]);
     const month = await readMonthChecks(env.DB, userId, at(60_000));
     expect(month.calls).toEqual({ differs: 1 });
-    expect(month.attention).toEqual([expect.objectContaining({ task: "fill", model: "test-sonnet", callId: "gen-1", state: "differs", differences: { prompt_tokens: [7500, 7400], cost_usd: [0.0123, 0.0131] } })]);
+    expect(month.attention).toEqual([expect.objectContaining({ task: "fill", model: "test-sonnet", callId: "gen-1", state: "differs", differences: { prompt_tokens: [7500, 7400], cost_usd: [0.0123, 0.0115] } })]);
     const row = { inputTokens: 2000, cachedInputTokens: 5000, cacheWriteTokens: 0, cacheWrite1hTokens: 500, outputTokens: 400, reasoningTokens: 120, costUsd: 0.0123 };
     expect(compareWithRecord(row, { ...AGREEING, costUsd: 0.0123 + COST_ROUNDING_USD * 0.9 })).toEqual({});
     expect(compareWithRecord(row, { ...AGREEING, costUsd: 0.0123 + COST_ROUNDING_USD * 1.1 })).toHaveProperty("cost_usd");
+  });
+
+  it("takes OpenRouter's cost when it billed more than the row holds, so the budget follows the bill, and shows the row as corrected", async () => {
+    openrouter.replies.push({ ...ok({ ...REPLY, reportedCostUsd: undefined }), callId: "gen-1" });
+    await callModel(env.DB, { openrouter }, call(), () => NOW);
+    const [listed] = await callRow();
+    expect(listed).toMatchObject({ cost_source: "list_price" });
+    const counted = listed!.cost_usd as number;
+    openrouter.records["gen-1"] = { ...AGREEING, costUsd: counted + 0.001 };
+    expect((await tick(at(60_000))).states).toEqual({ corrected: 1 });
+    expect(await callRow()).toEqual([expect.objectContaining({ cost_usd: counted + 0.001, cost_source: "reported", costed_conservatively: null, usage_source: "reply" })]);
+    expect(await monthSpend(env.DB, userId, "openrouter", NOW)).toBe(counted + 0.001);
+    const [check] = await checkRow();
+    expect(check).toMatchObject({ state: "corrected", next_at: null, cost_usd: counted + 0.001 });
+    expect(JSON.parse(check!.differences as string)).toEqual({ cost_usd: [counted, counted + 0.001] });
+    const month = await readMonthChecks(env.DB, userId, at(60_000));
+    expect(month.calls).toEqual({ corrected: 1 });
+    expect(month.attention).toEqual([expect.objectContaining({ callId: "gen-1", state: "corrected", costUsd: counted + 0.001, differences: { cost_usd: [counted, counted + 0.001] } })]);
+    expect(await tick(at(3_600_000))).toEqual({ checked: 0, states: {} });
   });
 
   it("tries again while the provider has no record yet, then ends missing after the last try", async () => {
@@ -232,6 +253,40 @@ describe("a call's check against the provider's own record", () => {
     expect(await monthSpend(env.DB, userId, "openrouter", NOW)).toBe(0.021_525);
     month = await readMonthChecks(env.DB, userId, at(60_000));
     expect(month).toEqual({ calls: { filled: 1 }, estimated: { calls: 0, usd: 0, unbounded: 0 }, attention: [] });
+  });
+});
+
+describe("a streamed call's row", () => {
+  const OPEN = { why: "the stream has not ended", bound: { input: 30_000, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 1200, longPrompt: false }, outputBounded: true };
+  const RECORD: CallRecord = { promptTokens: 7_000, completionTokens: 35, cachedTokens: 0, reasoningTokens: 0, costUsd: 0.021_525, streamed: true, cancelled: true };
+
+  it("stays at its bound, counted in the budget, when the Worker stops mid-stream, and is filled from the provider's record once past any stream", async () => {
+    // The stream never ends: the isolate running it is gone.
+    openrouter.replies.push({ status: 200, body: undefined, stream: new ReadableStream(), ended: new Promise(() => {}), unread: OPEN, callId: "gen-open" });
+    openrouter.records["gen-open"] = RECORD;
+    await callModel(env.DB, { openrouter }, call(), () => NOW);
+    const { short, long } = await modelPrices(env.DB, sonnet);
+    const estimate = boundCost(OPEN.bound, short, long).usd;
+    expect(await callRow()).toEqual([expect.objectContaining({ streamed: 1, usage_source: "none", cost_source: "list_price", cost_usd: estimate })]);
+    expect(await monthSpend(env.DB, userId, "openrouter", NOW)).toBeCloseTo(estimate, 12);
+    expect((await readMonthChecks(env.DB, userId, NOW)).attention).toEqual([expect.objectContaining({ state: "pending", estimated: true, callId: "gen-open" })]);
+    // Never checked while its stream may still be open.
+    expect(await tick(at(OPEN_STREAM_CHECK_AFTER_MS - 1_000))).toEqual({ checked: 0, states: {} });
+    expect(openrouter.recordReads).toEqual([]);
+    expect((await tick(at(OPEN_STREAM_CHECK_AFTER_MS))).states).toEqual({ filled: 1 });
+    expect(await callRow()).toEqual([expect.objectContaining({ usage_source: "generation", cost_source: "reported", cost_usd: 0.021_525, input_tokens: 7_000, output_tokens: 35 })]);
+    expect(await monthSpend(env.DB, userId, "openrouter", NOW)).toBe(0.021_525);
+  });
+
+  it("is one row, updated in place when its stream ends, and checked soon after the end", async () => {
+    let end!: (e: StreamEnd) => void;
+    openrouter.replies.push({ status: 200, body: undefined, stream: new ReadableStream(), ended: new Promise<StreamEnd>((resolve) => (end = resolve)), unread: OPEN, callId: "gen-1" });
+    openrouter.records["gen-1"] = AGREEING;
+    const outcome = await callModel(env.DB, { openrouter }, call(), () => NOW);
+    end({ callId: "gen-1", usage: { cacheWrite: 0, longPrompt: false, ...REPLY } });
+    await (outcome as Extract<typeof outcome, { kind: "streaming" }>).ledgered;
+    expect(await callRow()).toEqual([expect.objectContaining({ streamed: 1, usage_source: "reply", cost_usd: 0.0123, input_tokens: 2000, output_tokens: 400 })]);
+    expect((await tick(at(60_000))).states).toEqual({ agrees: 1 });
   });
 });
 

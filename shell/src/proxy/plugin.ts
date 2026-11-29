@@ -71,9 +71,13 @@ export interface StreamEnd {
 export interface ProviderReply {
   status: number;
   body: unknown;
-  // Present when the provider answered and reported its usage (status 2xx).
+  // Present when the provider answered and reported its usage (status 2xx,
+  // or a generation that failed after it began).
   usage?: Usage;
-  // A 2xx reply that reported no usage the plug-in can read.
+  // A reply the provider answered that reported no usage the plug-in can
+  // read: a 2xx reply, or a generation that failed after it began (its
+  // status the error's). A streamed reply always carries one, its bound
+  // from the request alone, which its row holds until the stream ends.
   unread?: Unread;
   // A streamed 2xx reply: the provider's bytes, untouched, for the caller
   // (`body` is then undefined), and how the stream ended, once it has. The

@@ -116,7 +116,7 @@ export interface ModelsDeps {
   plugins: () => Promise<PluginRegistry>;
   now?: () => Date;
   // Keeps the Worker alive for work after the reply (a streamed call's
-  // ledger row): the entrypoint's ctx.waitUntil.
+  // ledger row, updated once its stream ends): the entrypoint's ctx.waitUntil.
   waitUntil: (work: Promise<unknown>) => void;
 }
 
@@ -132,7 +132,7 @@ export async function answerModels(request: Request, props: CosProps, deps: Mode
   const request_ = Object.fromEntries(Object.entries(body).filter(([k]) => !STEERING.includes(k)));
   const outcome = await callTask(deps.db, await deps.plugins(), { userId: props.user, task: task.id, runId: props.run, request: () => request_ }, deps.now);
   if (outcome.kind === "streaming") {
-    deps.waitUntil(outcome.ledgered.catch((e: unknown) => console.error(`models.cos: a streamed call's ledger row was not written: ${e instanceof Error ? e.message : String(e)}`)));
+    deps.waitUntil(outcome.ledgered.catch((e: unknown) => console.error(`models.cos: a streamed call's ledger row was not updated from its end, so it stays at its bound: ${e instanceof Error ? e.message : String(e)}`)));
   }
   return modelsReply(outcome);
 }
