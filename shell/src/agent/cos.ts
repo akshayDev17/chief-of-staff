@@ -30,7 +30,9 @@
 // models.cos makes itself (refusedByModelsCos) writes no row; a refusal
 // from OpenRouter writes one and passes OpenRouter's own error through,
 // except where it refused every model the task has saved for the user's
-// settings there: that reply is models.cos's own `models_blocked` (403),
+// settings there. That reply, and the refusal for a task whose every saved
+// model those settings leave out (no call made), is models.cos's own
+// `models_blocked` (403),
 // saying "Both models for <task> are blocked by your OpenRouter settings",
 // which the step fails with at once (src/objects/run.ts).
 //
@@ -54,7 +56,7 @@
 // refuses with 503 and says which is missing.
 
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { callTask, taskById } from "../models/tasks";
+import { callTask, taskById, type TaskOutcome } from "../models/tasks";
 import { TASK_MODELS_PATH } from "../paths";
 import type { PluginRegistry } from "../proxy/plugin";
 import type { CallOutcome, Refusal } from "../proxy/proxy";
@@ -109,17 +111,20 @@ const REFUSAL_STATUS: Record<Refusal, number> = {
 // The refusals models.cos makes itself, by their error `type`: each comes
 // before any call reaches a provider, so none writes a ledger row.
 const REQUEST_REFUSALS: readonly string[] = ["not_found", "no_user", "bad_request", "no_such_task", "no_model"];
+// models_blocked is not among them: it has rows when the provider refused
+// the saved models, and none when the allowed list left them all out.
 export const refusedByModelsCos = (type: string | undefined): boolean =>
   type !== undefined && (Object.hasOwn(REFUSAL_STATUS, type) || REQUEST_REFUSALS.includes(type));
 
 // Every model a task has saved is blocked by the user's settings at the
-// provider, and the provider refused them (models/tasks.ts callTask): the
-// step stops at once with the reason (the owner, 2026-11-29). OpenRouter's
+// provider: the provider refused them, or the user's allowed list leaves
+// them out (models/tasks.ts callTask). The step stops at once with the
+// reason (the owner, 2026-11-29). OpenRouter's
 // own errors stay in the ledger rows; the image never retries a call.
 export const MODELS_BLOCKED = "models_blocked";
 
-export function modelsReply(outcome: (CallOutcome & { blocked?: string }) | { kind: "no_model"; detail: string }): Response {
-  if (outcome.kind !== "no_model" && outcome.blocked) {
+export function modelsReply(outcome: TaskOutcome): Response {
+  if (outcome.blocked) {
     return refuse(403, MODELS_BLOCKED, `${MODELS_BLOCKED}: ${outcome.blocked}. Choose another model for it on Models › Setup › Model for each task (${TASK_MODELS_PATH}).`);
   }
   switch (outcome.kind) {

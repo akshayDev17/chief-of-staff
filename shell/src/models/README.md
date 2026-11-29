@@ -276,10 +276,12 @@ allowed list once, inside that call, so the row and Ready say so. When every
 model the task has saved is blocked so (refused, or left out of the list),
 nothing else is tried: `callTask` returns the notice ("Both models for
 <task> are blocked by your OpenRouter settings"), models.cos answers it as
-its own `models_blocked` (403), the step fails at once, a delivery is not
-retried by itself (`objects/run.ts`), and the run pages show the notice with
-Choose another (`readBlockedNotice`). Until a proposal is accepted or a model chosen, a task has
-none, and `callTask` refuses it (`no_model`), saying to choose a model for it
+its own `models_blocked` (403), the step fails at once with `models_blocked`
+and the notice alone as its Detail (the failure's kind and any wrapper the
+image's model client put round the notice are dropped, `stepFailure`), the run
+ends `failed`, a delivery is not retried by itself (`objects/run.ts`), and the
+run pages show the notice with Choose another (`readBlockedNotice`). Until a
+proposal is accepted or a model chosen, a task has none, and `callTask` refuses it (`no_model`), saying to choose a model for it
 on Model for each task; so does a task whose saved main model and fallback
 the provider both no longer offers, saying to choose another. Every query is
 scoped to the signed-in user.

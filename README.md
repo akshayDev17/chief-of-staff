@@ -334,7 +334,7 @@ tag stays kept, so a run that started on it still resumes on it.
 image release after it points new runs at the new tag) sets `retired_at` on
 every kept tag that is neither the current one, nor the previous one (a
 rollback's target), nor one an unfinished run uses: each `Run` object writes
-its run and tag to D1's `agent_runs` when it begins and marks it finished
+its run and tag to D1's `agent_runs` when it begins and marks it ended
 when it ends (migration 0021), since a parked run resumes on the tag it
 started on (T22). Every wait has a timeout, the longest three weeks, so a
 tag is retired at most that long after it stops being the newest. A retired

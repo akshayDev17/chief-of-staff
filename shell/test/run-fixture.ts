@@ -6,7 +6,7 @@
 // its state reach `agent` too, named by their path.
 
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import { runObjectName, type Run, type RunRecord, type RunStart, type RunStepRecord } from "../src/objects/run";
+import { isOver, runObjectName, type Run, type RunRecord, type RunStart, type RunStepRecord } from "../src/objects/run";
 import { fakeContainer, IMAGE_MAP } from "./fake-container";
 
 export const USER = "6f1c2a7e-0d4b-4f6e-9a51-3b2c1d0e9f87";
@@ -49,6 +49,10 @@ export async function settle(stub: DurableObjectStub<Run>, done: (record: RunRec
 
 export const parked = (stub: DurableObjectStub<Run>, steps = 1) => settle(stub, (r, s) => r.state === "parked" && s.length >= steps);
 export const finished = (stub: DurableObjectStub<Run>) => settle(stub, (r) => r.state === "finished");
+// The run ended because a step failed.
+export const failed = (stub: DurableObjectStub<Run>) => settle(stub, (r) => r.state === "failed");
+// The run ended, either way.
+export const ended = (stub: DurableObjectStub<Run>) => settle(stub, (r) => isOver(r.state));
 
 // What the image's tools send to sessions.cos.
 const call = async (run: Run, method: string, path: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }> => {

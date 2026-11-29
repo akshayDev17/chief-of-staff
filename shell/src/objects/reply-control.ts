@@ -33,7 +33,7 @@ import { readBlockedNotice } from "../models/tasks";
 import { REPLY_CONTROL_PATH, TASK_MODELS_PATH } from "../paths";
 import { CONTROLS_CSS, esc, PAGE_CSS } from "../prices/page";
 import type { Chief, RunListing } from "./chief";
-import { MIN_WAIT_TIMEOUT_SECONDS, RUN_STEPS, runObjectName, type Run, type RunMove, type RunRecord, type RunStepRecord } from "./run";
+import { isOver, MIN_WAIT_TIMEOUT_SECONDS, RUN_STEPS, runObjectName, type Run, type RunMove, type RunRecord, type RunStepRecord } from "./run";
 import type { AppliedStep } from "./storage";
 import { HOLD_SECONDS, LONGEST_WAIT_SECONDS, WAIT_POLICIES, type WaitRecord } from "./waits";
 
@@ -413,6 +413,8 @@ function renderRun(view: RunView, addresses: string[]): string {
   const status =
     blocked
       ? banner(blocked, "warn", "alert")
+      : record.state === "failed"
+      ? banner(`Failed: its last step failed${lastStep?.detail ? `: ${esc(lastStep.detail)}` : ""}.`, "warn")
       : record.state === "finished"
       ? banner(`Finished${lastStep?.outcome === "failed" ? `, its last step failed: ${esc(lastStep.detail ?? "")}` : lastStep?.detail ? `, saying: “${esc(lastStep.detail)}”` : ""}.`, lastStep?.outcome === "failed" ? "warn" : "ok")
       : record.state === "running"
@@ -432,7 +434,7 @@ function renderRun(view: RunView, addresses: string[]): string {
     })
     .join("");
   const stuck = waits
-    .filter((w) => record.state !== "finished" && w.state !== "open" && w.state !== "ended" && !w.deliveredAt && !w.nextDeliveryAt)
+    .filter((w) => !isOver(record.state) && w.state !== "open" && w.state !== "ended" && !w.deliveredAt && !w.nextDeliveryAt)
     .map(
       (w) =>
         `${blocked && blockedNoticeHtml(w.lastError) ? "" : banner(`Delivering ${esc(w.name)}'s result failed ${w.failedDeliveries} times: ${esc(w.lastError ?? "")}`, "warn", "alert")}<form method="post"><input type="hidden" name="action" value="deliver-again"><input type="hidden" name="run" value="${esc(runId)}"><input type="hidden" name="call" value="${esc(w.callId)}"><button type="submit" class="btn">Deliver again</button></form>`,
@@ -443,7 +445,7 @@ function renderRun(view: RunView, addresses: string[]): string {
   const waitRows = waits
     .map(
       (w) =>
-        `<tr><td data-l="Tool" class="mono nowrap">${esc(w.name)}</td><td data-l="What">${waitSummary(w)}</td><td data-l="Opened">${when(w.openedAt)}</td><td data-l="Gives up">${when(w.timeoutAt)}, then ${nextStep(w.nextStep)}</td><td data-l="State">${waitState(w, record.state === "finished")}</td><td data-l="Result">${result(w.result)}</td></tr>`,
+        `<tr><td data-l="Tool" class="mono nowrap">${esc(w.name)}</td><td data-l="What">${waitSummary(w)}</td><td data-l="Opened">${when(w.openedAt)}</td><td data-l="Gives up">${when(w.timeoutAt)}, then ${nextStep(w.nextStep)}</td><td data-l="State">${waitState(w, isOver(record.state))}</td><td data-l="Result">${result(w.result)}</td></tr>`,
     )
     .join("");
   const stepRows = steps

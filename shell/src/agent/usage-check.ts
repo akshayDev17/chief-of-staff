@@ -35,7 +35,7 @@ import { CONTROLS_CSS, esc, PAGE_CSS } from "../prices/page";
 import { COST_ROUNDING_USD, readRunCalls, type RunCall } from "../proxy/checks";
 import type { PluginRegistry } from "../proxy/plugin";
 import { differencesText, exactUsd } from "../models/usage-checks";
-import { refusedByModelsCos } from "./cos";
+import { MODELS_BLOCKED, refusedByModelsCos } from "./cos";
 import { NoImageReleased, startAgentRun } from "./start-run";
 
 export const USAGE_CHECK_RUN = "usage_check";
@@ -119,7 +119,12 @@ export type Verdict = { ok: boolean; text: string };
 // (ADK's reading gives no cost), or, for a reply with no usage, that the row
 // is never $0 and names where its figures came from.
 export function replyVerdict(reply: ReplyCall | undefined, row: RunCall | undefined): Verdict {
-  if (!row) return refusedByModelsCos(reply?.error_type) ? { ok: true, text: "Refused before OpenRouter: no row, as for every refusal the proxy makes itself." } : { ok: false, text: "The app wrote no row for this call." };
+  if (!row) {
+    if (refusedByModelsCos(reply?.error_type)) return { ok: true, text: "Refused before OpenRouter: no row, as for every refusal the proxy makes itself." };
+    // Every saved model left out of the user's allowed list: no call was made.
+    if (reply?.error_type === MODELS_BLOCKED) return { ok: true, text: "Blocked by your OpenRouter settings before any call: no row." };
+    return { ok: false, text: "The app wrote no row for this call." };
+  }
   if (!reply) return { ok: false, text: "The agent reported no such call." };
   if (!reply.usage && row.status >= 400 && row.usageSource === "reply" && row.row.costUsd === 0) {
     return { ok: true, text: `Refused by OpenRouter (status ${row.status}) before it began: the row holds $0 and no generation ID.` };

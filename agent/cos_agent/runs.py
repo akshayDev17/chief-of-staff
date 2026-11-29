@@ -21,6 +21,7 @@ sends nothing until it ends. Only the finished events are stored
 run's record and its outcome are the same either way.
 """
 
+import re
 from collections.abc import Callable
 
 import httpx
@@ -61,6 +62,19 @@ def _reply(info: Info, **fields) -> RunReply:
 
 def failed(info: Info, kind: str, message: str) -> RunReply:
     return _reply(info, outcome="failed", error=Failure(kind=kind, message=message))
+
+
+# LiteLLM's openai provider raises models.cos's error message behind its own
+# words, by the reply's status: "litellm.APIError: APIError: OpenAIException -
+# <message>", "litellm.BadRequestError: OpenAIException - <message>" (LiteLLM
+# 1.106.2); the error's body is not kept. A LiteLLM upgrade re-checks it
+# (tests/test_model_tools.py makes the call through the real LiteLLM connector).
+_LITELLM_WRAPPER = re.compile(r"^litellm\.\w+: (?:\w+: )?OpenAIException - ")
+
+
+def models_cos_words(message: str) -> str:
+    """models.cos's own error message, without LiteLLM's words around it."""
+    return _LITELLM_WRAPPER.sub("", message, count=1)
 
 
 def _long_running_calls(event: Event) -> list[Waiting]:
@@ -106,7 +120,7 @@ async def run_step(
         return await _step(request, client, info, make_agent)
     except openai.APIError as e:
         # models.cos's own words: why the shell refused or failed the call.
-        return failed(info, "model_refused", str(getattr(e, "message", e))[:500])
+        return failed(info, "model_refused", models_cos_words(str(getattr(e, "message", e)))[:500])
     except Exception as e:
         return failed(info, "agent_error", f"{type(e).__name__}: {e}"[:500])
 

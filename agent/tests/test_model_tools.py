@@ -82,3 +82,45 @@ def test_a_call_with_the_agents_tools_goes_through_litellm_and_the_run_parks_on_
     assert len(ASKED) == 1
     assert ASKED[0]["model"] == "match" and ASKED[0]["stream"] is True
     assert [t["function"]["name"] for t in ASKED[0]["tools"]] == ["ask_owner"]
+
+
+BLOCKED = "models_blocked: Both models for Matching questions are blocked by your OpenRouter settings. Choose another model for it on Models › Setup › Model for each task (/chief-of-staff/models/setup/tasks)."
+
+
+def refusing_models_cos(status: int, error_type: str):
+    """models.cos refusing every call in its own OpenAI error shape (shell/src/agent/cos.ts refuse)."""
+
+    class Refusing(BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            data = json.dumps({"error": {"message": BLOCKED, "type": error_type, "code": status}}).encode()
+            self.send_response(status)
+            self.send_header("content-type", "application/json")
+            self.send_header("content-length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, *args):
+            pass
+
+    return Refusing
+
+
+def test_a_refusal_from_models_cos_through_litellm_ends_the_step_with_models_cos_words_alone():
+    # Each status LiteLLM wraps under its own exception's name.
+    for status in (400, 402, 403, 409, 429, 502):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), refusing_models_cos(status, "models_blocked"))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            model = LiteLlm(model="openai/match", api_base=f"http://127.0.0.1:{server.server_address[1]}/v1", api_key=NO_KEY, **NO_RETRIES, **NO_MCP)
+            start = RunRequest.model_validate({"seam": 1, "run": {"id": "run-1", "user": "user-1", "type": "proof"}, "start": {"text": 'A form asks: "Notice period?"'}})
+
+            async def go():
+                async with FakeSessionStore().client() as client:
+                    return await run_step(start, client, INFO, {"proof": lambda c: make_proof_agent(c, model)})
+
+            reply = asyncio.run(go())
+        finally:
+            server.shutdown()
+        assert reply.outcome == "failed", reply
+        assert (reply.error.kind, reply.error.message) == ("model_refused", BLOCKED), status
