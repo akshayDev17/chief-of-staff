@@ -9,8 +9,9 @@
 # and the same commit: when TAG already names GITHUB_SHA the release is
 # already recorded, so its notes are brought up to date (or the release is
 # created on the existing tag) and the step succeeds. When TAG names a
-# different commit (or is not a plain commit ref) it fails, naming both. `make release-deploy-check` runs
-# this with a stand-in for gh (scripts/check-release-record.mjs).
+# different commit (or is not a plain commit ref) it fails, naming both.
+# `make release-deploy-check` runs this with a stand-in for gh
+# (scripts/check-release-record.mjs).
 set -euo pipefail
 
 notes="${1:?release-record: name the release notes file}"
