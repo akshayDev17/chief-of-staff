@@ -87,19 +87,15 @@ the same rates, and the gap, the meter minus Cloudflare.
   each release passes from the production environment's
   `CLOUDFLARE_ACCOUNT_ID`. The token is sent only in the read's
   Authorization header. A failed read is one of a few short codes, never a
-  message from Cloudflare or the runtime, so no page, log, stored row or
-  route carries the token (`test/cloudflare-usage.test.ts`).
-- **The stored read.** One row a month in `cloudflare_usage_reads`
-  (migration 0022). A view reads the row; when it is missing or older than
-  ten minutes, the view reads Cloudflare once (five-second limit) and
-  stores the result. A failure keeps the month's last good figures, shown
-  with when they were read and a short note; with none, the page says the
-  figures could not be read and to compare on the dashboard. Never an
-  error page.
-- **Its cost.** At most one GraphQL query, one D1 write and one subrequest
-  per ten minutes of viewing, and nothing when no one views the page.
-  Cloudflare's GraphQL docs list a quota (300 queries per five minutes) and
-  no price for the API (a docs figure: the limits page, read 2026-11-29).
+  message from Cloudflare or the runtime, so no page, log or route carries
+  the token (`test/cloudflare-usage.test.ts`).
+- **The live read.** Each view reads Cloudflare once (five-second limit)
+  and stores nothing. A failed read is a short note saying the figures
+  could not be read and to compare on the dashboard. Never an error page.
+- **Its cost.** One GraphQL query and one subrequest per view, no D1
+  write, and nothing when no one views the page. Cloudflare's GraphQL docs
+  list a quota (300 queries per five minutes) and no price for the API (a
+  docs figure: the limits page, read 2026-11-29).
 
 Both are owner only, behind Cloudflare Access: every viewer is the owner
 until invitations bring friends (T45), and a friend never sees either. The

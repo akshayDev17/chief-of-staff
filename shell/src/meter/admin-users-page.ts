@@ -14,9 +14,9 @@
 //
 // One read of every container_runs row this month and one of the image
 // checks, each account summed on its own (meter.ts sumMeter), so each row
-// and the total add up; and one read of the stored Cloudflare figures,
-// refreshed live at most every ten minutes (cloudflare-usage.ts). A
-// Cloudflare read that fails is a short note on the page, never an error.
+// and the total add up; and one live read of Cloudflare's figures per view
+// (cloudflare-usage.ts), which writes nothing. A Cloudflare read that fails
+// is a short note on the page, never an error.
 
 import { NO_BROWSER_SIZE } from "../agent/container";
 import { ADMIN_USERS_PATH, PLATFORM_USAGE_PATH } from "../paths";
@@ -25,11 +25,11 @@ import { monthStart, nextMonthStart } from "../proxy/ledger";
 import {
   cloudflareDiskGBHours,
   cloudflareMemoryGiBHours,
-  cloudflareUsageForPage,
   cloudflareVcpuMinutes,
+  readCloudflareUsage,
   USAGE_FAILURE_TEXT,
   type CloudflareUsage,
-  type PageUsage,
+  type UsageRead,
 } from "./cloudflare-usage";
 import { readContainerRuns, readImageCheckRuns } from "./container-runs";
 import { addLines, meterDay, sumMeter, type ContainerRunRow, type Meter, type MeterLine, type MeterWindow } from "./meter";
@@ -49,7 +49,7 @@ export interface AdminUsersInput {
   accounts: AccountMeter[];
   imageChecks: Meter;
   unfinishedChecks: number;
-  cloudflare: PageUsage;
+  cloudflare: UsageRead;
 }
 
 const today = (m: Meter) => meterDay(m, m.now.slice(0, 10));
@@ -83,11 +83,10 @@ const gap = (n: number, show: (n: number) => string): string => (Math.abs(n) < 0
 
 // The meter's total beside Cloudflare's own figures for the month, or a
 // short note when Cloudflare's have not been read.
-function besideCloudflare(all: MeterLine, cf: PageUsage, unfinished: string): string {
-  const failed = cf.failure ? USAGE_FAILURE_TEXT[cf.failure] : "";
-  const u = cf.usage;
+function besideCloudflare(all: MeterLine, cf: UsageRead, unfinished: string): string {
   let body: string;
-  if (u && cf.readAt) {
+  if (cf.ok) {
+    const u = cf.usage;
     // Each resource, its unit on the line under it, so a phone never breaks the unit.
     const rows: [string, string, number, number, (n: number) => string][] = [
       ["Memory", "GiB-hours", memoryGiBHours(all), cloudflareMemoryGiBHours(u), units],
@@ -95,8 +94,7 @@ function besideCloudflare(all: MeterLine, cf: PageUsage, unfinished: string): st
       ["Disk", "GB-hours", diskGBHours(all), cloudflareDiskGBHours(u), units],
       ["Cost", "at Cloudflare's prices", all.usd, cloudflareUsd(u), meterMoney],
     ];
-    const stale = failed ? ` The latest read failed: ${failed}.` : "";
-    body = `<p class="small muted">Cloudflare's Containers usage for the whole Cloudflare account, ${dayMonth(`${u.month}-01`)} to ${dayMonth(u.throughDay)} (UTC days), read at ${hhmm(cf.readAt)}.${stale}</p>
+    body = `<p class="small muted">Cloudflare's Containers usage for the whole Cloudflare account, ${dayMonth(`${u.month}-01`)} to ${dayMonth(u.throughDay)} (UTC days).</p>
 <div class="tbl-wrap"><table class="meter cf" aria-labelledby="cf-h">
 <thead><tr><th scope="col">This month</th><th scope="col" class="num">Meter</th><th scope="col" class="num">Cloudflare</th><th scope="col" class="num">Gap<span class="u-sub">meter − Cloudflare</span></th></tr></thead>
 <tbody>
@@ -104,7 +102,7 @@ ${rows.map(([what, unit, meter, theirs, show]) => `<tr><th scope="row">${what}<s
 </tbody>
 </table></div>`;
   } else {
-    body = `<p class="small">Cloudflare's figures could not be read: ${failed || USAGE_FAILURE_TEXT.error}. Compare the total above with the Containers usage on the Cloudflare dashboard.</p>`;
+    body = `<p class="small">Cloudflare's figures could not be read: ${USAGE_FAILURE_TEXT[cf.failure]}. Compare the total above with the Containers usage on the Cloudflare dashboard.</p>`;
   }
   return `<section class="card" aria-labelledby="cf-h"><h2 id="cf-h">Beside Cloudflare's figures</h2>
 ${body}
@@ -184,7 +182,7 @@ export async function readAdminUsersInput({ db, viewerId, now, cloudflare }: Adm
     db.prepare("SELECT id, email FROM users ORDER BY created_at, id").all<{ id: string; email: string }>(),
     readContainerRuns(db, window),
     readImageCheckRuns(db, window, NO_BROWSER_SIZE),
-    cloudflareUsageForPage({ db, now, ...cloudflare }),
+    readCloudflareUsage({ now, ...cloudflare }),
   ]);
   const byUser = new Map<string, ContainerRunRow[]>();
   for (const r of rows) (byUser.get(r.userId) ?? byUser.set(r.userId, []).get(r.userId)!).push(r);

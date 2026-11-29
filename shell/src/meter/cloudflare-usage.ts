@@ -2,9 +2,8 @@
 // from its GraphQL Analytics API so Admin · Users can set it beside the
 // owner-cost meter's total (admin-users-page.ts).
 //
-//   readCloudflareUsage(read) -> UsageRead          one live read, never thrown
+//   readCloudflareUsage(read) -> UsageRead          one live read per page view, never thrown
 //   parseUsageAnswer(json, month, today) -> UsageRead   pure
-//   cloudflareUsageForPage(deps) -> PageUsage        the stored read, refreshed when older than USAGE_TTL_MS
 //
 // The dataset is `containersUsageAdaptiveGroups`, which Cloudflare's docs
 // name as "the ones to use when estimating your billing costs" and as the
@@ -19,15 +18,10 @@
 // account id (CF_ACCOUNT_ID, which the release passes from the production
 // environment's CLOUDFLARE_ACCOUNT_ID) as a variable. The token goes into
 // that header and nowhere else: a failure is one of the short codes below,
-// never a message from Cloudflare or from the runtime, so no page, log,
-// stored row or route can carry it.
+// never a message from Cloudflare or from the runtime, so no page, log or
+// route can carry it. Nothing of the read is stored.
 
 export const CLOUDFLARE_GRAPHQL_URL = "https://api.cloudflare.com/client/v4/graphql";
-
-// A stored read younger than this is shown as it is; an older one is read
-// again on the page view that finds it, success or failure alike, so a
-// failing API is asked at most once every ten minutes too.
-export const USAGE_TTL_MS = 10 * 60_000;
 
 // How long one live read may take before the page shows the note instead.
 export const USAGE_TIMEOUT_MS = 5_000;
@@ -44,14 +38,6 @@ export interface CloudflareUsage {
 }
 
 export type UsageRead = { ok: true; usage: CloudflareUsage } | { ok: false; failure: UsageFailure };
-
-// What Admin · Users shows: the latest good figures this month, if any, when
-// they were read, and the failure of the latest try when it failed.
-export interface PageUsage {
-  usage?: CloudflareUsage;
-  readAt?: string;
-  failure?: UsageFailure;
-}
 
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const monthOf = (d: Date) => d.toISOString().slice(0, 7);
@@ -133,73 +119,6 @@ export async function readCloudflareUsage(deps: UsageReadDeps): Promise<UsageRea
     return { ok: false, failure: e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError") ? "timeout" : "shape" };
   }
   return parseUsageAnswer(json, month, today);
-}
-
-interface StoredRow {
-  tried_at: string;
-  failure: UsageFailure | null;
-  read_at: string | null;
-  through_day: string | null;
-  memory_byte_seconds: number | null;
-  cpu_seconds: number | null;
-  disk_byte_seconds: number | null;
-}
-
-const pageUsageOf = (month: string, row: StoredRow): PageUsage => ({
-  ...(row.read_at !== null && row.through_day !== null
-    ? { usage: { month, throughDay: row.through_day, memoryByteSeconds: row.memory_byte_seconds ?? 0, cpuSeconds: row.cpu_seconds ?? 0, diskByteSeconds: row.disk_byte_seconds ?? 0 }, readAt: row.read_at }
-    : {}),
-  ...(row.failure !== null ? { failure: row.failure } : {}),
-});
-
-async function storeRead(db: D1Database, month: string, read: UsageRead, at: string): Promise<void> {
-  if (read.ok) {
-    const u = read.usage;
-    await db
-      .prepare(
-        `INSERT INTO cloudflare_usage_reads (month, tried_at, failure, read_at, through_day, memory_byte_seconds, cpu_seconds, disk_byte_seconds)
-         VALUES (?1, ?2, NULL, ?2, ?3, ?4, ?5, ?6)
-         ON CONFLICT (month) DO UPDATE SET tried_at = ?2, failure = NULL, read_at = ?2, through_day = ?3,
-           memory_byte_seconds = ?4, cpu_seconds = ?5, disk_byte_seconds = ?6`,
-      )
-      .bind(month, at, u.throughDay, u.memoryByteSeconds, u.cpuSeconds, u.diskByteSeconds)
-      .run();
-    return;
-  }
-  // A failure keeps the month's last good figures.
-  await db
-    .prepare("INSERT INTO cloudflare_usage_reads (month, tried_at, failure) VALUES (?1, ?2, ?3) ON CONFLICT (month) DO UPDATE SET tried_at = ?2, failure = ?3")
-    .bind(month, at, read.failure)
-    .run();
-}
-
-export interface PageUsageDeps extends UsageReadDeps {
-  db: D1Database;
-}
-
-// One read of the stored row; when it is missing or older than USAGE_TTL_MS,
-// one live read and one write. Never throws: a write that fails still shows
-// what was read. With the token or account id not set it reads, stores and
-// shows nothing of Cloudflare's, not even an earlier read.
-export async function cloudflareUsageForPage(deps: PageUsageDeps): Promise<PageUsage> {
-  if (!credentials(deps)) return { failure: "not-set" };
-  const month = monthOf(deps.now);
-  let row: StoredRow | null = null;
-  try {
-    row = await deps.db.prepare("SELECT tried_at, failure, read_at, through_day, memory_byte_seconds, cpu_seconds, disk_byte_seconds FROM cloudflare_usage_reads WHERE month = ?").bind(month).first<StoredRow>();
-  } catch {
-    row = null;
-  }
-  if (row && deps.now.getTime() - Date.parse(row.tried_at) < USAGE_TTL_MS) return pageUsageOf(month, row);
-  const read = await readCloudflareUsage(deps);
-  const at = deps.now.toISOString();
-  try {
-    await storeRead(deps.db, month, read, at);
-  } catch {
-    // Shown all the same; the next view reads again.
-  }
-  if (read.ok) return { usage: read.usage, readAt: at };
-  return { ...(row ? pageUsageOf(month, row) : {}), failure: read.failure };
 }
 
 // Cloudflare's sums in the units its prices are in, and the meter's

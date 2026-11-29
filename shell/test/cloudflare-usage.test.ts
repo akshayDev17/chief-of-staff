@@ -1,7 +1,7 @@
 // Cloudflare's own Containers usage beside the owner-cost meter on Admin ·
 // Users (design-v3 11.5; src/meter/cloudflare-usage.ts): the read-only
-// query, the answer's sums in Cloudflare's price units, the stored read and
-// its ten-minute refresh, the short note when a read fails, and that the
+// query, the answer's sums in Cloudflare's price units, one live read per
+// view that writes nothing, the short note when a read fails, and that the
 // Analytics token is never rendered, logged, stored or returned by a route.
 //
 // Cloudflare's answer is the saved real response shape in
@@ -17,12 +17,10 @@ import {
   CLOUDFLARE_GRAPHQL_URL,
   cloudflareDiskGBHours,
   cloudflareMemoryGiBHours,
-  cloudflareUsageForPage,
   cloudflareVcpuMinutes,
   parseUsageAnswer,
   readCloudflareUsage,
   usageQuery,
-  USAGE_TTL_MS,
   type CloudflareUsage,
 } from "../src/meter/cloudflare-usage";
 import { CLOUDFLARE_PRICES, containerUse } from "../src/meter/prices";
@@ -71,11 +69,17 @@ function cloudflare(answer: () => Response | Promise<Response>): { fetcher: type
 
 const docsAnswer = () => Response.json(docsExample.response);
 
-const storedRows = () => env.DB.prepare("SELECT * FROM cloudflare_usage_reads ORDER BY month").all<Record<string, unknown>>().then((r) => r.results);
+// Every row of every table in D1, to show a view wrote nothing.
+async function everyRow(): Promise<Record<string, unknown[]>> {
+  const tables = await env.DB.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name <> 'd1_migrations' ORDER BY name").all<{ name: string }>();
+  const rows: Record<string, unknown[]> = {};
+  for (const { name } of tables.results) rows[name] = (await env.DB.prepare(`SELECT * FROM "${name}"`).all()).results;
+  return rows;
+}
 
-// Each test starts with no stored read and no container run.
+// Each test starts with no container run.
 beforeEach(async () => {
-  await env.DB.batch([env.DB.prepare("DELETE FROM cloudflare_usage_reads"), env.DB.prepare("DELETE FROM container_runs")]);
+  await env.DB.prepare("DELETE FROM container_runs").run();
 });
 
 describe("the query", () => {
@@ -151,57 +155,6 @@ describe("Cloudflare's answer", () => {
   });
 });
 
-describe("the stored read", () => {
-  it("reads Cloudflare on the first view, then not again for ten minutes, then once more", async () => {
-    const cf = cloudflare(docsAnswer);
-    const deps = { db: env.DB, token: TOKEN, accountId: ACCOUNT, fetcher: cf.fetcher };
-    const first = await cloudflareUsageForPage({ ...deps, now: NOW });
-    expect(first).toEqual({ usage: { month: "2026-11", throughDay: "2026-11-20", ...DOCS_SUMS }, readAt: NOW.toISOString() });
-    expect(cf.sent).toHaveLength(1);
-    for (const later of [1, 60_000, USAGE_TTL_MS - 1]) {
-      expect(await cloudflareUsageForPage({ ...deps, now: new Date(NOW.getTime() + later) })).toEqual(first);
-    }
-    expect(cf.sent).toHaveLength(1);
-    const after = new Date(NOW.getTime() + USAGE_TTL_MS);
-    expect((await cloudflareUsageForPage({ ...deps, now: after })).readAt).toBe(after.toISOString());
-    expect(cf.sent).toHaveLength(2);
-    expect(await storedRows()).toHaveLength(1);
-  });
-
-  it("keeps the month's last good figures when a read fails, with the failure, and tries again only after ten minutes", async () => {
-    let answer: () => Response = docsAnswer;
-    const cf = cloudflare(() => answer());
-    const deps = { db: env.DB, token: TOKEN, accountId: ACCOUNT, fetcher: cf.fetcher };
-    await cloudflareUsageForPage({ ...deps, now: NOW });
-    answer = () => new Response("down", { status: 503 });
-    const later = new Date(NOW.getTime() + USAGE_TTL_MS);
-    const failed = await cloudflareUsageForPage({ ...deps, now: later });
-    expect(failed).toEqual({ usage: { month: "2026-11", throughDay: "2026-11-20", ...DOCS_SUMS }, readAt: NOW.toISOString(), failure: "error" });
-    expect(await cloudflareUsageForPage({ ...deps, now: new Date(later.getTime() + 1000) })).toEqual(failed);
-    expect(cf.sent).toHaveLength(2);
-    answer = docsAnswer;
-    const back = new Date(later.getTime() + USAGE_TTL_MS);
-    expect(await cloudflareUsageForPage({ ...deps, now: back })).toEqual({ usage: { month: "2026-11", throughDay: "2026-11-20", ...DOCS_SUMS }, readAt: back.toISOString() });
-  });
-
-  it("starts each month with its own read, never last month's figures", async () => {
-    const cf = cloudflare(docsAnswer);
-    const deps = { db: env.DB, token: TOKEN, accountId: ACCOUNT, fetcher: cf.fetcher };
-    await cloudflareUsageForPage({ ...deps, now: new Date("2026-10-31T23:58:00Z") });
-    const november = await cloudflareUsageForPage({ ...deps, now: new Date("2026-11-01T00:01:00Z") });
-    expect(november.usage?.month).toBe("2026-11");
-    expect(cf.sent).toHaveLength(2);
-    expect((await storedRows()).map((r) => r.month)).toEqual(["2026-10", "2026-11"]);
-  });
-
-  it("reads and stores nothing without the token", async () => {
-    const cf = cloudflare(docsAnswer);
-    expect(await cloudflareUsageForPage({ db: env.DB, token: undefined, accountId: ACCOUNT, fetcher: cf.fetcher, now: NOW })).toEqual({ failure: "not-set" });
-    expect(cf.sent).toHaveLength(0);
-    expect(await storedRows()).toHaveLength(0);
-  });
-});
-
 describe("Admin · Users beside Cloudflare's figures", () => {
   let owner: string;
   beforeEach(async () => {
@@ -222,7 +175,7 @@ describe("Admin · Users beside Cloudflare's figures", () => {
     const { usdPerGiBSecond, usdPerVcpuSecond, usdPerGBSecond } = CLOUDFLARE_PRICES.rates;
     const cfUsd = cfMemory * 3600 * usdPerGiBSecond + DOCS_SUMS.cpuSeconds * usdPerVcpuSecond + cfDisk * 3600 * usdPerGBSecond;
     expect(html).toContain("Beside Cloudflare's figures");
-    expect(html).toContain("for the whole Cloudflare account, 1 November to 20 November (UTC days), read at 12:00 UTC.");
+    expect(html).toContain("for the whole Cloudflare account, 1 November to 20 November (UTC days).");
     const row = (what: string, unit: string, m: string, c: string, g: string) =>
       `<tr><th scope="row">${what}<span class="u-sub${unit.includes(" ") ? "" : " unit"}">${unit}</span></th><td class="num">${m}</td><td class="num">${c}</td><td class="num">${g}</td></tr>`;
     expect(html).toContain(row("Memory", "GiB-hours", units(2), units(cfMemory), `−${units(cfMemory - 2)}`));
@@ -237,21 +190,25 @@ describe("Admin · Users beside Cloudflare's figures", () => {
       [() => new Response("no", { status: 403 }), "Cloudflare refused the Analytics token"],
       [() => Promise.reject(new TypeError("fetch failed")), "Cloudflare could not be reached"],
     ] as const) {
-      await env.DB.exec("DELETE FROM cloudflare_usage_reads");
       const html = await page(cloudflare(answer).fetcher);
       expect(html).toContain(`Cloudflare's figures could not be read: ${text}. Compare the total above with the Containers usage on the Cloudflare dashboard.`);
       expect(html).toContain("Owner-cost meter, per account");
     }
-    // A token taken away hides even a read stored while it was set.
     const unset = await handleAdminUsers({ db: env.DB, viewerId: owner, now: NOW, cloudflare: { token: undefined, accountId: ACCOUNT, fetcher: cloudflare(docsAnswer).fetcher } }).then((r) => r.text());
     expect(unset).toContain("Cloudflare's figures could not be read: the Analytics token or the account id is not set on the Worker.");
   });
 
-  it("shows the last good figures with when they were read when the latest read failed", async () => {
-    await page(cloudflare(docsAnswer).fetcher);
-    const html = await page(cloudflare(() => new Response("busy", { status: 429 })).fetcher, new Date(NOW.getTime() + USAGE_TTL_MS + 60_000));
-    expect(html).toContain("read at 12:00 UTC. The latest read failed: Cloudflare asked to slow down.");
-    expect(html).toContain('<th scope="row">Memory<span class="u-sub unit">GiB-hours</span></th>');
+  it("reads Cloudflare live once on each view and writes nothing to D1", async () => {
+    for (const answer of [docsAnswer, () => new Response("busy", { status: 429 })]) {
+      const cf = cloudflare(answer);
+      const before = await everyRow();
+      for (const [i, later] of [0, 1, 60_000].entries()) {
+        await page(cf.fetcher, new Date(NOW.getTime() + later));
+        expect(cf.sent).toHaveLength(i + 1);
+      }
+      expect(cf.sent.every((x) => x.url === CLOUDFLARE_GRAPHQL_URL)).toBe(true);
+      expect(await everyRow()).toEqual(before);
+    }
   });
 });
 
@@ -296,22 +253,21 @@ describe("the Analytics token", () => {
       () => Promise.reject(new Error(`request with ${TOKEN} failed`)),
     ];
     for (const answer of answers) {
-      await env.DB.exec("DELETE FROM cloudflare_usage_reads");
       const sent = serve(answer);
       const response = await send(ADMIN_USERS_PATH);
       expect(response.status).toBe(200);
       expect(sent).toEqual([CLOUDFLARE_GRAPHQL_URL]);
       expect(await text(response)).not.toContain(TOKEN);
-      expect(JSON.stringify(await storedRows())).not.toContain(TOKEN);
+      expect(JSON.stringify(await everyRow())).not.toContain(TOKEN);
       vi.mocked(globalThis.fetch).mockRestore();
     }
     expect(logged.join("\n")).not.toContain(TOKEN);
   });
 
-  it("reads Cloudflare once for several views of the page", async () => {
+  it("reads Cloudflare once on each view of the page", async () => {
     const sent = serve(docsAnswer);
     for (let i = 0; i < 3; i++) expect((await send(ADMIN_USERS_PATH)).status).toBe(200);
-    expect(sent).toEqual([CLOUDFLARE_GRAPHQL_URL]);
+    expect(sent).toEqual([CLOUDFLARE_GRAPHQL_URL, CLOUDFLARE_GRAPHQL_URL, CLOUDFLARE_GRAPHQL_URL]);
   });
 
   it("is returned by no route", async () => {
