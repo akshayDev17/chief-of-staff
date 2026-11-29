@@ -15,10 +15,13 @@ import { ADD_MODEL_PATH, BUDGETS_PATH, HEALTH_PATH, isAppPath, isHomePath, PRICE
 import { userFromAccess } from "./users";
 import type { Chief } from "./objects/chief";
 import type { Owner } from "./objects/owner";
-import type { Run } from "./objects/run";
+import { runObjectName, type Run } from "./objects/run";
 import { handleStorageCheck } from "./objects/storage-check";
 import { checkInRunObject, runNextImageCheck } from "./agent/image-checks";
 import { HOST_READ_CRON } from "./crons";
+import { endStrandedContainerRuns } from "./meter/container-runs";
+import { handlePlatformUsage, isPlatformUsagePath } from "./meter/platform-usage-page";
+import { handleAdminUsers, isAdminUsersPath } from "./meter/admin-users-page";
 
 // The Durable Object classes, declared in wrangler.jsonc's `exports` map.
 export { Chief } from "./objects/chief";
@@ -120,6 +123,23 @@ export default {
       if (!user) return accessDenied();
       return handleUsage({ db: env.DB, userId: user.id, now, secrets: vaultSecrets(env.DB, env), plugins: await readProviderPlugins(env, env.DB) });
     }
+    // Platform Usage, the owner's own tab: the signed-in user's owner-cost
+    // meter (T23). Every viewer is the owner until invitations bring
+    // friends (T45), who never get this tab.
+    if (isPlatformUsagePath(url.pathname) && request.method === "GET") {
+      const now = new Date();
+      const user = await userFromAccess(env.DB, claims, now);
+      if (!user) return accessDenied();
+      return handlePlatformUsage({ db: env.DB, userId: user.id, now });
+    }
+    // Owner only, behind the Access check above: Admin · Users' meter
+    // readout, every account's owner-cost meter and their total (T23).
+    if (isAdminUsersPath(url.pathname) && request.method === "GET") {
+      const now = new Date();
+      const user = await userFromAccess(env.DB, claims, now);
+      if (!user) return accessDenied();
+      return handleAdminUsers({ db: env.DB, viewerId: user.id, now });
+    }
     // Owner only, behind the Access check above: M3 step 10 on the deployed
     // Worker, on a made-up test user's own Run object (T21).
     if (url.pathname === STORAGE_CHECK_PATH) {
@@ -146,19 +166,24 @@ export default {
   // Two Cron Triggers (wrangler.jsonc): the daily refresh, and every minute
   // one batch of any hosts the current snapshot's figures still wait for
   // (src/prices/host-reads.ts), which reads once and does nothing when none
-  // wait, and the oldest live image check a pipeline asked for
-  // (src/agent/image-checks.ts), which also does nothing when none waits.
+  // wait, the oldest live image check a pipeline asked for
+  // (src/agent/image-checks.ts), which also does nothing when none waits,
+  // and the meter's sweep of container runs a step left open
+  // (src/meter/container-runs.ts), one read of the open rows and nothing
+  // more when none is open.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
     const now = new Date(controller.scheduledTime);
     if (controller.cron === HOST_READ_CRON) {
-      const [hosts, check] = await Promise.allSettled([
+      const [hosts, check, sweep] = await Promise.allSettled([
         readWaitingHosts({ db: env.DB, fetcher: fetch, now }),
         runNextImageCheck(env.DB, () => new Date(), checkInRunObject(env.RUN), { id: env.CF_VERSION_METADATA?.id, tag: env.CF_VERSION_METADATA?.tag }),
+        endStrandedContainerRuns(env.DB, (open) => env.RUN.getByName(runObjectName(open.userId, open.runId)).endStrandedContainerRun(open.id)),
       ]);
       if (hosts.status === "fulfilled" && hosts.value) console.log(`host read: ${JSON.stringify(hosts.value)}`);
       if (check.status === "fulfilled" && check.value) console.log(`image check: ${JSON.stringify(check.value)}`);
-      // Each runs whatever the other did; a failure still fails the tick.
-      const failed = [hosts, check].find((r) => r.status === "rejected");
+      if (sweep.status === "fulfilled" && sweep.value && (sweep.value.ended.length || sweep.value.failed.length)) console.log(`container run sweep: ${JSON.stringify(sweep.value)}`);
+      // Each runs whatever the others did; a failure still fails the tick.
+      const failed = [hosts, check, sweep].find((r) => r.status === "rejected");
       if (failed) throw failed.reason;
       return;
     }

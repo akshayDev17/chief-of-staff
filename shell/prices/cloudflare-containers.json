@@ -1,0 +1,35 @@
+{
+  "about": "Cloudflare's published Containers prices and instance types, read by hand from Cloudflare's own pages (Cloudflare publishes no price API). The owner-cost meter (src/meter/, T23) costs every container run with these figures, and both meter readouts show them with their source. A change on Cloudflare's pages is a change to this file, in a release.",
+  "read": "2026-11-29",
+  "rates": {
+    "source": "https://developers.cloudflare.com/containers/pricing/",
+    "pageUpdated": "2026-11-13",
+    "usdPerGiBSecond": 0.0000025,
+    "usdPerVcpuSecond": 0.00002,
+    "usdPerGBSecond": 0.00000007,
+    "billedEveryMs": 10,
+    "includedMonthly": { "memoryGiBHours": 25, "vcpuMinutes": 375, "diskGBHours": 200 },
+    "quotes": [
+      "25 GiB-hours/month included, +$0.0000025 per additional GiB-second",
+      "375 vCPU-minutes/month, + $0.000020 per additional vCPU-second",
+      "200 GB-hours/month, +$0.00000007 per additional GB-second",
+      "Containers are billed for every 10ms that they are actively running",
+      "CPU usage is based on active usage only.",
+      "Memory and disk usage are based on the provisioned resources for the instance type you select",
+      "charges start when a request is sent to the container or when it is manually started.",
+      "Charges stop after the container instance goes to sleep, which can happen automatically after a timeout."
+    ]
+  },
+  "instanceTypes": {
+    "source": "https://developers.cloudflare.com/containers/platform-details/limits/",
+    "pageUpdated": "2026-11-12",
+    "types": {
+      "lite": { "vcpu": 0.0625, "memoryGiB": 0.25, "diskGB": 2, "as": "1/16 vCPU, 256 MiB, 2 GB" },
+      "basic": { "vcpu": 0.25, "memoryGiB": 1, "diskGB": 4, "as": "1/4 vCPU, 1 GiB, 4 GB" },
+      "standard-1": { "vcpu": 0.5, "memoryGiB": 4, "diskGB": 8, "as": "1/2 vCPU, 4 GiB, 8 GB" },
+      "standard-2": { "vcpu": 1, "memoryGiB": 6, "diskGB": 12, "as": "1 vCPU, 6 GiB, 12 GB" },
+      "standard-3": { "vcpu": 2, "memoryGiB": 8, "diskGB": 16, "as": "2 vCPU, 8 GiB, 16 GB" },
+      "standard-4": { "vcpu": 4, "memoryGiB": 12, "diskGB": 20, "as": "4 vCPU, 12 GiB, 20 GB" }
+    }
+  }
+}

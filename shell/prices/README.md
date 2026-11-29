@@ -93,3 +93,15 @@ rows, `model_price_rows`, and OpenRouter's model list, `openrouter_catalogs`).
 The tables the previous Worker used (`price_rows`, `bedrock_catalogs`) are no
 longer written, but are pruned with each snapshot and dropped in a later
 contract release, once no Worker that reads them can run.
+
+## Cloudflare's container prices (T23, design-v3 11.5, 12.1)
+
+`cloudflare-containers.json` holds Cloudflare's published Containers rates
+(per GiB-second of memory, per vCPU-second, per GB-second of disk, the 10 ms
+billing tick and the monthly included amounts) and its instance types (each
+size's vCPU, memory and disk), with each source page's URL, the page's own
+"updated" date, the date it was read and the page's own words. Cloudflare
+publishes no price API, so the file is read by hand; a change on those pages
+is a change to this file, in a release. The owner-cost meter
+(`src/meter/README.md`) costs every container run with it, and both meter
+readouts show the rates and their source.
