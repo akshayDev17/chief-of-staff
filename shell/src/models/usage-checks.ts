@@ -75,7 +75,7 @@ export function attentionText(c: AttentionCall): string {
   if (c.state === "failed") return `The app could not ask OpenRouter${c.lastError ? ` (${c.lastError})` : ""}.`;
   if (c.estimated) {
     const until = c.state === "pending" ? "until OpenRouter's record is read" : "and OpenRouter's record could not replace it";
-    if (c.unbounded) return `Not bounded: the reply gave no usage, and neither the request nor OpenRouter's model list sets the most output it could give, so its cost, ${exactUsd(c.costUsd)}, is an estimate from the output seen and may be below what OpenRouter bills, ${until}.`;
+    if (c.unbounded) return `Not bounded: the reply gave no usage, and neither the request nor OpenRouter sets the most output it could give, so its cost, ${exactUsd(c.costUsd)}, is an estimate from the output seen and may be below what OpenRouter bills, ${until}.`;
     return `The reply gave no usage: costed at list price as an upper bound, ${exactUsd(c.costUsd)}, ${until}.`;
   }
   return "";
@@ -107,6 +107,11 @@ function drawdownLine(input: ChecksCardInput): string {
 // "1 agrees", "2 agree": a count and its verb.
 const says = (n: number | undefined, one: string, many: string) => (n ? `${count(n)} ${n === 1 ? one : many}` : "");
 
+// How the estimated replies are costed: an upper bound only when none of
+// them is unbounded.
+const estimatedAs = (e: MonthChecks["estimated"]): string =>
+  !e.unbounded ? "as an upper bound" : e.unbounded === e.calls ? "as an estimate" : `as an upper bound except for ${count(e.unbounded)}`;
+
 function callsLine(checks: MonthChecks): string {
   const c = checks.calls;
   const parts = [
@@ -120,10 +125,10 @@ function callsLine(checks: MonthChecks): string {
   const lines = [
     parts.length ? `<li>Each call this month against OpenRouter's record of it: ${parts.join(" · ")}.</li>` : "",
     checks.estimated.calls
-      ? `<li>${plural(checks.estimated.calls, "reply", "replies")} gave no usage: costed at list price as an upper bound, ${exactUsd(checks.estimated.usd)} in all, until OpenRouter's record replaces ${checks.estimated.calls === 1 ? "it" : "them"}.</li>`
+      ? `<li>${plural(checks.estimated.calls, "reply", "replies")} gave no usage: costed at list price ${estimatedAs(checks.estimated)}, ${exactUsd(checks.estimated.usd)} in all, until OpenRouter's record replaces ${checks.estimated.calls === 1 ? "it" : "them"}.</li>`
       : "",
     checks.estimated.unbounded
-      ? `<li>${plural(checks.estimated.unbounded, "of them is", "of them are")} not bounded: neither the request nor OpenRouter's model list sets the most output ${checks.estimated.unbounded === 1 ? "it" : "they"} could give, so ${checks.estimated.unbounded === 1 ? "its cost is an estimate" : "their cost is an estimate"} from the output seen and may be below what OpenRouter bills.</li>`
+      ? `<li>${plural(checks.estimated.unbounded, "of them is", "of them are")} not bounded: neither the request nor OpenRouter sets the most output ${checks.estimated.unbounded === 1 ? "it" : "they"} could give, so ${checks.estimated.unbounded === 1 ? "its cost is an estimate" : "their cost is an estimate"} from the output seen and may be below what OpenRouter bills.</li>`
       : "",
     checks.filled ? `<li>${plural(checks.filled, "reply", "replies")} that gave no usage now ${checks.filled === 1 ? "carries" : "carry"} OpenRouter's own figures, from its record of the call.</li>` : "",
     c.unchecked ? `<li>${plural(c.unchecked, "call")} this month ${c.unchecked === 1 ? "was" : "were"} made before the app checked calls, and ${c.unchecked === 1 ? "is" : "are"} not checked.</li>` : "",

@@ -10,8 +10,12 @@ import { DAILY_CRON, HOST_READ_CRON } from "../src/crons";
 import wranglerConfig from "../wrangler.jsonc?raw";
 import { HOST_READ_LEASE_MS, HOST_READS_PER_RUN, readHostsWaiting, readWaitingHosts } from "../src/prices/host-reads";
 import { HOST_READS_NOW, refreshPrices } from "../src/prices/refresh";
-import { currentSnapshot, readFigures, readHostReads, readLatestLines } from "../src/prices/store";
-import { fakeFetch, MODELS, type Sent } from "./fake-sources";
+import { currentSnapshot, readCurrentCatalog, readFigures, readHostReads, readLatestLines } from "../src/prices/store";
+import { readHostsMaxOutput } from "../src/providers/index";
+import { openrouterPlugin } from "../src/providers/openrouter";
+import { fakeFetch, ISSUED_KEY, MODELS, type Sent } from "./fake-sources";
+import SHAPES from "./fixtures/openrouter-usage-shapes.json";
+import { testSecrets } from "./test-plugin";
 
 // The fixture's list and `extra` more paid tool-use models.
 const LUNA = MODELS.data.find((m) => m.id === "openai/gpt-6-luna")!;
@@ -186,5 +190,42 @@ describe("the Cron Triggers", () => {
     await worker.scheduled({ cron: HOST_READ_CRON, scheduledTime: minute(1).getTime(), noRetry: () => {} } as ScheduledController, { DB: env.DB } as never);
     expect(endpointReads(fetcher)).toBe(FIXTURE_PAID + 40);
     expect(await readHostsWaiting(env.DB)).toBeUndefined();
+  });
+});
+
+describe("the most output a model's hosts can give, for a reply that carried no usage", () => {
+  // Every model's hosts, each with its own completion limit (none for undefined).
+  const cappedHosts = (caps: Array<number | undefined>) => (s: Sent) =>
+    Response.json({
+      data: {
+        id: modelOf(s),
+        endpoints: caps.map((cap) => ({ pricing: { prompt: "0.000001", completion: "0.000002" }, service_tier: null, supported_parameters: ["tools"], status: 0, ...(cap ? { max_completion_tokens: cap } : {}) })),
+      },
+    });
+  const cut = SHAPES.streamedReply.sse.split("\n").filter((l) => !l.includes('"usage"') && !l.includes("[DONE]")).join("\n");
+  const cutStreamBound = async () => {
+    const chat = fakeFetch({ chat: () => new Response(cut, { headers: { "content-type": "text/event-stream", "x-generation-id": "gen-cut" } }) });
+    const plugin = openrouterPlugin({}, testSecrets(), await readCurrentCatalog(env.DB), chat, (model) => readHostsMaxOutput(env.DB, model));
+    const reply = await plugin.call({ credential: ISSUED_KEY, connection: {}, model: LUNA.id, location: "global", request: SHAPES.agentStreamRequest.body });
+    await new Response(reply.stream).text();
+    return (await reply.ended!).unread;
+  };
+
+  it("bounds an uncapped cut stream at the largest limit over every host, not the top provider's 8,192", async () => {
+    await daily(sources(0, { endpoints: cappedHosts([8192, 32_000]) }));
+    expect(await readHostsMaxOutput(env.DB, LUNA.id)).toBe(32_000);
+    expect(await cutStreamBound()).toMatchObject({ bound: { output: 32_000 }, outputBounded: true });
+  });
+
+  it("falls back to the model's context window when any host lists no limit", async () => {
+    await daily(sources(0, { endpoints: cappedHosts([8192, undefined]) }));
+    expect(await readHostsMaxOutput(env.DB, LUNA.id)).toBeUndefined();
+    expect(await cutStreamBound()).toMatchObject({ bound: { output: LUNA.context_length }, outputBounded: true });
+  });
+
+  it("keeps the limit when the background read stores the hosts", async () => {
+    await button(sources(40));
+    await run(sources(40, { endpoints: cappedHosts([8192, 32_000]) }));
+    expect(await readHostsMaxOutput(env.DB, LUNA.id)).toBe(32_000);
   });
 });

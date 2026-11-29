@@ -103,10 +103,14 @@ describe("the card", () => {
     });
     expect(html).toContain('class="verdict warn"');
     expect(text(html)).toContain("1 reply gave no usage and is not bounded, so its cost is an estimate that may be low.");
-    expect(text(html)).toContain("1 of them is not bounded: neither the request nor OpenRouter's model list sets the most output it could give, so its cost is an estimate from the output seen and may be below what OpenRouter bills.");
+    expect(text(html)).toContain("1 reply gave no usage: costed at list price as an estimate, $0.0002 in all, until OpenRouter's record replaces it.");
+    expect(text(html)).toContain("1 of them is not bounded: neither the request nor OpenRouter sets the most output it could give, so its cost is an estimate from the output seen and may be below what OpenRouter bills.");
+    const mixed = card({ checks: { ...none, calls: { pending: 3 }, estimated: { calls: 3, usd: 0.05, unbounded: 1 } } });
+    expect(text(mixed)).toContain("3 replies gave no usage: costed at list price as an upper bound except for 1, $0.05 in all, until OpenRouter's record replaces them.");
+    expect(text(card({ checks: { ...none, calls: { pending: 2 }, estimated: { calls: 2, usd: 0.05, unbounded: 0 } } }))).toContain("2 replies gave no usage: costed at list price as an upper bound, $0.05 in all");
     expect(text(html)).toContain("$0.0002 of the app's count is an estimate for replies that gave no usage, 1 of which is not bounded and may be below what OpenRouter drew.");
     expect(attentionText(call)).toBe(
-      "Not bounded: the reply gave no usage, and neither the request nor OpenRouter's model list sets the most output it could give, so its cost, $0.0002, is an estimate from the output seen and may be below what OpenRouter bills, until OpenRouter's record is read.",
+      "Not bounded: the reply gave no usage, and neither the request nor OpenRouter sets the most output it could give, so its cost, $0.0002, is an estimate from the output seen and may be below what OpenRouter bills, until OpenRouter's record is read.",
     );
     expect(attentionText(call)).not.toContain("upper bound");
   });

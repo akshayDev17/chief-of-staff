@@ -11,9 +11,16 @@
 -- tokens are the plug-in's upper bound and the cost is at list price
 -- (`cost_source` 'list_price'), never $0. NULL: written before this release,
 -- from the reply. `output_unbounded`: 1 on a 'none' row whose request set no
--- output cap and whose model lists no most output, so its output is only what
+-- output cap and whose model has neither a most output for every host nor a
+-- context window listed, so its output is only what
 -- the reply carried, an estimate that may be below what OpenRouter bills;
 -- Models › Usage flags it as not bounded.
+--
+-- model_price_figures.max_output: the largest `max_completion_tokens` over
+-- every one of the model's hosts on OpenRouter (its endpoints list), NULL
+-- when the hosts were not read or any host lists none. With the model's
+-- context window, the bound on the output of a call whose reply carried no
+-- usage and whose request set no cap.
 --
 -- model_call_checks: one row for each call that has OpenRouter's generation
 -- ID, written with the call's ledger row, then completed by the check
@@ -27,6 +34,7 @@ ALTER TABLE model_calls ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE model_calls ADD COLUMN streamed INTEGER NOT NULL DEFAULT 0 CHECK (streamed IN (0, 1));
 ALTER TABLE model_calls ADD COLUMN usage_source TEXT CHECK (usage_source IN ('reply', 'generation', 'none'));
 ALTER TABLE model_calls ADD COLUMN output_unbounded INTEGER NOT NULL DEFAULT 0 CHECK (output_unbounded IN (0, 1));
+ALTER TABLE model_price_figures ADD COLUMN max_output INTEGER;
 
 CREATE TABLE model_call_checks (
   call_id INTEGER PRIMARY KEY REFERENCES model_calls (id),

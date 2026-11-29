@@ -44,8 +44,9 @@ export interface Usage {
 // last chunk, a reply with no usage): why, and the plug-in's upper bound on
 // the call's tokens, which the core costs at list price until the provider's
 // own record of the call replaces it. Never $0 for a paid model. The output
-// is bounded by the request's cap or, with none, by the most the model can
-// give; `outputBounded` is false only when the plug-in knows neither, so the
+// is bounded by the request's cap or, with none, by the most any host of the
+// model can give (a call is not pinned to one host), else by its context
+// window; `outputBounded` is false only when the plug-in knows none, so the
 // output is what the reply carried, an estimate that may be below what the
 // provider charges, and the row is flagged as not bounded.
 export interface Unread {

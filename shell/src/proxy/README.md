@@ -75,14 +75,18 @@ no key in the vault) records the connection as revoked, for T49's alert
    the row's status. A 2xx reply with no readable usage (a stream cut before
    its last chunk) is never $0: the plug-in bounds its tokens from above (a
    token for every byte of the request as sent; output at the request's cap,
-   or with none the most the model can give, from OpenRouter's model list
-   (`top_provider.max_completion_tokens`, else `context_length`), or a token
-   per byte streamed if more), the core costs that at the model's dearest
-   input-side and output rates with its fee per call (`boundCost`), and the
-   row says so (`usage_source` `none`) until OpenRouter's record replaces it.
-   Only when neither the request nor the model list gives a most output is
-   the output what the stream carried: the row is then an estimate, flagged
-   as not bounded (`output_unbounded`) on Models › Usage.
+   or with none the most any of the model's hosts can give, since a call is
+   not pinned to one host: the largest `max_completion_tokens` over every
+   host in its endpoints list, stored with its price figure
+   (`model_price_figures.max_output`), else, when any host lists none or the
+   hosts were not read, the model's `context_length` from OpenRouter's model
+   list; or a token per byte streamed if more), the core costs that at the
+   model's dearest input-side and output rates with its fee per call
+   (`boundCost`), and the row says so (`usage_source` `none`) until
+   OpenRouter's record replaces it. Only when the request sets no cap and
+   OpenRouter gives neither figure is the output what the stream carried: the
+   row is then an estimate, flagged as not bounded (`output_unbounded`) on
+   Models › Usage.
    Nothing falls back once a stream has begun.
 6. Falls back once, to the task's fallback, another model, when the provider
    refuses or fails the main call (any refusal of the call, or no reply): a

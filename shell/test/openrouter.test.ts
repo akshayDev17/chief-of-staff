@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { parseModels } from "../src/prices/openrouter";
+import { parseHosts, parseModels } from "../src/prices/openrouter";
+import { maxOutputOver } from "../src/prices/tiers";
 import {
   accountOf,
   cacheWriteKind,
@@ -306,33 +307,52 @@ describe("usage honesty: streams, caches and OpenRouter's own record", () => {
     expect(unreadBound(request, 0, { longPromptFrom: 10 }).bound.longPrompt).toBe(true);
   });
 
-  it("keeps each model's most output from OpenRouter's list: the top provider's max completion tokens, else its context length", () => {
+  it("keeps each model's context window from OpenRouter's list, never the top provider's own limit", () => {
     const listed = (over: Record<string, unknown>) => ({
       id: "maker/m", name: "M", architecture: { input_modalities: ["text"], output_modalities: ["text"] }, pricing: { prompt: "0.000001", completion: "0.000002" }, ...over,
     });
     const parse = (over: Record<string, unknown>) => parseModels({ data: [listed(over)] }, NOW).catalog.models[0]!;
-    expect(parse({ context_length: 1_000_000, top_provider: { max_completion_tokens: 64_000 } }).maxOutput).toBe(64_000);
-    expect(parse({ context_length: 1_000_000, top_provider: { max_completion_tokens: null } }).maxOutput).toBe(1_000_000);
-    expect(parse({}).maxOutput).toBeUndefined();
-    expect(CATALOG.models.find((m) => m.id === "anthropic/claude-sonnet-5.5")?.maxOutput).toBeGreaterThan(0);
+    expect(parse({ context_length: 1_000_000, top_provider: { max_completion_tokens: 8192 } }).contextLength).toBe(1_000_000);
+    expect(parse({ top_provider: { max_completion_tokens: 8192 } }).contextLength).toBeUndefined();
+    expect(parse({}).contextLength).toBeUndefined();
+    expect(CATALOG.models.find((m) => m.id === "anthropic/claude-sonnet-5.5")?.contextLength).toBeGreaterThan(0);
   });
 
-  it("bounds a cut stream whose request set no cap at the model's most output, and flags it when the list gives none", async () => {
+  it("takes the most output at any host: the largest max completion tokens over every host, none when any host lists none", () => {
+    const endpoint = (max?: number) => ({ pricing: { prompt: "0.000001", completion: "0.000002" }, service_tier: null, supported_parameters: ["tools"], status: 0, ...(max ? { max_completion_tokens: max } : {}) });
+    const hosts = (...maxes: Array<number | undefined>) => parseHosts({ data: { endpoints: maxes.map(endpoint) } });
+    expect(hosts(8192, 32_000).map((h) => h.maxOutput)).toEqual([8192, 32_000]);
+    expect(maxOutputOver(hosts(8192, 32_000))).toBe(32_000);
+    expect(maxOutputOver(hosts(8192, undefined))).toBeUndefined();
+    expect(maxOutputOver([])).toBeUndefined();
+    expect(maxOutputOver(undefined)).toBeUndefined();
+  });
+
+  it("bounds a cut stream whose request set no cap at the most any host can give, else the context window, and flags it when OpenRouter gives neither", async () => {
     const cut = SHAPES.streamedReply.sse.split("\n").filter((l) => !l.includes('"usage"') && !l.includes("[DONE]")).join("\n");
     const streams = fakeFetch({ chat: () => new Response(cut, { headers: { "content-type": "text/event-stream", "x-generation-id": "gen-cut" } }) });
-    const catalog = { readAt: NOW.toISOString(), models: [{ id: "maker/listed", name: "Listed", tools: true, maxOutput: 64_000 }, { id: "maker/unlisted", name: "Unlisted", tools: true }] };
-    const plugin = openrouterPlugin(ENV, memorySecrets(), catalog, streams);
+    const catalog = {
+      readAt: NOW.toISOString(),
+      models: [
+        { id: "maker/hosted", name: "Hosted", tools: true, contextLength: 1_000_000 },
+        { id: "maker/windowed", name: "Windowed", tools: true, contextLength: 200_000 },
+        { id: "maker/unlisted", name: "Unlisted", tools: true },
+      ],
+    };
+    const hostsMax: Record<string, number> = { "maker/hosted": 32_000 };
+    const plugin = openrouterPlugin(ENV, memorySecrets(), catalog, streams, async (model) => hostsMax[model]);
     const request = SHAPES.agentStreamRequest.body;
     const ended = async (model: string) => {
       const reply = await plugin.call({ credential: ISSUED_KEY, connection: {}, model, location: "global", request });
       await new Response(reply.stream).text();
       return reply.ended!;
     };
-    expect(await ended("maker/listed")).toMatchObject({ callId: "gen-cut", unread: { why: "the stream was cut before its last chunk", bound: { output: 64_000 }, outputBounded: true } });
+    expect(await ended("maker/hosted")).toMatchObject({ callId: "gen-cut", unread: { why: "the stream was cut before its last chunk", bound: { output: 32_000 }, outputBounded: true } });
+    expect(await ended("maker/windowed")).toMatchObject({ unread: { bound: { output: 200_000 }, outputBounded: true } });
     const unbounded = await ended("maker/unlisted");
     expect(unbounded.unread).toMatchObject({ outputBounded: false });
     expect(unbounded.unread!.bound.output).toBeGreaterThan(0);
-    expect(unbounded.unread!.bound.output).toBeLessThan(64_000);
+    expect(unbounded.unread!.bound.output).toBeLessThan(32_000);
   });
 
   it("reads OpenRouter's generation record: native token counts and the cost, the upstream cost added only through the user's own provider key", () => {
