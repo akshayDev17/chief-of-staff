@@ -33,7 +33,7 @@ const spend = (costUsd: number, at = NOW) =>
   writeLedgerRow(env.DB, {
     userId, at, task: "cover_letter", site: "", provider: "openrouter", model: "test-sonnet", region: "global", pluginVersion: "test", status: 200,
     inputTokens: 1000, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, outputTokens: 100, longPrompt: false, durationMs: 10,
-    costUsd, costSource: "reported", usageSource: "reply", streamed: false, reasoningTokens: 0, costedConservatively: {},
+    costUsd, costSource: "reported", usageSource: "reply", outputUnbounded: false, streamed: false, reasoningTokens: 0, costedConservatively: {},
   });
 
 describe("OpenRouter's figures for the key", () => {

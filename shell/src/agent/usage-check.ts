@@ -116,7 +116,8 @@ export function replyVerdict(reply: ReplyCall | undefined, row: RunCall | undefi
   if (!row) return reply?.status && reply.status >= 400 && !reply.id ? { ok: true, text: "Refused before OpenRouter: no row, as for every refusal the proxy makes itself." } : { ok: false, text: "The app wrote no row for this call." };
   if (!reply) return { ok: false, text: "The agent reported no such call." };
   if (!reply.usage) {
-    const from = row.usageSource === "generation" ? "OpenRouter's record of the call" : row.usageSource === "none" ? "an upper bound at list price, until OpenRouter's record replaces it" : "the reply";
+    const estimate = row.outputUnbounded ? "an estimate at list price, its output not bounded, until OpenRouter's record replaces it" : "an upper bound at list price, until OpenRouter's record replaces it";
+    const from = row.usageSource === "generation" ? "OpenRouter's record of the call" : row.usageSource === "none" ? estimate : "the reply";
     return row.row.costUsd > 0 ? { ok: true, text: `No usage in the reply. The row holds ${exactUsd(row.row.costUsd)}, from ${from}.` } : { ok: false, text: `No usage in the reply, and the row holds $0, from ${from}.` };
   }
   const f = replyFigures(reply.usage);
@@ -187,7 +188,7 @@ function usageText(f: ReplyFigures): string {
 function rowText(row: RunCall): string {
   const r = row.row;
   const writes = r.cacheWriteTokens ? `5-minute writes ${count(r.cacheWriteTokens)}` : r.cacheWrite1hTokens ? `1-hour writes ${count(r.cacheWrite1hTokens)}` : "written 0";
-  const source = row.usageSource === "none" ? "estimate: the reply gave no usage" : row.usageSource === "generation" ? "from OpenRouter's record" : "from the reply";
+  const source = row.usageSource === "none" ? `estimate: the reply gave no usage${row.outputUnbounded ? ", not bounded" : ""}` : row.usageSource === "generation" ? "from OpenRouter's record" : "from the reply";
   return `in ${count(r.inputTokens + r.cachedInputTokens + r.cacheWriteTokens + r.cacheWrite1hTokens)} (cached ${count(r.cachedInputTokens)}, ${writes}) · out ${count(r.outputTokens)} (reasoning ${count(r.reasoningTokens)}) · ${exactUsd(r.costUsd)} · ${source}${row.status >= 300 ? ` · status ${row.status}` : ""}`;
 }
 

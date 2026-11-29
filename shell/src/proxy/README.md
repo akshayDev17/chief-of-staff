@@ -25,7 +25,8 @@ method (`connect`, see `src/providers/README.md`), its price source
   reply comes back as the provider's bytes, untouched, for the caller
   (`stream`), and how the stream ended (`ended`: its usage from the last
   chunk, or why it had none); a 2xx reply with no usage the plug-in can read
-  comes with the plug-in's upper bound on its tokens instead (`unread`);
+  comes with the plug-in's upper bound on its tokens instead (`unread`), and
+  whether it could bound the output (`outputBounded`);
 - `readCallRecord(credential, callId)`: the provider's own record of a call
   after it (OpenRouter's generation record), for the check below;
 - `version`: recorded on every ledger row.
@@ -74,9 +75,14 @@ no key in the vault) records the connection as revoked, for T49's alert
    the row's status. A 2xx reply with no readable usage (a stream cut before
    its last chunk) is never $0: the plug-in bounds its tokens from above (a
    token for every byte of the request as sent; output at the request's cap,
-   or a token per byte streamed), the core costs that at the model's dearest
+   or with none the most the model can give, from OpenRouter's model list
+   (`top_provider.max_completion_tokens`, else `context_length`), or a token
+   per byte streamed if more), the core costs that at the model's dearest
    input-side and output rates with its fee per call (`boundCost`), and the
    row says so (`usage_source` `none`) until OpenRouter's record replaces it.
+   Only when neither the request nor the model list gives a most output is
+   the output what the stream carried: the row is then an estimate, flagged
+   as not bounded (`output_unbounded`) on Models › Usage.
    Nothing falls back once a stream has begun.
 6. Falls back once, to the task's fallback, another model, when the provider
    refuses or fails the main call (any refusal of the call, or no reply): a

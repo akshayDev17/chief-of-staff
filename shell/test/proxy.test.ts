@@ -205,7 +205,7 @@ describe("streamed answers (T118)", () => {
   });
 
   it("are refused by a caller whose request asked for no stream, with the row still written", async () => {
-    openrouter.replies.push({ status: 200, body: undefined, stream: new ReadableStream(), ended: Promise.resolve({ callId: "gen-x", unread: { why: "the stream was cut before its last chunk", bound: { input: 100, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 0, longPrompt: false } } }) });
+    openrouter.replies.push({ status: 200, body: undefined, stream: new ReadableStream(), ended: Promise.resolve({ callId: "gen-x", unread: { why: "the stream was cut before its last chunk", bound: { input: 100, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 0, longPrompt: false }, outputBounded: true } }) });
     await expect(unstreamed(await callModel(env.DB, plugins(), call(), clock))).rejects.toThrow("answered with one");
     expect(await ledger()).toEqual([expect.objectContaining({ usage_source: "none", provider_call_id: "gen-x" })]);
   });
@@ -214,7 +214,7 @@ describe("streamed answers (T118)", () => {
 describe("a reply with no readable usage (T118)", () => {
   it("is costed at list price as an upper bound, never $0, and flagged on its row", async () => {
     const bound = { input: 2000, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 100, longPrompt: false };
-    openrouter.replies.push({ status: 200, body: {}, unread: { why: "the reply carried no usage", bound }, callId: "gen-u" });
+    openrouter.replies.push({ status: 200, body: {}, unread: { why: "the reply carried no usage", bound, outputBounded: true }, callId: "gen-u" });
     const outcome = await callModel(env.DB, plugins(), call({ main: mini, fallback: undefined }), clock);
     // test-mini: $0.25 input, $1 output, no cache rows.
     expect(outcome).toMatchObject({ kind: "answered", costUsd: (2000 * 0.25 + 100 * 1) / 1e6 });

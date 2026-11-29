@@ -55,7 +55,9 @@
 // carried no usage the plug-in can read (a stream cut short) is never
 // recorded as $0: the plug-in's upper bound on its tokens is costed at list
 // price (`boundCost`) and the row says so (`usage_source` 'none') until the
-// provider's own record of the call replaces it.
+// provider's own record of the call replaces it. When the plug-in could not
+// bound the output (no cap in the request, no most output listed for the
+// model), the row is flagged as not bounded (`output_unbounded`).
 //
 // A refusal the plug-in reads as the grant removed on the provider's side
 // (`connect.classify` says `not_set_up`), whether minting the credential or
@@ -175,10 +177,13 @@ export function costOf(usage: Usage, short: Prices, long: Prices): Cost {
 
 // The list price of the plug-in's upper bound on a call whose reply carried
 // no usage (plugin.ts Unread), never below what the provider can charge for
-// it: its cached part and its cache writes are unknown, so every input token
-// is at the dearest input-side rate the model lists (input, cached input or
-// either cache write, at either prompt length), every output token at the
-// dearer output rate of the two lengths, plus the fee per call. $0 only for
+// those tokens: its cached part and its cache writes are unknown, so every
+// input token is at the dearest input-side rate the model lists (input,
+// cached input or either cache write, at either prompt length), every output
+// token at the dearer output rate of the two lengths, plus the fee per call.
+// The output is the request's cap or the model's most output, so the cost is
+// an upper bound on the call; only for an Unread whose output is not bounded
+// (`outputBounded` false) is it an estimate, which the row flags. $0 only for
 // a model whose every rate is $0.
 export function boundCost(bound: Usage, short: Prices, long: Prices): Cost {
   const dearest = (kinds: TokenKind[]) => Math.max(0, ...kinds.flatMap((k) => [short[k]?.usdPerMTok ?? 0, long[k]?.usdPerMTok ?? 0]));
@@ -316,6 +321,7 @@ async function attempt(
       costUsd: cost.usd,
       costSource: cost.source,
       usageSource: unread ? "none" : "reply",
+      outputUnbounded: unread ? !unread.outputBounded : false,
       streamed: end.streamed,
       providerCallId: end.callId,
       costedConservatively: cost.conservative,
@@ -326,7 +332,10 @@ async function attempt(
         "its calls are costed above it, each ledger row naming the rate, until the price table has the row.";
       if (await addAlertOncePerDay(db, startedAt, "price_missing", detail)) console.warn(`price missing: ${detail}`);
     }
-    if (unread) console.warn(`usage unread: a ${model} call at ${PROVIDER_NAMES[provider]}: ${unread.why}; costed at list price as an upper bound until its record is read`);
+    if (unread) {
+      const costed = unread.outputBounded ? "as an upper bound" : "as an estimate, its output not bounded";
+      console.warn(`usage unread: a ${model} call at ${PROVIDER_NAMES[provider]}: ${unread.why}; costed at list price ${costed} until its record is read`);
+    }
     return { usage, cost, durationMs };
   };
 

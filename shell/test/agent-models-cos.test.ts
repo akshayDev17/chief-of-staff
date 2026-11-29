@@ -93,7 +93,7 @@ describe("models.cos", () => {
   it("refuses a spent budget before any request reaches OpenRouter", async () => {
     await writeLedgerRow(env.DB, {
       userId, at: NOW, task: "match", site: "none", provider: "openrouter", model: main.model, region: "global", pluginVersion: "x", status: 200,
-      inputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, outputTokens: 1, longPrompt: false, durationMs: 1, costUsd: 5, costSource: "reported", usageSource: "reply", streamed: false, reasoningTokens: 0, costedConservatively: {},
+      inputTokens: 1, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, outputTokens: 1, longPrompt: false, durationMs: 1, costUsd: 5, costSource: "reported", usageSource: "reply", outputUnbounded: false, streamed: false, reasoningTokens: 0, costedConservatively: {},
     });
     const response = await ask(question);
     expect(response.status).toBe(402);

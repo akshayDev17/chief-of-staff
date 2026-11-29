@@ -18,8 +18,9 @@
 //   check keeps the estimate it replaced. The monthly budget then counts what
 //   OpenRouter billed;
 // - `missing` or `failed`: OpenRouter still had no record of the call, or the
-//   app could not ask (no key, a refusal), after the last attempt
-//   (RETRY_AFTER_MS). A row still estimated stays at its upper bound.
+//   app could not ask (no key, a refusal, no answer), after the last attempt
+//   (RETRY_AFTER_MS). A row still estimated stays at its upper bound, or, when
+//   its output was not bounded (`output_unbounded`), at its estimate.
 //
 //   checkDueCalls(db, readPlugins, now, limit?) -> CheckTick
 //   compareWithRecord(row, record) -> differences
@@ -113,6 +114,10 @@ export interface CheckTick {
 // What one attempt found: the record, none yet, or why the app could not ask.
 type Found = { record: CallRecord } | { none: true } | { error: string };
 
+// A refusal in the provider's own terms; never an error's own text, which
+// may quote the connection.
+const refusalText = (e: ProviderRefusal): string => `${e.refusal.step} ${e.refusal.status} ${e.refusal.errorName}`.trim();
+
 async function readRecord(db: D1Database, plugins: PluginRegistry, row: DueRow, credentials: Map<string, Promise<unknown>>): Promise<Found> {
   const plugin = plugins[row.provider as keyof PluginRegistry];
   if (!plugin?.readCallRecord) return { error: `the ${row.provider} plug-in reads no call records` };
@@ -127,13 +132,19 @@ async function readRecord(db: D1Database, plugins: PluginRegistry, row: DueRow, 
       })(),
     );
   }
+  let credential: unknown;
   try {
-    const record = await plugin.readCallRecord(await credentials.get(key)!, row.provider_call_id);
+    credential = await credentials.get(key)!;
+  } catch (e) {
+    if (e instanceof ProviderRefusal) return { error: refusalText(e) };
+    return { error: e instanceof Error && e.message === "not connected" ? "not connected" : "no credential" };
+  }
+  try {
+    const record = await plugin.readCallRecord(credential, row.provider_call_id);
     return record ? { record } : { none: true };
   } catch (e) {
-    if (e instanceof ProviderRefusal) return { error: `${e.refusal.step} ${e.refusal.status} ${e.refusal.errorName}`.trim() };
-    // Never the error's own text: it may quote the connection.
-    return { error: e instanceof Error && e.message === "not connected" ? "not connected" : "no credential" };
+    if (e instanceof ProviderRefusal) return { error: refusalText(e) };
+    return { error: e instanceof Error && e.name === "TimeoutError" ? "generation request timed out" : "generation request failed" };
   }
 }
 
@@ -158,7 +169,8 @@ function attemptWrites(db: D1Database, row: DueRow, found: Found, now: Date): { 
       const fill = db
         .prepare(
           `UPDATE model_calls SET input_tokens = ?, cached_input_tokens = ?, cache_write_tokens = 0, cache_write_1h_tokens = 0, output_tokens = ?,
-             reasoning_tokens = ?, cost_usd = ?, cost_source = 'reported', usage_source = 'generation', costed_conservatively = NULL
+             reasoning_tokens = ?, cost_usd = ?, cost_source = 'reported', usage_source = 'generation', costed_conservatively = NULL,
+             output_unbounded = 0
            WHERE id = ? AND usage_source = 'none'`,
         )
         .bind(Math.max(0, r.promptTokens - r.cachedTokens), r.cachedTokens, r.completionTokens, r.reasoningTokens, r.costUsd, row.call_id);
@@ -215,8 +227,10 @@ export interface MonthChecks {
   // a call OpenRouter gave no ID (refused before it began), which has no
   // record to check.
   calls: Partial<Record<CheckState | "unchecked" | "no_id", number>>;
-  // Calls whose reply carried no usage, still at list price as an upper bound.
-  estimated: { calls: number; usd: number };
+  // Calls whose reply carried no usage, still at list price: an upper bound,
+  // but for the `unbounded` ones among them, whose output could not be
+  // bounded, so their cost is an estimate that may be below OpenRouter's.
+  estimated: { calls: number; usd: number; unbounded: number };
   // Calls whose reply carried no usage, since filled from OpenRouter's record.
   filled: number;
   // The newest calls that need a look: their figures differ, OpenRouter has
@@ -232,6 +246,8 @@ export interface AttentionCall {
   costUsd: number;
   state: CheckState | "unchecked" | "no_id";
   estimated: boolean;
+  // Estimated, with its output not bounded.
+  unbounded: boolean;
   differences?: Differences;
   lastError?: string;
 }
@@ -256,6 +272,7 @@ export async function readMonthChecks(db: D1Database, userId: string, now: Date)
         `SELECT ${state} AS state, count(*) AS calls,
            sum(CASE WHEN m.usage_source = 'none' THEN 1 ELSE 0 END) AS estimatedCalls,
            sum(CASE WHEN m.usage_source = 'none' THEN m.cost_usd ELSE 0 END) AS estimatedUsd,
+           sum(CASE WHEN m.usage_source = 'none' AND m.output_unbounded = 1 THEN 1 ELSE 0 END) AS unboundedCalls,
            sum(CASE WHEN m.usage_source = 'generation' THEN 1 ELSE 0 END) AS filled
          FROM model_calls m LEFT JOIN model_call_checks c ON c.call_id = m.id
          WHERE m.user_id = ?1 AND m.provider = 'openrouter' AND m.at >= ?2 GROUP BY 1`,
@@ -264,7 +281,7 @@ export async function readMonthChecks(db: D1Database, userId: string, now: Date)
     db
       .prepare(
         `SELECT m.at, m.task, m.model, m.provider_call_id AS callId, m.cost_usd AS costUsd, ${state} AS state,
-           m.usage_source = 'none' AS estimated, c.differences, c.last_error AS lastError
+           m.usage_source = 'none' AS estimated, m.usage_source = 'none' AND m.output_unbounded = 1 AS unbounded, c.differences, c.last_error AS lastError
          FROM model_calls m LEFT JOIN model_call_checks c ON c.call_id = m.id
          WHERE m.user_id = ?1 AND m.provider = 'openrouter' AND m.at >= ?2
            AND (c.state IN ('differs', 'missing', 'failed') OR m.usage_source = 'none')
@@ -272,11 +289,12 @@ export async function readMonthChecks(db: D1Database, userId: string, now: Date)
       )
       .bind(userId, since, ATTENTION_ROWS),
   ]);
-  const out: MonthChecks = { calls: {}, estimated: { calls: 0, usd: 0 }, filled: 0, attention: [] };
+  const out: MonthChecks = { calls: {}, estimated: { calls: 0, usd: 0, unbounded: 0 }, filled: 0, attention: [] };
   for (const r of counts!.results) {
     out.calls[r.state as keyof MonthChecks["calls"]] = Number(r.calls);
     out.estimated.calls += Number(r.estimatedCalls ?? 0);
     out.estimated.usd += Number(r.estimatedUsd ?? 0);
+    out.estimated.unbounded += Number(r.unboundedCalls ?? 0);
     out.filled += Number(r.filled ?? 0);
   }
   out.attention = attention!.results.map((r) => {
@@ -289,6 +307,7 @@ export async function readMonthChecks(db: D1Database, userId: string, now: Date)
       costUsd: Number(r.costUsd),
       state: r.state as AttentionCall["state"],
       estimated: Boolean(r.estimated),
+      unbounded: Boolean(r.unbounded),
       ...(differences ? { differences } : {}),
       ...(r.lastError ? { lastError: String(r.lastError) } : {}),
     };
@@ -304,6 +323,8 @@ export interface KeySpend {
   calls: number;
   costUsd: number;
   estimatedUsd: number;
+  // Of the estimated calls, those whose output could not be bounded.
+  unbounded: number;
   pending: number;
 }
 
@@ -312,13 +333,14 @@ export async function readKeySpend(db: D1Database, userId: string, since: Date):
     .prepare(
       `SELECT count(*) AS calls, coalesce(sum(m.cost_usd), 0) AS costUsd,
          coalesce(sum(CASE WHEN m.usage_source = 'none' THEN m.cost_usd ELSE 0 END), 0) AS estimatedUsd,
+         coalesce(sum(CASE WHEN m.usage_source = 'none' AND m.output_unbounded = 1 THEN 1 ELSE 0 END), 0) AS unbounded,
          coalesce(sum(CASE WHEN c.state = 'pending' THEN 1 ELSE 0 END), 0) AS pending
        FROM model_calls m LEFT JOIN model_call_checks c ON c.call_id = m.id
        WHERE m.user_id = ? AND m.provider = 'openrouter' AND m.at >= ?`,
     )
     .bind(userId, since.toISOString())
     .first<KeySpend>();
-  return { calls: row?.calls ?? 0, costUsd: row?.costUsd ?? 0, estimatedUsd: row?.estimatedUsd ?? 0, pending: row?.pending ?? 0 };
+  return { calls: row?.calls ?? 0, costUsd: row?.costUsd ?? 0, estimatedUsd: row?.estimatedUsd ?? 0, unbounded: row?.unbounded ?? 0, pending: row?.pending ?? 0 };
 }
 
 // One call of a run, as Admin · Usage check shows it: the ledger row's
@@ -330,6 +352,8 @@ export interface RunCall {
   status: number;
   streamed: boolean;
   usageSource: "reply" | "generation" | "none" | null;
+  // Estimated (`usageSource` 'none') with its output not bounded.
+  outputUnbounded: boolean;
   callId: string | null;
   row: RowFigures;
   costSource: string | null;
@@ -339,7 +363,7 @@ export interface RunCall {
 export async function readRunCalls(db: D1Database, userId: string, runId: string): Promise<RunCall[]> {
   const { results } = await db
     .prepare(
-      `SELECT m.id, m.at, m.model, m.status, m.streamed, m.usage_source, m.provider_call_id, m.input_tokens, m.cached_input_tokens,
+      `SELECT m.id, m.at, m.model, m.status, m.streamed, m.usage_source, m.output_unbounded, m.provider_call_id, m.input_tokens, m.cached_input_tokens,
          m.cache_write_tokens, m.cache_write_1h_tokens, m.output_tokens, m.reasoning_tokens, m.cost_usd, m.cost_source,
          c.state, c.attempts, c.prompt_tokens, c.completion_tokens, c.cached_tokens, c.reasoning_tokens AS c_reasoning, c.cost_usd AS c_cost,
          c.streamed AS c_streamed, c.cancelled, c.differences, c.last_error
@@ -358,6 +382,7 @@ export async function readRunCalls(db: D1Database, userId: string, runId: string
       status: Number(r.status),
       streamed: r.streamed === 1,
       usageSource: (r.usage_source as RunCall["usageSource"]) ?? null,
+      outputUnbounded: r.usage_source === "none" && r.output_unbounded === 1,
       callId: (r.provider_call_id as string | null) ?? null,
       row: {
         inputTokens: Number(r.input_tokens),

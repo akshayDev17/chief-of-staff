@@ -43,10 +43,15 @@ export interface Usage {
 // A 2xx reply whose usage the plug-in could not read (a stream cut before its
 // last chunk, a reply with no usage): why, and the plug-in's upper bound on
 // the call's tokens, which the core costs at list price until the provider's
-// own record of the call replaces it. Never $0 for a paid model.
+// own record of the call replaces it. Never $0 for a paid model. The output
+// is bounded by the request's cap or, with none, by the most the model can
+// give; `outputBounded` is false only when the plug-in knows neither, so the
+// output is what the reply carried, an estimate that may be below what the
+// provider charges, and the row is flagged as not bounded.
 export interface Unread {
   why: string;
   bound: Usage;
+  outputBounded: boolean;
 }
 
 // How a streamed reply ended: its usage from the last chunk, or why it had

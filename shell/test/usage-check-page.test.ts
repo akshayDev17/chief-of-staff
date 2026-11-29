@@ -29,7 +29,7 @@ const get = (query = "") => handleUsageCheck(new Request(`${ORIGIN}${USAGE_CHECK
 const STREAM_USAGE = JSON.parse(SHAPES.streamedReply.sse.split("\n").find((l) => l.includes('"usage"'))!.slice("data:".length)).usage as Record<string, unknown>;
 
 const row = (over: Partial<RunCall> = {}): RunCall => ({
-  id: 1, at: NOW.toISOString(), model: "test-sonnet", status: 200, streamed: true, usageSource: "reply", callId: "gen-abc123", costSource: "reported",
+  id: 1, at: NOW.toISOString(), model: "test-sonnet", status: 200, streamed: true, usageSource: "reply", outputUnbounded: false, callId: "gen-abc123", costSource: "reported",
   row: { inputTokens: 94, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 100, outputTokens: 2, reasoningTokens: 0, costUsd: 0.95 },
   ...over,
 });
@@ -142,7 +142,7 @@ describe("the page", () => {
     const ledger: LedgerRow = {
       userId, at: NOW, task: "match", site: "none", runId, provider: "openrouter", model: "test-sonnet", region: "global", pluginVersion: "test", status: 200,
       inputTokens: 94, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 100, outputTokens: 2, reasoningTokens: 0, longPrompt: false, durationMs: 900,
-      costUsd: 0.95, costSource: "reported", usageSource: "reply", streamed: true, providerCallId: "gen-abc123", costedConservatively: {},
+      costUsd: 0.95, costSource: "reported", usageSource: "reply", outputUnbounded: false, streamed: true, providerCallId: "gen-abc123", costedConservatively: {},
     };
     await writeLedgerRow(env.DB, ledger);
     let html = await (await get(`?run=${runId}`)).text();

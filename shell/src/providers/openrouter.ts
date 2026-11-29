@@ -191,15 +191,22 @@ const bytes = (text: string): number => new TextEncoder().encode(text).length;
 // one token for every byte of the request as JSON. A token is at least one
 // byte of text, and the JSON's quotes and field names outweigh the few tokens
 // a chat template adds to each message. Output: the request's own cap
-// (`max_completion_tokens`, `max_tokens`), or, with none, one token for every
-// byte of output the stream carried before it ended, whichever is more. The
-// core costs it at the model's dearest input-side rate
+// (`max_completion_tokens`, `max_tokens`), or, with none, the most the model
+// can give (`maxOutput`, from OpenRouter's model list), or one token for
+// every byte of output the stream carried before it ended, whichever is more.
+// A call with no cap whose model lists no maximum has no output bound: what
+// the stream carried is all there is, so `outputBounded` is false and the
+// row says so. The core costs it at the model's dearest input-side rate
 // (proxy.ts boundCost), until OpenRouter's record of the call replaces it.
-export function unreadBound(request: unknown, outputBytes: number, longPromptFrom?: number): Usage {
+export function unreadBound(request: unknown, outputBytes: number, model: Pick<OpenRouterModel, "longPromptFrom" | "maxOutput"> = {}): { bound: Usage; outputBounded: boolean } {
   const r = (request ?? {}) as Record<string, unknown>;
-  const cap = Math.max(count(r.max_completion_tokens), count(r.max_tokens));
+  const cap = Math.max(count(r.max_completion_tokens), count(r.max_tokens)) || count(model.maxOutput);
   const input = bytes(JSON.stringify(request ?? {}));
-  return { input, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: Math.max(cap, outputBytes), longPrompt: longPromptFrom !== undefined && input >= longPromptFrom };
+  const { longPromptFrom } = model;
+  return {
+    bound: { input, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: Math.max(cap, outputBytes), longPrompt: longPromptFrom !== undefined && input >= longPromptFrom },
+    outputBounded: cap > 0,
+  };
 }
 
 // What a Chat Completions stream carried, as far as it went: the generation
@@ -628,7 +635,8 @@ export function openrouterPlugin(env: OpenRouterEnv, secrets: SecretStore, catal
         },
         body: JSON.stringify(body),
       });
-      const longPromptFrom = byId.get(model)?.longPromptFrom;
+      const listed = byId.get(model);
+      const longPromptFrom = listed?.longPromptFrom;
       // Both from the request as sent.
       const writes = cacheWriteKind(body);
       // "The generation ID is returned in the `X-Generation-Id` response
@@ -645,7 +653,7 @@ export function openrouterPlugin(env: OpenRouterEnv, secrets: SecretStore, catal
           const why = s.done ? "the stream ended with no usage" : "the stream was cut before its last chunk";
           return {
             ...(callId ? { callId } : {}),
-            ...(usage ? { usage } : { unread: { why, bound: unreadBound(body, s.outputBytes, longPromptFrom) } }),
+            ...(usage ? { usage } : { unread: { why, ...unreadBound(body, s.outputBytes, listed) } }),
             ...(s.error ? { error: s.error } : {}),
           };
         });
@@ -662,7 +670,7 @@ export function openrouterPlugin(env: OpenRouterEnv, secrets: SecretStore, catal
       }
       if (!response.ok) return { status: response.status, body: reply, callId, error: errorFromBody(response.status, reply) };
       const usage = usageFromReply(reply, longPromptFrom, writes);
-      if (!usage) return { status: response.status, body: reply, callId, unread: { why: "the reply carried no usage", bound: unreadBound(body, 0, longPromptFrom) } };
+      if (!usage) return { status: response.status, body: reply, callId, unread: { why: "the reply carried no usage", ...unreadBound(body, 0, listed) } };
       return { status: response.status, body: reply, callId, usage };
     },
 

@@ -166,6 +166,34 @@ describe("a call's check against the provider's own record", () => {
     ]);
   });
 
+  it("ends failed when the record request times out or the network fails, naming a request failure, never no credential or the error's words", async () => {
+    openrouter.replies.push({ ...ok(REPLY), callId: "gen-1" }, { ...ok(REPLY), callId: "gen-2" });
+    openrouter.records["gen-1"] = new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    openrouter.records["gen-2"] = new TypeError("fetch failed: words that may quote the key");
+    await callModel(env.DB, { openrouter }, call(), () => NOW);
+    await callModel(env.DB, { openrouter }, call(), () => NOW);
+    await exhaust();
+    expect((await checkRow()).map((c) => [c.provider_call_id, c.state, c.last_error])).toEqual([
+      ["gen-1", "failed", "generation request timed out"],
+      ["gen-2", "failed", "generation request failed"],
+    ]);
+  });
+
+  it("flags a row whose output could not be bounded, and clears the flag once the record fills it", async () => {
+    const bound = { input: 30_000, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 40, longPrompt: false };
+    openrouter.replies.push({ status: 200, body: { reply: "cut short" }, unread: { why: "the stream was cut before its last chunk", bound, outputBounded: false }, callId: "gen-cut" });
+    await callModel(env.DB, { openrouter }, call(), () => NOW);
+    expect(await callRow()).toEqual([expect.objectContaining({ usage_source: "none", output_unbounded: 1, output_tokens: 40 })]);
+    expect((await readMonthChecks(env.DB, userId, NOW)).estimated).toMatchObject({ calls: 1, unbounded: 1 });
+    expect((await readMonthChecks(env.DB, userId, NOW)).attention).toEqual([expect.objectContaining({ estimated: true, unbounded: true })]);
+    expect(await readKeySpend(env.DB, userId, NOW)).toMatchObject({ unbounded: 1 });
+
+    openrouter.records["gen-cut"] = { promptTokens: 7_000, completionTokens: 900, cachedTokens: 0, reasoningTokens: 0, costUsd: 0.04, streamed: true, cancelled: false };
+    expect((await tick(at(60_000))).states).toEqual({ filled: 1 });
+    expect(await callRow()).toEqual([expect.objectContaining({ usage_source: "generation", output_unbounded: 0, output_tokens: 900 })]);
+    expect((await readMonthChecks(env.DB, userId, at(60_000))).estimated).toEqual({ calls: 0, usd: 0, unbounded: 0 });
+  });
+
   it("ends failed when the user is no longer connected, with no credential minted", async () => {
     openrouter.replies.push({ ...ok(REPLY), callId: "gen-1" });
     await callModel(env.DB, { openrouter }, call(), () => NOW);
@@ -179,7 +207,7 @@ describe("a call's check against the provider's own record", () => {
 
   it("fills a row whose reply carried no usage with the provider's record, so the budget counts what was billed", async () => {
     const bound = { input: 30_000, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 1200, longPrompt: false };
-    openrouter.replies.push({ status: 200, body: { reply: "cut short" }, unread: { why: "the stream was cut before its last chunk", bound }, callId: "gen-cut" });
+    openrouter.replies.push({ status: 200, body: { reply: "cut short" }, unread: { why: "the stream was cut before its last chunk", bound, outputBounded: true }, callId: "gen-cut" });
     const outcome = await callModel(env.DB, { openrouter }, call(), () => NOW);
     const { short, long } = await modelPrices(env.DB, sonnet);
     const estimate = boundCost(bound, short, long).usd;
@@ -190,7 +218,7 @@ describe("a call's check against the provider's own record", () => {
     expect(await callRow()).toEqual([expect.objectContaining({ usage_source: "none", cost_source: "list_price", cost_usd: estimate, input_tokens: 30_000, output_tokens: 1200 })]);
     expect(await monthSpend(env.DB, userId, "openrouter", NOW)).toBeCloseTo(estimate, 12);
     let month = await readMonthChecks(env.DB, userId, NOW);
-    expect(month.estimated).toEqual({ calls: 1, usd: estimate });
+    expect(month.estimated).toEqual({ calls: 1, usd: estimate, unbounded: 0 });
     expect(month.attention).toEqual([expect.objectContaining({ state: "pending", estimated: true, costUsd: estimate })]);
 
     openrouter.records["gen-cut"] = { promptTokens: 7_000, completionTokens: 35, cachedTokens: 0, reasoningTokens: 0, costUsd: 0.021_525, streamed: true, cancelled: true };
@@ -222,7 +250,7 @@ describe("what Models › Usage reads", () => {
 
   it("sums the app's count since the current key was made, with what is still estimated or waiting", async () => {
     const bound = { input: 1000, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 10, longPrompt: false };
-    openrouter.replies.push({ ...ok(REPLY), callId: "gen-1" }, { status: 200, body: {}, unread: { why: "the reply carried no usage", bound }, callId: "gen-2" });
+    openrouter.replies.push({ ...ok(REPLY), callId: "gen-1" }, { status: 200, body: {}, unread: { why: "the reply carried no usage", bound, outputBounded: true }, callId: "gen-2" });
     await callModel(env.DB, { openrouter }, call(), () => at(-60_000));
     await callModel(env.DB, { openrouter }, call(), () => NOW);
     const spend = await readKeySpend(env.DB, userId, NOW);

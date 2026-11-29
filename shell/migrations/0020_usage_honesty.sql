@@ -10,7 +10,10 @@
 -- the reply carried no usage and that record has not been read yet, so the
 -- tokens are the plug-in's upper bound and the cost is at list price
 -- (`cost_source` 'list_price'), never $0. NULL: written before this release,
--- from the reply.
+-- from the reply. `output_unbounded`: 1 on a 'none' row whose request set no
+-- output cap and whose model lists no most output, so its output is only what
+-- the reply carried, an estimate that may be below what OpenRouter bills;
+-- Models › Usage flags it as not bounded.
 --
 -- model_call_checks: one row for each call that has OpenRouter's generation
 -- ID, written with the call's ledger row, then completed by the check
@@ -23,6 +26,7 @@
 ALTER TABLE model_calls ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE model_calls ADD COLUMN streamed INTEGER NOT NULL DEFAULT 0 CHECK (streamed IN (0, 1));
 ALTER TABLE model_calls ADD COLUMN usage_source TEXT CHECK (usage_source IN ('reply', 'generation', 'none'));
+ALTER TABLE model_calls ADD COLUMN output_unbounded INTEGER NOT NULL DEFAULT 0 CHECK (output_unbounded IN (0, 1));
 
 CREATE TABLE model_call_checks (
   call_id INTEGER PRIMARY KEY REFERENCES model_calls (id),

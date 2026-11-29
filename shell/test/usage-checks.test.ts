@@ -17,7 +17,7 @@ const LATER = new Date("2026-11-27T10:45:00Z");
 let userId: string;
 let openrouter: TestPlugin;
 
-const none: MonthChecks = { calls: {}, estimated: { calls: 0, usd: 0 }, filled: 0, attention: [] };
+const none: MonthChecks = { calls: {}, estimated: { calls: 0, usd: 0, unbounded: 0 }, filled: 0, attention: [] };
 const card = (over: Partial<ChecksCardInput>) =>
   renderChecksCard({ checks: none, key: { usage: { monthlyUsd: 0, totalUsd: 0 }, readAt: NOW.toISOString() }, taskName: (t) => `Task ${t}`, modelName: (m) => `Model ${m}`, ...over });
 // The page's words as read: a block (and a sub-line, which shows as its own
@@ -38,7 +38,7 @@ describe("the card", () => {
   it("says every checked call matches, and the credit drawn agrees within OpenRouter's rounding", () => {
     const html = card({
       checks: { ...none, calls: { agrees: 3, pending: 1 } },
-      keySpend: { calls: 4, costUsd: 0.0123456, estimatedUsd: 0, pending: 1 },
+      keySpend: { calls: 4, costUsd: 0.0123456, estimatedUsd: 0, unbounded: 0, pending: 1 },
       keySince: "2026-11-27T09:00:00.000Z",
       key: { usage: { monthlyUsd: 0.0123456, totalUsd: 0.0123459 }, readAt: NOW.toISOString() },
     });
@@ -50,19 +50,19 @@ describe("the card", () => {
 
   it("names a gap in the credit drawn, with what the app knows of it", () => {
     const html = card({
-      checks: { ...none, calls: { agrees: 1, pending: 2 }, estimated: { calls: 1, usd: 0.04 } },
-      keySpend: { calls: 3, costUsd: 0.5, estimatedUsd: 0.04, pending: 2 },
+      checks: { ...none, calls: { agrees: 1, pending: 2 }, estimated: { calls: 1, usd: 0.04, unbounded: 0 } },
+      keySpend: { calls: 3, costUsd: 0.5, estimatedUsd: 0.04, unbounded: 0, pending: 2 },
       keySince: "2026-11-27T09:00:00.000Z",
       key: { usage: { monthlyUsd: 0.4, totalUsd: 0.4 }, readAt: NOW.toISOString() },
     });
     expect(text(html)).toContain("The app's count is $0.10 more. Known so far: 2 calls still wait for their check, and OpenRouter's figure may not include the newest calls yet; $0.04 of the app's count is an upper bound for replies that gave no usage.");
     expect(text(html)).toContain("1 reply gave no usage, so its cost is an upper bound for now.");
-    const unknown = card({ checks: { ...none, calls: { agrees: 1 } }, keySpend: { calls: 1, costUsd: 0.5, estimatedUsd: 0, pending: 0 }, keySince: "2026-11-27T09:00:00.000Z", key: { usage: { monthlyUsd: 0.6, totalUsd: 0.6 }, readAt: "" } });
+    const unknown = card({ checks: { ...none, calls: { agrees: 1 } }, keySpend: { calls: 1, costUsd: 0.5, estimatedUsd: 0, unbounded: 0, pending: 0 }, keySince: "2026-11-27T09:00:00.000Z", key: { usage: { monthlyUsd: 0.6, totalUsd: 0.6 }, readAt: "" } });
     expect(text(unknown)).toContain("The app's count is $0.10 less. The app knows no reason. Compare the calls on OpenRouter's Activity page.");
   });
 
   it("says why OpenRouter's figure for the key could not be read", () => {
-    const html = card({ checks: { ...none, calls: { agrees: 1 } }, keySpend: { calls: 1, costUsd: 0.5, estimatedUsd: 0, pending: 0 }, keySince: "2026-11-27T09:00:00.000Z", key: { unread: "OpenRouter did not answer" } });
+    const html = card({ checks: { ...none, calls: { agrees: 1 } }, keySpend: { calls: 1, costUsd: 0.5, estimatedUsd: 0, unbounded: 0, pending: 0 }, keySince: "2026-11-27T09:00:00.000Z", key: { unread: "OpenRouter did not answer" } });
     expect(text(html)).toContain("The app could not read the credit OpenRouter drew for your current key just now: OpenRouter did not answer.");
   });
 
@@ -72,8 +72,8 @@ describe("the card", () => {
         ...none,
         calls: { agrees: 5, differs: 1, missing: 1, unchecked: 40, no_id: 2 },
         attention: [
-          { at: "2026-11-27T10:30:12.000Z", task: "fill_form", model: "anthropic/claude-sonnet-5.5", callId: "gen-9", costUsd: 0.0123, state: "differs", estimated: false, differences: { cost_usd: [0.0123, 0.0131], prompt_tokens: [7500, 7400] } },
-          { at: "2026-11-27T10:20:00.000Z", task: "match", model: "openai/gpt-6-luna", callId: "gen-8", costUsd: 0.0001, state: "missing", estimated: false },
+          { at: "2026-11-27T10:30:12.000Z", task: "fill_form", model: "anthropic/claude-sonnet-5.5", callId: "gen-9", costUsd: 0.0123, state: "differs", estimated: false, unbounded: false, differences: { cost_usd: [0.0123, 0.0131], prompt_tokens: [7500, 7400] } },
+          { at: "2026-11-27T10:20:00.000Z", task: "match", model: "openai/gpt-6-luna", callId: "gen-8", costUsd: 0.0001, state: "missing", estimated: false, unbounded: false },
         ],
       },
     });
@@ -87,10 +87,28 @@ describe("the card", () => {
   });
 
   it("says what a reply with no usage holds until OpenRouter's record replaces it", () => {
-    const pending = { at: "", task: "t", model: "m", callId: "gen-1", costUsd: 0.0421, state: "pending" as const, estimated: true };
+    const pending = { at: "", task: "t", model: "m", callId: "gen-1", costUsd: 0.0421, state: "pending" as const, estimated: true, unbounded: false };
     expect(attentionText(pending)).toBe("The reply gave no usage: costed at list price as an upper bound, $0.0421, until OpenRouter's record is read.");
     expect(attentionText({ ...pending, state: "missing" })).toBe("OpenRouter has no record of this call.");
     expect(attentionText({ ...pending, state: "failed", lastError: "not connected" })).toBe("The app could not ask OpenRouter (not connected).");
+  });
+
+  it("flags a reply whose output could not be bounded as not bounded, never as an upper bound", () => {
+    const call = { at: "2026-11-27T10:30:12.000Z", task: "match", model: "m", callId: "gen-cut", costUsd: 0.0002, state: "pending" as const, estimated: true, unbounded: true };
+    const html = card({
+      checks: { ...none, calls: { pending: 1 }, estimated: { calls: 1, usd: 0.0002, unbounded: 1 }, attention: [call] },
+      keySpend: { calls: 1, costUsd: 0.0002, estimatedUsd: 0.0002, unbounded: 1, pending: 1 },
+      keySince: "2026-11-27T09:00:00.000Z",
+      key: { usage: { monthlyUsd: 0.05, totalUsd: 0.05 }, readAt: NOW.toISOString() },
+    });
+    expect(html).toContain('class="verdict warn"');
+    expect(text(html)).toContain("1 reply gave no usage and is not bounded, so its cost is an estimate that may be low.");
+    expect(text(html)).toContain("1 of them is not bounded: neither the request nor OpenRouter's model list sets the most output it could give, so its cost is an estimate from the output seen and may be below what OpenRouter bills.");
+    expect(text(html)).toContain("$0.0002 of the app's count is an estimate for replies that gave no usage, 1 of which is not bounded and may be below what OpenRouter drew.");
+    expect(attentionText(call)).toBe(
+      "Not bounded: the reply gave no usage, and neither the request nor OpenRouter's model list sets the most output it could give, so its cost, $0.0002, is an estimate from the output seen and may be below what OpenRouter bills, until OpenRouter's record is read.",
+    );
+    expect(attentionText(call)).not.toContain("upper bound");
   });
 
   it("gives dollars exactly, to seven places", () => {
@@ -103,7 +121,7 @@ describe("on the page", () => {
     writeLedgerRow(env.DB, {
       userId, at: NOW, task: "cover_letter", site: "none", provider: "openrouter", model: "test-sonnet", region: "global", pluginVersion: "test", status: 200,
       inputTokens: 1000, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, outputTokens: 100, longPrompt: false, durationMs: 10,
-      costUsd: 0.5, costSource: "reported", usageSource: "reply", streamed: true, reasoningTokens: 0, costedConservatively: {}, ...over,
+      costUsd: 0.5, costSource: "reported", usageSource: "reply", outputUnbounded: false, streamed: true, reasoningTokens: 0, costedConservatively: {}, ...over,
     });
 
   beforeEach(async () => {

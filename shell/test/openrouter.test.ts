@@ -296,12 +296,43 @@ describe("usage honesty: streams, caches and OpenRouter's own record", () => {
     expect(u).toMatchObject({ output: 30, reasoning: 22 });
   });
 
-  it("bounds a reply with no usage from above: a token a byte of the request, and the output cap or the bytes streamed", () => {
+  it("bounds a reply with no usage from above: a token a byte of the request, and the output cap, else the model's most output", () => {
     const request = { model: "m", messages: [{ role: "user", content: "héllo" }], max_tokens: 50 };
     const bytes = new TextEncoder().encode(JSON.stringify(request)).length;
-    expect(unreadBound(request, 10)).toEqual({ input: bytes, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 50, longPrompt: false });
-    expect(unreadBound({ ...request, max_tokens: undefined }, 80).output).toBe(80);
-    expect(unreadBound(request, 0, 10).longPrompt).toBe(true);
+    expect(unreadBound(request, 10)).toEqual({ bound: { input: bytes, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 50, longPrompt: false }, outputBounded: true });
+    expect(unreadBound(request, 10, { maxOutput: 64_000 }).bound.output).toBe(50);
+    expect(unreadBound({ ...request, max_tokens: undefined }, 80, { maxOutput: 64_000 })).toMatchObject({ bound: { output: 64_000 }, outputBounded: true });
+    expect(unreadBound({ ...request, max_tokens: undefined }, 80)).toMatchObject({ bound: { output: 80 }, outputBounded: false });
+    expect(unreadBound(request, 0, { longPromptFrom: 10 }).bound.longPrompt).toBe(true);
+  });
+
+  it("keeps each model's most output from OpenRouter's list: the top provider's max completion tokens, else its context length", () => {
+    const listed = (over: Record<string, unknown>) => ({
+      id: "maker/m", name: "M", architecture: { input_modalities: ["text"], output_modalities: ["text"] }, pricing: { prompt: "0.000001", completion: "0.000002" }, ...over,
+    });
+    const parse = (over: Record<string, unknown>) => parseModels({ data: [listed(over)] }, NOW).catalog.models[0]!;
+    expect(parse({ context_length: 1_000_000, top_provider: { max_completion_tokens: 64_000 } }).maxOutput).toBe(64_000);
+    expect(parse({ context_length: 1_000_000, top_provider: { max_completion_tokens: null } }).maxOutput).toBe(1_000_000);
+    expect(parse({}).maxOutput).toBeUndefined();
+    expect(CATALOG.models.find((m) => m.id === "anthropic/claude-sonnet-5.5")?.maxOutput).toBeGreaterThan(0);
+  });
+
+  it("bounds a cut stream whose request set no cap at the model's most output, and flags it when the list gives none", async () => {
+    const cut = SHAPES.streamedReply.sse.split("\n").filter((l) => !l.includes('"usage"') && !l.includes("[DONE]")).join("\n");
+    const streams = fakeFetch({ chat: () => new Response(cut, { headers: { "content-type": "text/event-stream", "x-generation-id": "gen-cut" } }) });
+    const catalog = { readAt: NOW.toISOString(), models: [{ id: "maker/listed", name: "Listed", tools: true, maxOutput: 64_000 }, { id: "maker/unlisted", name: "Unlisted", tools: true }] };
+    const plugin = openrouterPlugin(ENV, memorySecrets(), catalog, streams);
+    const request = SHAPES.agentStreamRequest.body;
+    const ended = async (model: string) => {
+      const reply = await plugin.call({ credential: ISSUED_KEY, connection: {}, model, location: "global", request });
+      await new Response(reply.stream).text();
+      return reply.ended!;
+    };
+    expect(await ended("maker/listed")).toMatchObject({ callId: "gen-cut", unread: { why: "the stream was cut before its last chunk", bound: { output: 64_000 }, outputBounded: true } });
+    const unbounded = await ended("maker/unlisted");
+    expect(unbounded.unread).toMatchObject({ outputBounded: false });
+    expect(unbounded.unread!.bound.output).toBeGreaterThan(0);
+    expect(unbounded.unread!.bound.output).toBeLessThan(64_000);
   });
 
   it("reads OpenRouter's generation record: native token counts and the cost, the upstream cost added only through the user's own provider key", () => {
