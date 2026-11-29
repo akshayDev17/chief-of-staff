@@ -285,6 +285,7 @@ describe("a step's container figures", () => {
     detail: null,
     size: "basic",
     readyMs: 1234,
+    refusal: null,
     ...s,
   });
 
@@ -293,6 +294,10 @@ describe("a step's container figures", () => {
     expect(containerStart(step({ readyMs: 0 }))).toBe("0.0 s");
     expect(containerStart(step({ readyMs: null, endedAt: null, outcome: null }))).toBe("starting");
     expect(containerStart(step({ readyMs: null, outcome: "failed" }))).toBe("never answered");
+  });
+
+  it("says an image that answered and was then refused answered, with the time and the reason", () => {
+    expect(containerStart(step({ readyMs: 3000, outcome: "failed", refusal: "SeamMismatch: started tag <a>" }))).toBe("answered in 3.0 s, then refused: SeamMismatch: started tag &lt;a&gt;");
   });
 
   it("gives the memory of the instance type the step asked for, from Cloudflare's published table", () => {

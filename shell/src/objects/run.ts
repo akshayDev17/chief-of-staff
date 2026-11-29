@@ -149,6 +149,9 @@ export interface RunStepRecord {
   // container that never answered, and for a step recorded before the run
   // kept it.
   readyMs: number | null;
+  // Why the image was refused after it answered (readyMs is then set): the
+  // wrong tag, or an info the Worker could not read. Null otherwise.
+  refusal: string | null;
 }
 
 // User ids are the users table's UUIDs (and the storage check's own ids,
@@ -240,6 +243,14 @@ export const RUN_STEPS: readonly StorageStep[] = [
       // Each step's instance type and how long its container took to answer.
       sql.exec("ALTER TABLE run_steps ADD COLUMN size TEXT");
       sql.exec("ALTER TABLE run_steps ADD COLUMN ready_ms INTEGER CHECK (ready_ms IS NULL OR ready_ms >= 0)");
+    },
+  },
+  {
+    name: "step container refusal",
+    apply(sql) {
+      // Why an image that answered was refused (the wrong tag, an info it
+      // could not read), so its start time is not read as a failure to answer.
+      sql.exec("ALTER TABLE run_steps ADD COLUMN refusal TEXT");
     },
   },
 ];
@@ -365,6 +376,7 @@ export class Run extends DurableObject<RunEnv> {
         detail: string | null;
         size: string | null;
         ready_ms: number | null;
+        refusal: string | null;
       }>("SELECT * FROM run_steps ORDER BY seq")
       .toArray()
       .map((s) => ({
@@ -378,6 +390,7 @@ export class Run extends DurableObject<RunEnv> {
         detail: s.detail,
         size: s.size,
         readyMs: s.ready_ms,
+        refusal: s.refusal,
       }));
   }
 
@@ -732,8 +745,9 @@ export class Run extends DurableObject<RunEnv> {
   // every-minute sweep (endStrandedContainerRun).
   //
   // Step `seq` records the instance type its container starts as, just
-  // before the start, and how long the container took to answer
-  // (AgentStarted.readyMs), once it has (the run's page, reply-control.ts).
+  // before the start, how long the container took to answer once it has, and
+  // why an image that answered was then refused (the run's page,
+  // reply-control.ts).
   private async inContainer(seq: number, step: RunStep, before: () => void): Promise<{ started: AgentStarted; reply: RunReply }> {
     const row = this.held();
     const props = { run: row.run_id, user: row.user_id, object: this.ctx.id.toString() };
@@ -742,8 +756,15 @@ export class Run extends DurableObject<RunEnv> {
     const metered: OpenContainerRun = { id: await recordContainerStart(this.env.DB, { userId: row.user_id, runId: row.run_id, size }, new Date()), userId: row.user_id, runId: row.run_id };
     try {
       this.ctx.storage.sql.exec("UPDATE run_steps SET size = ? WHERE seq = ?", size, seq);
-      const started = await startAgent(this.ctx, { tag: row.image_tag, size, props, fetchers: cosFetchers(this.ctx.exports as unknown as Record<string, unknown>, props) });
-      this.ctx.storage.sql.exec("UPDATE run_steps SET ready_ms = ? WHERE seq = ?", started.readyMs, seq);
+      const sql = this.ctx.storage.sql;
+      const started = await startAgent(
+        this.ctx,
+        { tag: row.image_tag, size, props, fetchers: cosFetchers(this.ctx.exports as unknown as Record<string, unknown>, props) },
+        { onAnswered: (readyMs) => sql.exec("UPDATE run_steps SET ready_ms = ? WHERE seq = ?", readyMs, seq) },
+      ).catch((error) => {
+        sql.exec("UPDATE run_steps SET refusal = ? WHERE seq = ? AND ready_ms IS NOT NULL", describeError(error), seq);
+        throw error;
+      });
       try {
         this.recordPromptVersion(started.prompts);
         if (row.browser === 1 && "resume" in step) await restoreBrowserState(this.ctx);

@@ -233,9 +233,13 @@ const nextStep = (step: string): string => esc(NEXT_STEPS[step] ?? step);
 // run.ts inContainer), and its memory, from the instance type it was started
 // as at Cloudflare's published size (prices/cloudflare-containers.json).
 // Cloudflare's container API reports neither figure to the Worker. "–": no
-// container started, or the step is from before the run kept them.
+// container started, or the step is from before the run kept them. "Never
+// answered" is the readiness timeout; an image that answered and was then
+// refused shows its time and the reason.
 export function containerStart(s: RunStepRecord): string {
-  if (s.readyMs !== null) return `${(s.readyMs / 1000).toFixed(1)} s`;
+  const seconds = s.readyMs === null ? null : `${(s.readyMs / 1000).toFixed(1)} s`;
+  if (seconds !== null && s.refusal !== null) return `answered in ${seconds}, then refused: ${esc(s.refusal)}`;
+  if (seconds !== null) return seconds;
   if (s.size === null) return "–";
   return s.endedAt === null ? "starting" : "never answered";
 }
@@ -433,7 +437,7 @@ function renderRun(view: RunView, addresses: string[]): string {
   const stepRows = steps
     .map(
       (s, i) =>
-        `<tr><td data-l="Step">${i + 1}. ${s.kind === "start" ? "start" : `resume <span class="mono">${esc(s.callId ?? "")}</span>`}</td><td data-l="Image tag" class="mono nowrap">${esc(s.imageTag)}</td><td data-l="Prompts" class="mono nowrap">${esc(s.prompts ?? "–")}</td><td data-l="Started">${when(s.startedAt)}</td><td data-l="Ended">${when(s.endedAt)}</td><td data-l="Container start" class="nowrap">${containerStart(s)}</td><td data-l="Memory" class="nowrap">${containerMemory(s)}</td><td data-l="Outcome">${esc(s.outcome ?? "in its container")}</td><td data-l="Detail">${esc(s.detail ?? "–")}</td></tr>`,
+        `<tr><td data-l="Step">${i + 1}. ${s.kind === "start" ? "start" : `resume <span class="mono">${esc(s.callId ?? "")}</span>`}</td><td data-l="Image tag" class="mono nowrap">${esc(s.imageTag)}</td><td data-l="Prompts" class="mono nowrap">${esc(s.prompts ?? "–")}</td><td data-l="Started">${when(s.startedAt)}</td><td data-l="Ended">${when(s.endedAt)}</td><td data-l="Container start"${s.refusal === null ? ' class="nowrap"' : ""}>${containerStart(s)}</td><td data-l="Memory" class="nowrap">${containerMemory(s)}</td><td data-l="Outcome">${esc(s.outcome ?? "in its container")}</td><td data-l="Detail">${esc(s.detail ?? "–")}</td></tr>`,
     )
     .join("");
   const stepOf = (at: string): string => {

@@ -3,7 +3,7 @@
 // the five names before starting with the internet off, checks the image is
 // the tag it meant, and stops the container when the step ends.
 import { describe, expect, it } from "vitest";
-import { checkAgentImage, IDLE_STOP_MS, ImageNotInMap, sendStep, startAgent, stopAgent, type AgentStart } from "../src/agent/container";
+import { AgentNotReady, checkAgentImage, IDLE_STOP_MS, ImageNotInMap, sendStep, startAgent, stopAgent, type AgentStart } from "../src/agent/container";
 import { COS_NAMES, cosFetchers, type CosName } from "../src/agent/names";
 import { SeamMismatch } from "../src/agent/seam";
 import v1Finished from "../../testdata/seam/v1/run-finished.reply.json";
@@ -54,6 +54,16 @@ describe("starting the agent", () => {
     const wrong = fakeContainer(MAP, () => ({}), { infoTag: "agent-v0.1.0-2" });
     await expect(startAgent(wrong.ctx, start("agent-v0.1.0-1"), fast)).rejects.toThrow(SeamMismatch);
     expect(wrong.isRunning()).toBe(false);
+  });
+
+  it("tells when the image answered, before it checks the answer, but never when it does not answer", async () => {
+    const told: number[] = [];
+    const wrong = fakeContainer(MAP, () => ({}), { infoTag: "agent-v0.1.0-2" });
+    await expect(startAgent(wrong.ctx, start("agent-v0.1.0-1"), { ...fast, onAnswered: (ms) => told.push(ms) })).rejects.toThrow(SeamMismatch);
+    expect(told).toHaveLength(1);
+    const silent = fakeContainer(MAP, () => ({}), { notReadyFor: Infinity });
+    await expect(startAgent(silent.ctx, start("agent-v0.1.0-1"), { ...fast, onAnswered: (ms) => told.push(ms) })).rejects.toThrow(AgentNotReady);
+    expect(told).toHaveLength(1);
   });
 });
 

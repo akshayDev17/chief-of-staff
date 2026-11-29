@@ -133,7 +133,7 @@ const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
 export async function startAgent(
   ctx: DurableObjectState,
   start: AgentStart,
-  opts: { readyTimeoutMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
+  opts: { readyTimeoutMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number; onAnswered?: (readyMs: number) => void } = {},
 ): Promise<AgentStarted> {
   const image = agentImage(ctx, start.tag);
   const container = containerOf(ctx);
@@ -148,6 +148,9 @@ export async function startAgent(
   try {
     const answered = await readyInfo(container, opts.readyTimeoutMs ?? READY_TIMEOUT_MS, opts.sleep ?? pause);
     const readyMs = Math.max(0, now() - requested);
+    // Told before the checks below, so an image that answered and was then
+    // refused still has its time kept.
+    opts.onAnswered?.(readyMs);
     const info = decodeInfo(answered);
     if (info.image !== start.tag) throw new SeamMismatch(`started tag ${start.tag}, but the image says it is ${info.image}`);
     return { tag: start.tag, seam: info.seam, prompts: info.prompts, adk: info.adk, readyMs };
