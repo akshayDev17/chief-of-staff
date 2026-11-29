@@ -223,6 +223,7 @@ function waitSummary(w: WaitRecord): string {
 
 function waitState(w: WaitRecord): string {
   if (w.state === "open") return w.holdUntil && Date.parse(w.holdUntil) > Date.now() ? "open, the container held for an answer" : "open";
+  if (w.state === "ended") return "ended: the run finished before it was answered";
   const closed = w.closedBy === "timeout" ? "timed out" : w.closedBy === "mail" ? "answered by mail" : "answered";
   if (w.deliveredAt) return `${closed}; delivered ${w.deliveredBy === "live" ? "to the live container" : "in a new container"}`;
   if (w.nextDeliveryAt) return `${closed}; delivery due ${when(w.nextDeliveryAt)}${w.failedDeliveries ? ` (${w.failedDeliveries} failed)` : ""}`;
@@ -377,7 +378,7 @@ function renderRun(view: RunView, addresses: string[]): string {
     })
     .join("");
   const stuck = waits
-    .filter((w) => w.state !== "open" && !w.deliveredAt && !w.nextDeliveryAt)
+    .filter((w) => w.state !== "open" && w.state !== "ended" && !w.deliveredAt && !w.nextDeliveryAt)
     .map(
       (w) =>
         `${banner(`Delivering ${esc(w.name)}'s result failed ${w.failedDeliveries} times: ${esc(w.lastError ?? "")}`, "warn", "alert")}<form method="post"><input type="hidden" name="action" value="deliver-again"><input type="hidden" name="run" value="${esc(runId)}"><input type="hidden" name="call" value="${esc(w.callId)}"><button type="submit" class="btn">Deliver again</button></form>`,

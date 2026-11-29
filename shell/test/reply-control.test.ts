@@ -3,7 +3,7 @@
 // proof runs, a parked run's question answered once and a second answer
 // changing nothing, the run's record (its waits, its steps and their image
 // tags, its model calls), and the refusals.
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { EMAIL_START_TEXT, PROOF_TYPES } from "../src/objects/reply-control";
@@ -115,7 +115,8 @@ describe("the reply control", () => {
     const emailRun = env.RUN.getByName(`${userId}/${new URL(email.headers.get("location")!).searchParams.get("run")}`);
     expect(await emailRun.record()).toMatchObject({ type: PROOF_TYPES.email, mail: { from: ["owner@example.com", "example.org"], subject: "test code" } });
     expect((await emailRun.steps())[0] ?? { kind: "start" }).toMatchObject({ kind: "start" });
-    expect(EMAIL_START_TEXT).toContain("verification code");
+    const startText = await runInDurableObject(emailRun, (_, state) => state.storage.sql.exec<{ start_text: string }>("SELECT start_text FROM run").one().start_text);
+    expect(startText).toBe(EMAIL_START_TEXT);
   });
 
   it("refuses a proof run the form cannot make", async () => {
@@ -162,6 +163,22 @@ describe("the reply control", () => {
     expect(again.headers.get("location")).toContain("said=already");
     expect(await (await send(again.headers.get("location")!)).text()).toContain("That question was already answered, so this answer changed nothing.");
     expect(await stub.steps()).toHaveLength(2);
+  });
+
+  it("asks nothing for a run that finished with its question still open, and an answer to it changes nothing", async () => {
+    const { runId, stub } = await startedRun(async (_body, run) => {
+      await openWaitIn(run, { callId: "adk-q", name: "ask_owner", args: { question: "Notice period?" } });
+      return { outcome: "failed", error: { kind: "agent_error", message: "the reply was lost" } };
+    });
+    await finished(stub);
+    const html = await (await send(`${BASE}?run=${runId}`)).text();
+    expect(html).not.toContain("<h2>It asks you</h2>");
+    expect(html).not.toContain("Deliver again");
+    expect(html).toContain("ended: the run finished before it was answered");
+    const late = await post({ action: "answer", run: runId, call: "adk-q", answer: "one month" });
+    expect(late.status).toBe(303);
+    expect(late.headers.get("location")).toContain("said=already");
+    expect((await stub.waits())[0]).toMatchObject({ state: "ended", result: { status: "run_finished" } });
   });
 
   it("refreshes a run's page while a step is under way", async () => {

@@ -11,7 +11,9 @@
 // closes (run.ts). A mail for the user, from any source (src/mail/match.ts),
 // is handed here (`handMail`) and given to the oldest waiting run that
 // expects it; the run's own record decides, so an entry left on the list
-// after its record closed only answers closed, and is dropped.
+// after its record closed only answers closed, and is dropped. A run that
+// does not answer at all (its object failed, or was reset by a deploy) keeps
+// its entry, so the next mail can still wake it.
 
 import { DurableObject } from "cloudflare:workers";
 import { matchMail, type Mail, type MailExpect, type MailKind, type MailMatch } from "../mail/match";
@@ -179,13 +181,15 @@ export class Chief extends DurableObject<ChiefEnv> {
         if (!closest || rank(match) > rank(closest)) closest = match;
         continue;
       }
+      let answered;
       try {
-        const answered = await runStub(this.env, userId, wait.runId).answer(wait.callId, match.result, "mail", at);
-        if (answered.changed) return { woke: { runId: wait.runId, callId: wait.callId } };
+        answered = await runStub(this.env, userId, wait.runId).answer(wait.callId, match.result, "mail", at);
       } catch (error) {
         console.error(`chief: mail for run ${wait.runId} not taken: ${error instanceof Error ? error.message : String(error)}`);
+        continue;
       }
-      // Closed, or its run finished: the entry was stale.
+      if (answered.changed) return { woke: { runId: wait.runId, callId: wait.callId } };
+      // Closed already, or ended with its run: the entry was stale.
       this.unlistWait(userId, wait.runId, wait.callId);
     }
     return { woke: null, why: closest && !closest.matched ? `${closest.why} (from ${domainOf(mail.from)})` : "no waiting run took it" };

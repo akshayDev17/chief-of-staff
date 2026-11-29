@@ -139,7 +139,9 @@ response of the call it closes, in a new container on the run's own tag
 for the hold time (L17, 10 minutes, the agent's `hold`), to that live
 container's long poll (`deliveredBy: "live"`). Whichever takes it marks it
 delivered in one write; a late poll of a result that went to a resume is
-refused.
+refused. A record still open when its run finishes is closed in the same turn,
+`ended` with `{"status": "run_finished"}`, and delivered never: nothing
+answers it after, and the reply control shows no question for it.
 
 **The alarm takes every step**, so nothing waits on a caller: a queued start,
 a timeout (closing the record with `{"status": "timed_out", "next_step"}`),
@@ -148,11 +150,24 @@ it did is unknown. A delivery that fails parks the run again and is tried
 again after 1 minute, 10 minutes and an hour (`DELIVERY_RETRY_SECONDS`), then
 waits for the reply control's Deliver again. A step whose object's instance
 ended during it is found still open by the next alarm and counted as failed
-the same way, so no run is left running with nothing taking it. Cloudflare gives an alarm
+the same way, whatever state its run was left in, so no run is left running
+with nothing taking it and no lost delivery is retried uncounted. Cloudflare gives an alarm
 handler 15 minutes of wall time ("Alarm handler invocations have a maximum
 wall time of 15 minutes", workers/platform/limits/); the longest step here, a
 start that holds its container for the hold time, fits inside it, and a
 browser run whose step could outlast it must be driven another way (T27).
+
+**A browser run's state** (`browser` at start) survives a cold resume:
+before its container stops on a waiting call, the run has the container save
+its browser state through files.cos, and every resume step has the new
+container restore it first, before the step is sent (`src/agent/container.ts`
+`saveBrowserState`, `restoreBrowserState`). files.cos keeps it as one opaque
+blob per run under the user's own R2 prefix, sealed with the user's key
+(`users/<user>/browser-state/<run>`, `src/files.ts`), in the bucket bound as
+FILES; until the account has one, files.cos refuses with a plain reason.
+Reopening the form, restoring that state in Chrome and refilling it from the
+saved answers are the image's, with Chrome (T27), proven on real forms in
+M12 steps 6 and 7 and M13 steps 10 and 11; effect keys still guard submit.
 
 **Effect keys.** A tool that acts on the outside world claims its key
 (`POST /v1/effects/<key>`) before acting and records the outcome after
@@ -164,7 +179,8 @@ tool acts on the outside world yet; T43 (M6) proves it live.
 from any source, is handed to `Chief.handMail`, which gives it to the oldest
 waiting `await_email` run whose expectation it meets (`src/mail/match.ts`);
 the run's own record decides, so an entry left on the list after its record
-closed only answers closed, and is dropped. M3's mail source is Cloudflare
+closed only answers closed, and is dropped; a run whose object fails to
+answer keeps its entry, so the next mail can still wake it. M3's mail source is Cloudflare
 Email Routing to an address the app owns (`src/mail/routed.ts`); T117 decides
 how real job mail arrives, and it hands mail to the same point.
 

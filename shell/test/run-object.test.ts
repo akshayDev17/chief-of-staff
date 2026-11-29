@@ -88,6 +88,7 @@ describe("a Run object's record", () => {
       promptVersion: "prompts-3",
       mail: null,
       waitTimeoutSeconds: null,
+      browser: false,
       createdAt: at(0).toISOString(),
       updatedAt: at(0).toISOString(),
     });

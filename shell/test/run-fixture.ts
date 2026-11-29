@@ -2,7 +2,8 @@
 // with a stand-in for Cloudflare's container API (fake-container.ts) whose
 // image is `agent`: given each /v1/run body, it replies as the image would,
 // and may call the run's sessions.cos on the way, as the image's waiting
-// tools do (agent/cos_agent/waits.py).
+// tools do (agent/cos_agent/waits.py). A browser run's save and restore of
+// its state reach `agent` too, named by their path.
 
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { runObjectName, type Run, type RunRecord, type RunStart, type RunStepRecord } from "../src/objects/run";
@@ -11,7 +12,7 @@ import { fakeContainer, IMAGE_MAP } from "./fake-container";
 export const USER = "6f1c2a7e-0d4b-4f6e-9a51-3b2c1d0e9f87";
 export const TAG = "agent-v0.1.0-1";
 
-export type Agent = (body: Record<string, unknown>, run: Run) => unknown | Promise<unknown>;
+export type Agent = (body: Record<string, unknown>, run: Run, path: string) => unknown | Promise<unknown>;
 
 // The image's reply fields every reply carries.
 export const said = { seam: 1, prompts: "prompts-v1" };
@@ -22,7 +23,7 @@ export async function runWith(agent: Agent, start: Partial<RunStart> = {}, opts:
   const runId = opts.runId ?? crypto.randomUUID();
   const stub = env.RUN.getByName(runObjectName(userId, runId));
   let instance: Run | undefined;
-  const fake = fakeContainer(IMAGE_MAP, async (_path, body) => ({ ...said, ...((await agent(body as Record<string, unknown>, instance!)) as object), image: tag }));
+  const fake = fakeContainer(IMAGE_MAP, async (path, body) => ({ ...said, ...((await agent(body as Record<string, unknown>, instance!, path)) as object), image: tag }));
   // The container is attached before the run begins: its alarm takes the
   // first step at once.
   await runInDurableObject(stub, (run: Run, state) => {

@@ -16,6 +16,13 @@
 // row in `run_moves` with its time, and each step in a container a row in
 // `run_steps`, with the tag it ran on and how it ended.
 //
+// A browser run (T27) keeps its page across a cold resume: before its
+// container stops on a waiting call, the run has the container save its
+// browser state through files.cos, and every resume step has the new
+// container restore it first, before the step is sent (src/agent/
+// container.ts). Reopening the form and refilling it from the saved answers
+// are the agent's, with Chrome (T27, M12, M13).
+//
 // Every step runs from the object's alarm, so nothing waits on a caller:
 //   - the start: `begin` with the run's first message queues it;
 //   - a timeout: an open waiting record past its time closes with the
@@ -23,7 +30,8 @@
 //   - a delivery: a closed record's result goes to the agent as the function
 //     response of the call it closes, in a new container on the run's own tag.
 // A reply (`answer`) or a matching mail (the user's Chief, handMail) closes a
-// record; a second one finds it closed and changes nothing. A step's time is
+// record; a second one finds it closed and changes nothing. A record still
+// open when the run finishes is closed then, ended. A step's time is
 // bounded by the alarm's: Cloudflare gives an alarm handler 15 minutes of
 // wall time, and the longest step, a start that holds its container open for
 // an answer (L17, 10 minutes), fits inside it.
@@ -34,10 +42,11 @@
 // Deliver again. The container is stopped when every step ends, whatever
 // happened. A step whose instance ended during it (the alarm's wall time ran
 // out, or the instance was evicted) is found still open by the next alarm
-// and counted as failed the same way.
+// and counted as failed the same way: a lost delivery is a failed delivery,
+// whatever state its run was left in.
 
 import { DurableObject } from "cloudflare:workers";
-import { agentImage, checkAgentImage, NO_BROWSER_SIZE, sendStep, startAgent, stopAgent, type AgentStarted, type ImageCheck } from "../agent/container";
+import { agentImage, checkAgentImage, NO_BROWSER_SIZE, restoreBrowserState, saveBrowserState, sendStep, startAgent, stopAgent, type AgentStarted, type ImageCheck } from "../agent/container";
 import { cosFetchers } from "../agent/names";
 import type { RunReply, RunStep, WaitingCall } from "../agent/seam";
 import { readMailExpect, type MailExpect } from "../mail/match";
@@ -91,6 +100,9 @@ export interface RunStart {
   // A timeout for the run's waits shorter than their own (the reply
   // control's short-timeout proof, M3 step 6).
   waitTimeoutSeconds?: number;
+  // The run drives a browser: its state is saved before its container stops
+  // to wait, and restored on every cold resume.
+  browser?: boolean;
 }
 
 export interface RunRecord {
@@ -102,6 +114,7 @@ export interface RunRecord {
   promptVersion: string | null;
   mail: MailExpect | null;
   waitTimeoutSeconds: number | null;
+  browser: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -202,10 +215,12 @@ export const RUN_STEPS: readonly StorageStep[] = [
         outcome TEXT CHECK (outcome IN ('finished', 'waiting', 'failed')),
         detail TEXT
       )`);
-      // The run's first message, its mail and its waits' timeout.
+      // The run's first message, its mail, its waits' timeout, and whether
+      // it drives a browser.
       sql.exec("ALTER TABLE run ADD COLUMN start_text TEXT");
       sql.exec("ALTER TABLE run ADD COLUMN mail TEXT");
       sql.exec("ALTER TABLE run ADD COLUMN wait_timeout_seconds INTEGER");
+      sql.exec("ALTER TABLE run ADD COLUMN browser INTEGER NOT NULL DEFAULT 0 CHECK (browser IN (0, 1))");
     },
   },
 ];
@@ -224,6 +239,7 @@ type RunRow = {
   start_text: string | null;
   mail: string | null;
   wait_timeout_seconds: number | null;
+  browser: number;
 };
 
 const toRecord = (r: RunRow): RunRecord => ({
@@ -235,6 +251,7 @@ const toRecord = (r: RunRow): RunRecord => ({
   promptVersion: r.prompt_version,
   mail: r.mail ? (JSON.parse(r.mail) as MailExpect) : null,
   waitTimeoutSeconds: r.wait_timeout_seconds,
+  browser: r.browser === 1,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -356,6 +373,7 @@ export class Run extends DurableObject<RunEnv> {
     if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < MIN_WAIT_TIMEOUT_SECONDS || timeout > LONGEST_WAIT_SECONDS)) {
       throw new Error(`a run's wait timeout is a whole number of seconds from ${MIN_WAIT_TIMEOUT_SECONDS} to ${LONGEST_WAIT_SECONDS}`);
     }
+    const browser = start.browser === true ? 1 : 0;
     const existing = this.row();
     if (existing) {
       if (
@@ -365,7 +383,8 @@ export class Run extends DurableObject<RunEnv> {
         existing.image_tag !== start.imageTag ||
         existing.start_text !== (start.text ?? null) ||
         existing.mail !== (mail ? JSON.stringify(mail) : null) ||
-        existing.wait_timeout_seconds !== (timeout ?? null)
+        existing.wait_timeout_seconds !== (timeout ?? null) ||
+        existing.browser !== browser
       ) {
         throw new Error(`this Run object holds run ${existing.run_id} of user ${existing.user_id}, type ${existing.type}, image ${existing.image_tag}`);
       }
@@ -379,7 +398,7 @@ export class Run extends DurableObject<RunEnv> {
       .run();
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
-        "INSERT INTO run (only, run_id, user_id, type, state, image_tag, prompt_version, created_at, updated_at, start_text, mail, wait_timeout_seconds) VALUES (1, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO run (only, run_id, user_id, type, state, image_tag, prompt_version, created_at, updated_at, start_text, mail, wait_timeout_seconds, browser) VALUES (1, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)",
         start.runId,
         start.userId,
         start.type,
@@ -390,6 +409,7 @@ export class Run extends DurableObject<RunEnv> {
         start.text ?? null,
         mail ? JSON.stringify(mail) : null,
         timeout ?? null,
+        browser,
       );
       this.ctx.storage.sql.exec("INSERT INTO run_moves (at, from_state, to_state) VALUES (?, NULL, 'running')", when);
     });
@@ -425,16 +445,21 @@ export class Run extends DurableObject<RunEnv> {
     return this.move("running", at);
   }
 
-  // Finishes the run, marks its tag free in D1, and takes its open waits off
-  // the user's list. A D1 failure leaves the tag kept: the safe side.
+  // Finishes the run and, in the same turn, ends its open waits, so nothing
+  // can answer them after; then marks its tag free in D1 and takes the ended
+  // waits off the user's list. A D1 failure leaves the tag kept: the safe side.
   async finish(at: Date = new Date()): Promise<RunRecord> {
     const record = this.move("finished", at);
+    const ended = this.waits()
+      .filter((w) => w.state === "open")
+      .filter((w) => closeWait(this.ctx.storage.sql, w.callId, { status: "run_finished" }, "finish", at))
+      .map((w) => w.callId);
     try {
       await this.env.DB.prepare("UPDATE agent_runs SET finished_at = ? WHERE run_id = ? AND finished_at IS NULL").bind(at.toISOString(), record.runId).run();
     } catch (error) {
       console.error(`run ${record.runId}: finished, but its tag was not marked free: ${describeError(error)}`);
     }
-    for (const wait of this.waits().filter((w) => w.state === "open")) await this.unlist(wait.callId);
+    for (const callId of ended) await this.unlist(callId);
     await this.ctx.storage.deleteAlarm();
     return record;
   }
@@ -494,6 +519,7 @@ export class Run extends DurableObject<RunEnv> {
     for (;;) {
       const wait = readWait(this.ctx.storage.sql, callId);
       if (!wait) throw new Refusal(404, `no wait ${callId}`);
+      if (wait.state === "ended") throw new Refusal(409, `the run finished before ${callId} was answered`);
       if (wait.state !== "open") {
         const taken = markDelivered(this.ctx.storage.sql, callId, "live", new Date()) || wait.deliveredBy === "live";
         if (!taken) throw new Refusal(409, `the result of ${callId} was delivered to another step`);
@@ -527,12 +553,11 @@ export class Run extends DurableObject<RunEnv> {
   // write, so a second answer finds it closed and changes nothing. A held
   // container's poll takes the result at once; a parked run is delivered it
   // by the alarm, in a new container.
-  async answer(callId: string, result: JsonObject, by: Exclude<ClosedBy, "timeout">, at: Date = new Date()): Promise<Answered> {
+  async answer(callId: string, result: JsonObject, by: Extract<ClosedBy, "reply" | "mail">, at: Date = new Date()): Promise<Answered> {
     const row = this.held();
     const existing = readWait(this.ctx.storage.sql, callId);
     if (!existing) throw new Error(`run ${row.run_id} has no wait ${callId}`);
     if (existing.state !== "open") return { changed: false, wait: existing };
-    if (row.state === "finished") throw new Error(`run ${row.run_id} is finished`);
     const closed = closeWait(this.ctx.storage.sql, callId, result, by, at);
     if (!closed) return { changed: false, wait: readWait(this.ctx.storage.sql, callId)! };
     this.wakePollers(callId);
@@ -618,7 +643,8 @@ export class Run extends DurableObject<RunEnv> {
   // A step this instance is not taking, still open: the instance that took
   // it ended during it (its alarm's wall time ran out, or it was evicted),
   // so its container is gone too. A lost start ends the run, as a failed one
-  // does; a lost delivery parks the run and is tried again.
+  // does; a lost delivery is counted failed and tried again, its run parked
+  // if it had moved to running.
   private async recoverLostStep(): Promise<void> {
     const lost = this.ctx.storage.sql
       .exec<{ seq: number; kind: "start" | "resume"; call_id: string | null }>("SELECT seq, kind, call_id FROM run_steps WHERE ended_at IS NULL ORDER BY seq DESC LIMIT 1")
@@ -626,13 +652,13 @@ export class Run extends DurableObject<RunEnv> {
     if (!lost || this.stepping) return;
     const why = "the step was lost: the object's instance ended during it";
     this.endStep(lost.seq, "failed", why, null);
+    if (lost.kind === "resume" && lost.call_id) markDeliveryFailed(this.ctx.storage.sql, lost.call_id, why, new Date());
     if (this.held().state !== "running") return;
     if (lost.kind === "start") {
       await this.finish();
       return;
     }
     this.park();
-    if (lost.call_id) markDeliveryFailed(this.ctx.storage.sql, lost.call_id, why, new Date());
   }
 
   private beginStep(kind: "start" | "resume", callId: string | null, at: Date): number {
@@ -646,8 +672,11 @@ export class Run extends DurableObject<RunEnv> {
   }
 
   // One step in a container on the run's own tag: start it, record the
-  // label the image reports, run `before` (a resume moves the run to
-  // running), send the step, stop the container whatever happened.
+  // label the image reports, restore a browser run's state on a resume, run
+  // `before` (a resume moves the run to running), send the step, save a
+  // browser run's state when it stops to wait, stop the container whatever
+  // happened. A restore that fails fails the step; a save that fails leaves
+  // the state saved before, and the run parks.
   //
   // The owner-cost meter (T23) counts the container's time from a
   // container_runs row written just before it starts and closed just after
@@ -664,8 +693,13 @@ export class Run extends DurableObject<RunEnv> {
       const started = await startAgent(this.ctx, { tag: row.image_tag, size: NO_BROWSER_SIZE, props, fetchers: cosFetchers(this.ctx.exports as unknown as Record<string, unknown>, props) });
       try {
         this.recordPromptVersion(started.prompts);
+        if (row.browser === 1 && "resume" in step) await restoreBrowserState(this.ctx);
         before();
-        return { started, reply: await sendStep(this.ctx, started, { id: row.run_id, user: row.user_id, type: row.type }, step) };
+        const reply = await sendStep(this.ctx, started, { id: row.run_id, user: row.user_id, type: row.type }, step);
+        if (row.browser === 1 && reply.outcome === "waiting") {
+          await saveBrowserState(this.ctx).catch((error) => console.error(`run ${row.run_id}: browser state not saved before its container stopped: ${describeError(error)}`));
+        }
+        return { started, reply };
       } finally {
         await stopAgent(this.ctx);
       }

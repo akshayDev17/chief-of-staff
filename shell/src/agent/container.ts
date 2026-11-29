@@ -7,6 +7,8 @@
 //   agentImage(ctx, tag) -> image                  refused for a tag the image map lacks
 //   startAgent(ctx, start) -> AgentStarted
 //   sendStep(ctx, started, run, step) -> RunReply
+//   saveBrowserState(ctx)       a browser run's container saves its state through files.cos
+//   restoreBrowserState(ctx)    a browser run's new container restores it from files.cos
 //   stopAgent(ctx)
 //   checkAgentImage(ctx, start) -> ImageCheck       a live check of one tag, start to stop
 //
@@ -158,6 +160,18 @@ export async function sendStep(ctx: DurableObjectState, started: AgentStarted, r
   const reply = decodeRunReply(started.seam, await post(containerOf(ctx), "/v1/run", encodeRunRequest(started.seam, run, step)));
   if (reply.image !== started.tag) throw new SeamMismatch(`step sent to tag ${started.tag}, answered by ${reply.image}`);
   return reply;
+}
+
+// A browser run's state across a cold resume (design-v3 2.6): the image
+// saves its browser's state, an opaque blob, to files.cos
+// (PUT /v1/browser-state), and a new container on a resume restores it from
+// there first. The image's side is its browser's, with Chrome (T27).
+export async function saveBrowserState(ctx: DurableObjectState): Promise<void> {
+  await post(containerOf(ctx), "/v1/browser-state/save", {});
+}
+
+export async function restoreBrowserState(ctx: DurableObjectState): Promise<void> {
+  await post(containerOf(ctx), "/v1/browser-state/restore", {});
 }
 
 export async function stopAgent(ctx: DurableObjectState): Promise<void> {

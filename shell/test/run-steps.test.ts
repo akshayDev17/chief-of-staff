@@ -5,9 +5,14 @@
 // closes the record once and is delivered once, in a new container on the
 // run's own tag, whatever tag new runs start on; an unanswered wait takes its
 // timeout path by itself; an answer during the hold reaches the live
-// container; a failed delivery is tried again.
+// container; a failed delivery is tried again; a run that finishes ends its
+// open waits; a browser run's state is saved before its container stops and
+// restored first on every cold resume.
 import { env, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
+import { answerFiles } from "../src/agent/cos";
+import { userFileKey, type FileStore } from "../src/files";
+import { importVaultKey } from "../src/vault";
 import { readCurrentImage } from "../src/agent/images";
 import { NoImageReleased, startAgentRun } from "../src/agent/start-run";
 import { type Run } from "../src/objects/run";
@@ -16,6 +21,7 @@ import v1Check from "../../testdata/seam/v1/check.reply.json";
 import { fakeContainer, IMAGE_MAP } from "./fake-container";
 import { addUser, refusal } from "./objects-fixture";
 import { finished, finishedWith, fireAlarm, openWaitIn, parked, pollWaitIn, runWith, settle, TAG, USER, waiting, type Agent } from "./run-fixture";
+import { VAULT_KEY } from "./test-plugin";
 
 beforeEach(() => addUser(USER));
 
@@ -251,6 +257,24 @@ describe("a delivery that fails", () => {
   });
 });
 
+describe("a run that finishes with a wait still open", () => {
+  it("ends the wait in the same turn: off the user's list, nothing to deliver, and an answer after changes nothing", async () => {
+    const agent: Agent = async (_body, run) => {
+      await openWaitIn(run, { callId: "adk-e", name: "ask_owner", args: { question: "Notice period?" } });
+      return { outcome: "failed", error: { kind: "agent_error", message: "the reply was lost" } };
+    };
+    const { runId, stub, begin } = await runWith(agent);
+    await begin();
+    await finished(stub);
+    const [ended] = await stub.waits();
+    expect(ended).toMatchObject({ state: "ended", closedBy: "finish", result: { status: "run_finished" }, nextDeliveryAt: null, deliveredAt: null });
+    expect((await env.CHIEF.getByName(USER).waitingList(USER)).filter((w) => w.runId === runId)).toEqual([]);
+    expect(await stub.answer("adk-e", { status: "answered", answer: "one month" }, "reply")).toMatchObject({ changed: false, wait: { state: "ended" } });
+    expect(await refusal(stub.deliverAgain("adk-e"))).toContain("has no result waiting to be delivered");
+    expect(await runInDurableObject(stub, (run: Run) => pollWaitIn(run, "adk-e"))).toMatchObject({ status: 409, body: { error: expect.stringContaining("finished before adk-e was answered") } });
+  });
+});
+
 describe("a step whose object's instance ended during it", () => {
   it("is recorded lost at the next alarm: a lost start ends the run", async () => {
     const { stub, begin } = await runWith(() => finishedWith("never"), { text: undefined });
@@ -282,6 +306,94 @@ describe("a step whose object's instance ended during it", () => {
     expect((await stub.waits())[0]).toMatchObject({ failedDeliveries: 1, deliveredAt: null, nextDeliveryAt: expect.any(String) });
     await fireAlarm(stub, "UPDATE waits SET next_delivery_at = '2026-01-01T00:00:00.000Z'");
     expect((await finished(stub)).steps.at(-1)).toMatchObject({ kind: "resume", outcome: "finished", detail: "one month" });
+  });
+
+  it("is recorded lost at the next alarm: a delivery lost before its run moved to running is counted failed too, and waits its delay", async () => {
+    const { stub, fake, begin } = await runWith(asksThenFinishes());
+    await begin();
+    await parked(stub);
+    // As if an instance began the delivery and ended while its container started.
+    await runInDurableObject(stub, (_, state) => {
+      const sql = state.storage.sql;
+      sql.exec(
+        "UPDATE waits SET state = 'answered', result = '{\"status\":\"answered\",\"answer\":\"one month\"}', closed_at = '2026-11-29T10:00:00.000Z', closed_by = 'reply', next_delivery_at = '2026-11-29T10:00:00.000Z'",
+      );
+      sql.exec("INSERT INTO run_steps (kind, call_id, image_tag, started_at) VALUES ('resume', 'adk-call-1', ?, '2026-11-29T10:00:01.000Z')", TAG);
+    });
+    await fireAlarm(stub, "SELECT 1");
+    const { record, steps } = await settle(stub, (r, s) => r.state === "parked" && s.every((x) => x.endedAt));
+    expect(record.state).toBe("parked");
+    expect(steps).toHaveLength(2);
+    const [wait] = await stub.waits();
+    expect(wait).toMatchObject({ failedDeliveries: 1, lastError: "the step was lost: the object's instance ended during it", deliveredAt: null });
+    expect(Date.parse(wait!.nextDeliveryAt!) - Date.now()).toBeGreaterThan(50_000);
+    expect(starts(fake)).toHaveLength(1);
+    await fireAlarm(stub, "UPDATE waits SET next_delivery_at = '2026-01-01T00:00:00.000Z'");
+    expect((await finished(stub)).steps.at(-1)).toMatchObject({ kind: "resume", outcome: "finished", detail: "one month" });
+  });
+});
+
+describe("a browser run", () => {
+  const sealedStore = async (): Promise<FileStore> => ({ bucket: env.FILES, db: env.DB, vaultKey: await importVaultKey(VAULT_KEY) });
+  // What reached the container, in order: each path posted, and each stop.
+  const sequence = (fake: ReturnType<typeof fakeContainer>) => fake.calls.filter((c) => c[0] === "post" || c[0] === "destroy").map((c) => (c[0] === "post" ? (c[2] as string) : "stop"));
+
+  // A browser agent: its page is `page-<n>` after its n-th step; it saves
+  // that through files.cos when asked, and on a restore takes back what
+  // files.cos holds. It asks twice, then finishes.
+  const browserAgent = (runId: string, store: FileStore, restored: string[]): Agent => {
+    let page = "";
+    let stepNo = 0;
+    const props = { run: runId, object: "run-object", user: USER };
+    return async (body, run, path) => {
+      if (path === "/v1/browser-state/save") {
+        const saved = await answerFiles(new Request("http://files.cos/v1/browser-state", { method: "PUT", body: page }), props, async () => store);
+        expect(saved.status).toBe(200);
+        return {};
+      }
+      if (path === "/v1/browser-state/restore") {
+        page = await (await answerFiles(new Request("http://files.cos/v1/browser-state"), props, async () => store)).text();
+        restored.push(page);
+        return {};
+      }
+      stepNo++;
+      if (body.resume) expect(page).toBe(`page-${stepNo - 1}`);
+      page = `page-${stepNo}`;
+      if (stepNo === 3) return finishedWith("submitted");
+      const callId = `adk-b${stepNo}`;
+      await openWaitIn(run, { callId, name: "ask_owner", args: { question: `Question ${stepNo}?` } });
+      return waiting(callId);
+    };
+  };
+
+  it("saves its state through files.cos before its container stops to wait, and restores it first, once, on every cold resume", async () => {
+    const store = await sealedStore();
+    const runId = crypto.randomUUID();
+    const restored: string[] = [];
+    const { stub, fake, begin } = await runWith(browserAgent(runId, store, restored), { browser: true }, { runId });
+    expect((await begin()).browser).toBe(true);
+    await parked(stub);
+    expect(sequence(fake)).toEqual(["/v1/run", "/v1/browser-state/save", "stop"]);
+    const key = userFileKey(USER, "browser-state", runId);
+    expect(new TextDecoder().decode(await (await env.FILES.get(key))!.arrayBuffer())).not.toContain("page-1");
+
+    await stub.answer("adk-b1", { status: "answered", answer: "one month" }, "reply");
+    await parked(stub, 2);
+    expect(sequence(fake).slice(3)).toEqual(["/v1/browser-state/restore", "/v1/run", "/v1/browser-state/save", "stop"]);
+
+    await stub.answer("adk-b2", { status: "answered", answer: "yes" }, "reply");
+    await finished(stub);
+    expect(sequence(fake).slice(7)).toEqual(["/v1/browser-state/restore", "/v1/run", "stop"]);
+    expect(restored).toEqual(["page-1", "page-2"]);
+  });
+
+  it("keeps no state for a run that drives no browser", async () => {
+    const { stub, fake, begin } = await runWith(asksThenFinishes());
+    await begin();
+    await parked(stub);
+    await stub.answer("adk-call-1", { status: "answered", answer: "one month" }, "reply");
+    await finished(stub);
+    expect(sequence(fake)).toEqual(["/v1/run", "stop", "/v1/run", "stop"]);
   });
 });
 

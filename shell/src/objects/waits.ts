@@ -16,7 +16,8 @@
 // container open for the hold time (L17): the tool long-polls its record, and
 // an answer in that time reaches it there (`deliveredBy: "live"`). Either way
 // the result is delivered once: whichever path takes it marks it delivered in
-// one write.
+// one write. A record still open when its run finishes is closed then, ended,
+// with nothing to deliver.
 //
 // Effect keys: a tool that acts on the outside world claims its key before
 // acting and records the outcome after (agent/cos_agent/effects.py). A key
@@ -89,8 +90,8 @@ export const POLL_HOLD_MAX_SECONDS = 25;
 // start) is tried again after each of these, then left for the reply control.
 export const DELIVERY_RETRY_SECONDS = [60, 10 * MINUTE, HOUR] as const;
 
-export type WaitState = "open" | "answered" | "timed_out";
-export type ClosedBy = "reply" | "mail" | "timeout";
+export type WaitState = "open" | "answered" | "timed_out" | "ended";
+export type ClosedBy = "reply" | "mail" | "timeout" | "finish";
 export type DeliveredBy = "live" | "resume";
 
 export interface WaitRecord {
@@ -184,10 +185,10 @@ export function createWaitTables(sql: SqlStorage): void {
     opened_at TEXT NOT NULL,
     hold_until TEXT,
     timeout_at TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('open', 'answered', 'timed_out')),
+    state TEXT NOT NULL CHECK (state IN ('open', 'answered', 'timed_out', 'ended')),
     result TEXT,
     closed_at TEXT,
-    closed_by TEXT CHECK (closed_by IN ('reply', 'mail', 'timeout')),
+    closed_by TEXT CHECK (closed_by IN ('reply', 'mail', 'timeout', 'finish')),
     delivered_at TEXT,
     delivered_by TEXT CHECK (delivered_by IN ('live', 'resume')),
     failed_deliveries INTEGER NOT NULL DEFAULT 0,
@@ -288,9 +289,12 @@ export function openWait(sql: SqlStorage, input: OpenWait, run: RunWaitFacts, no
 }
 
 // Closes an open record with its result, in one write, its delivery due at
-// once. Undefined when the record was already closed: nothing changes.
+// once; closed because its run finished, it is ended and delivered never.
+// Undefined when the record was already closed: nothing changes.
+const CLOSED_AS: Record<ClosedBy, WaitState> = { reply: "answered", mail: "answered", timeout: "timed_out", finish: "ended" };
+
 export function closeWait(sql: SqlStorage, callId: string, result: JsonObject, by: ClosedBy, now: Date): WaitRecord | undefined {
-  const state: WaitState = by === "timeout" ? "timed_out" : "answered";
+  const state = CLOSED_AS[by];
   const at = now.toISOString();
   const changed = sql
     .exec<{ call_id: string }>(
@@ -299,7 +303,7 @@ export function closeWait(sql: SqlStorage, callId: string, result: JsonObject, b
       JSON.stringify(result),
       at,
       by,
-      at,
+      state === "ended" ? null : at,
       callId,
     )
     .toArray();
@@ -372,7 +376,7 @@ export function markDeliveryFailed(sql: SqlStorage, callId: string, error: strin
 // The reply control's Deliver again, for a record whose retries are spent.
 export function deliverAgain(sql: SqlStorage, callId: string, now: Date): WaitRecord | undefined {
   const wait = readWait(sql, callId);
-  if (!wait || wait.state === "open" || wait.deliveredAt) return undefined;
+  if (!wait || wait.state === "open" || wait.state === "ended" || wait.deliveredAt) return undefined;
   sql.exec("UPDATE waits SET next_delivery_at = ? WHERE call_id = ?", now.toISOString(), callId);
   return readWait(sql, callId);
 }

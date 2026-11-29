@@ -41,8 +41,13 @@ switched off.
   refused call is not asked again. LiteLLM's MCP handler is switched off
   (`NO_MCP`): LiteLLM 1.106.2 would otherwise import an optional package
   this image does not install on every call that carries a tool, and fail it.
-- `hub.cos`, `vault.cos`, `files.cos`: answer their ping; their tickets give
-  them work.
+- `files.cos`: a browser run's state, one opaque blob per run
+  (`PUT`/`GET /v1/browser-state`), kept sealed under the user's own prefix.
+  The shell asks the image to save it (`POST /v1/browser-state/save`) before
+  stopping a browser run's container on a waiting call, and to restore it
+  (`POST /v1/browser-state/restore`) first on every cold resume; the image
+  serves those two with Chrome (T27), and no run here drives a browser yet.
+- `hub.cos`, `vault.cos`: answer their ping; their tickets give them work.
 
 ## Waiting (T22, design-v3 2.6)
 

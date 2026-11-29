@@ -213,6 +213,28 @@ describe("a user's Chief, given a mail", () => {
     expect((await second.stub.waits())[0]!.state).toBe("open");
   });
 
+  it("keeps a wait listed when its run fails to answer, and drops one whose record had already closed", async () => {
+    const chief = env.CHIEF.getByName(USER);
+    const listing = { userId: USER, callId: "adk-mail", name: "await_email" as const, mail: { kind: "code" as const, expects: { from: ["owner@example.com"] } }, openedAt: opened, timeoutAt: "2026-11-29T11:00:00.000Z" };
+    // A run whose object cannot answer: it holds no run, as an object reset mid-deploy may not.
+    const unanswering = crypto.randomUUID();
+    await chief.listWait({ ...listing, runId: unanswering });
+    const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(await chief.handMail(USER, mail())).toMatchObject({ woke: null });
+    expect(error).toHaveBeenCalledWith(expect.stringContaining(`mail for run ${unanswering} not taken`));
+    expect((await chief.waitingList(USER)).filter((w) => w.runId === unanswering)).toHaveLength(1);
+    await chief.unlistWait(USER, unanswering, "adk-mail");
+
+    const { runId, stub, begin } = await runWith(waitsForMail, { type: "proof_email", mail: { from: ["owner@example.com"] } });
+    await begin();
+    await parked(stub);
+    await stub.answer("adk-mail", { status: "received", code: "1111" }, "reply");
+    await finished(stub);
+    await chief.listWait({ ...listing, runId });
+    expect(await chief.handMail(USER, mail())).toMatchObject({ woke: null });
+    expect((await chief.waitingList(USER)).filter((w) => w.runId === runId)).toEqual([]);
+  });
+
   it("says why no run woke", async () => {
     const chief = env.CHIEF.getByName(USER);
     const { stub, begin } = await runWith(waitsForMail, { type: "proof_email", mail: { from: ["owner@example.com"] } });
