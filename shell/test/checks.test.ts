@@ -84,7 +84,10 @@ describe("an idle tick, with no check due", () => {
     for (let i = 0; i < 3; i++) await callModel(env.DB, { openrouter }, call(), () => NOW);
     const minted = openrouter.minted.length;
     expect((await tick(at(60_000))).states).toEqual({ agrees: 3 });
-    expect(openrouter.recordReads.map((r) => r.callId)).toEqual(["gen-1", "gen-2", "gen-3"]);
+    // Compared as a set: each check is due at the call's start plus its real
+    // wall-clock duration plus 30s, so a call that took a millisecond longer is
+    // due later and read later; the order is oldest-due first, not insertion.
+    expect(openrouter.recordReads.map((r) => r.callId).sort()).toEqual(["gen-1", "gen-2", "gen-3"]);
     expect(openrouter.minted).toHaveLength(minted + 1);
   });
 });
