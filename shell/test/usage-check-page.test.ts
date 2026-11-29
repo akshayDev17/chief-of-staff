@@ -14,7 +14,7 @@ import { checkDueCalls, readRunCalls, type RunCall } from "../src/proxy/checks";
 import { writeConnection } from "../src/proxy/connections";
 import { writeLedgerRow, type LedgerRow } from "../src/proxy/ledger";
 import SHAPES from "./fixtures/openrouter-usage-shapes.json";
-import { finished, runWith } from "./run-fixture";
+import { failed, finished, runWith } from "./run-fixture";
 import { seedPrices, testPlugin, userFor, type TestPlugin } from "./test-plugin";
 
 const ORIGIN = "https://cos.example.com";
@@ -189,10 +189,10 @@ describe("the page", () => {
   });
 
   it("shows why a run's step failed, from the step its container ended", async () => {
-    const failed = { outcome: "failed", error: { kind: "model_refused", message: "budget_spent: model budget reached" } };
-    const { runId, stub, begin } = await runWith(() => failed, { type: "usage_check", text: "match" }, { userId });
+    const refused = { outcome: "failed", error: { kind: "model_refused", message: "budget_spent: model budget reached" } };
+    const { runId, stub, begin } = await runWith(() => refused, { type: "usage_check", text: "match" }, { userId });
     await begin();
-    await finished(stub);
+    await failed(stub);
     const html = await (await get(`?run=${runId}`)).text();
     expect(html).toContain("The run failed: model_refused: budget_spent: model budget reached");
   });
@@ -201,7 +201,7 @@ describe("the page", () => {
     const message = "models_blocked: Both models for Matching questions are blocked by your OpenRouter settings. Choose another model for it on Models › Setup › Model for each task (/chief-of-staff/models/setup/tasks).";
     const { runId, stub, begin } = await runWith(() => ({ outcome: "failed", error: { kind: "model_refused", message } }), { type: "usage_check", text: "match" }, { userId });
     await begin();
-    await finished(stub);
+    await failed(stub);
     const html = await (await get(`?run=${runId}`)).text();
     expect(html).toContain(
       `<div class="banner warn" role="alert">Both models for Matching questions are blocked by your OpenRouter settings. <a href="/chief-of-staff/models/setup/tasks#task-match">Choose another</a></div>`,

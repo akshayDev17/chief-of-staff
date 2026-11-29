@@ -12,7 +12,8 @@
 // label for the same run is refused. A new run's tag is the current one
 // (src/agent/start-run.ts).
 //
-// States: running -> parked -> running -> ... -> finished. Each change is a
+// States: running -> parked -> running -> ... -> finished, or -> failed when
+// the run ends because a step failed (isOver: either ends it). Each change is a
 // row in `run_moves` with its time, and each step in a container a row in
 // `run_steps`, with the tag it ran on, its container's instance type and
 // start time, and how it ended.
@@ -37,7 +38,7 @@
 // wall time, and the longest step, a start that holds its container open for
 // an answer (L17, 10 minutes), fits inside it.
 //
-// A step that fails: a start ends the run (finished, its step failed), since
+// A step that fails: a start ends the run (failed), since
 // what it did is unknown; a delivery leaves the run parked and tries again
 // (waits.ts DELIVERY_RETRY_SECONDS), then waits for the reply control's
 // Deliver again. A delivery that failed because every model its task has
@@ -91,7 +92,10 @@ import {
   type WaitRecord,
 } from "./waits";
 
-export type RunState = "running" | "parked" | "finished";
+export type RunState = "running" | "parked" | "finished" | "failed";
+
+// The run has ended, either way: nothing more runs, waits or is delivered.
+export const isOver = (state: RunState): boolean => state === "finished" || state === "failed";
 
 export interface RunStart {
   userId: string;
@@ -253,9 +257,37 @@ export const RUN_STEPS: readonly StorageStep[] = [
       sql.exec("ALTER TABLE run_steps ADD COLUMN refusal TEXT");
     },
   },
+  {
+    name: "failed run state",
+    apply(sql) {
+      // A run that ends because a step failed is `failed`, beside
+      // `finished`. SQLite cannot widen a CHECK in place, so the run table
+      // is rebuilt with every column and row as it was; runs that ended
+      // before keep their stored `finished`.
+      sql.exec(`CREATE TABLE run_widened (
+        only INTEGER PRIMARY KEY CHECK (only = 1),
+        run_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        type TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('running', 'parked', 'finished', 'failed')),
+        image_tag TEXT NOT NULL,
+        prompt_version TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        start_text TEXT,
+        mail TEXT,
+        wait_timeout_seconds INTEGER,
+        browser INTEGER NOT NULL DEFAULT 0 CHECK (browser IN (0, 1))
+      )`);
+      const columns = "only, run_id, user_id, type, state, image_tag, prompt_version, created_at, updated_at, start_text, mail, wait_timeout_seconds, browser";
+      sql.exec(`INSERT INTO run_widened (${columns}) SELECT ${columns} FROM run`);
+      sql.exec("DROP TABLE run");
+      sql.exec("ALTER TABLE run_widened RENAME TO run");
+    },
+  },
 ];
 
-const MOVES: Record<RunState, readonly RunState[]> = { running: ["parked", "finished"], parked: ["running"], finished: [] };
+const MOVES: Record<RunState, readonly RunState[]> = { running: ["parked", "finished", "failed"], parked: ["running"], finished: [], failed: [] };
 
 type RunRow = {
   run_id: string;
@@ -502,14 +534,23 @@ export class Run extends DurableObject<RunEnv> {
     return this.move("running", at);
   }
 
-  // Finishes the run, however it ends, and, in the same turn, ends its open
+  // Ends the run: `finish` when it ended as it should, `fail` when a step
+  // failed. In the same turn it ends its open
   // waits, so nothing can answer them after, and drops the deliveries still
   // due, which no step will take; then marks its tag free in D1, deletes its
   // saved browser state from the user's files (when a bucket is bound), and
   // takes the ended waits off the user's list. A D1 failure leaves the tag
   // kept, the safe side; a failed delete is logged, and the run still ends.
-  async finish(at: Date = new Date()): Promise<RunRecord> {
-    const record = this.move("finished", at);
+  finish(at: Date = new Date()): Promise<RunRecord> {
+    return this.end("finished", at);
+  }
+
+  fail(at: Date = new Date()): Promise<RunRecord> {
+    return this.end("failed", at);
+  }
+
+  private async end(to: "finished" | "failed", at: Date): Promise<RunRecord> {
+    const record = this.move(to, at);
     const ended = this.waits()
       .filter((w) => w.state === "open")
       .filter((w) => closeWait(this.ctx.storage.sql, w.callId, { status: "run_finished" }, "finish", at))
@@ -569,7 +610,7 @@ export class Run extends DurableObject<RunEnv> {
   // timeout.
   async openWaitFor(input: OpenWait, at: Date = new Date()): Promise<WaitRecord> {
     const row = this.held();
-    if (row.state === "finished") throw new Refusal(409, `run ${row.run_id} is finished`);
+    if (isOver(row.state)) throw new Refusal(409, `run ${row.run_id} has ${row.state}`);
     const wait = openWait(this.ctx.storage.sql, input, this.facts(), at);
     if (wait.state === "open") await this.list(wait);
     await this.scheduleNext();
@@ -636,7 +677,7 @@ export class Run extends DurableObject<RunEnv> {
   // retries are spent.
   async deliverAgain(callId: string, at: Date = new Date()): Promise<WaitRecord> {
     const row = this.held();
-    if (row.state === "finished") throw new Error(`run ${row.run_id} is finished, so nothing more is delivered to it`);
+    if (isOver(row.state)) throw new Error(`run ${row.run_id} has ${row.state}, so nothing more is delivered to it`);
     const wait = deliverAgain(this.ctx.storage.sql, callId, at);
     if (!wait) throw new Error(`wait ${callId} has no result waiting to be delivered`);
     await this.scheduleNext();
@@ -661,10 +702,10 @@ export class Run extends DurableObject<RunEnv> {
   }
 
   // Sets the alarm for the next thing due: a queued start, a timeout, or a
-  // delivery; none for a finished run.
+  // delivery; none for a run that is over.
   private async scheduleNext(): Promise<void> {
     const row = this.row();
-    if (!row || row.state === "finished") {
+    if (!row || isOver(row.state)) {
       await this.ctx.storage.deleteAlarm();
       return;
     }
@@ -687,10 +728,10 @@ export class Run extends DurableObject<RunEnv> {
       return;
     }
     try {
-      if (!this.row() || this.row()!.state === "finished") return;
+      if (!this.row() || isOver(this.row()!.state)) return;
       await this.recoverLostStep();
       const row = this.row();
-      if (!row || row.state === "finished") return;
+      if (!row || isOver(row.state)) return;
       const now = new Date();
       for (const wait of dueTimeouts(this.ctx.storage.sql, now)) {
         if (closeWait(this.ctx.storage.sql, wait.callId, timedOutResult(wait, now), "timeout", now)) await this.unlist(wait.callId);
@@ -723,7 +764,7 @@ export class Run extends DurableObject<RunEnv> {
     if (lost.kind === "resume" && lost.call_id) markDeliveryFailed(this.ctx.storage.sql, lost.call_id, why, new Date());
     if (this.held().state !== "running") return;
     if (lost.kind === "start") {
-      await this.finish();
+      await this.fail();
       return;
     }
     this.park();
@@ -820,11 +861,11 @@ export class Run extends DurableObject<RunEnv> {
         await this.finish();
       } else {
         this.endStep(seq, "failed", stepFailure(`${reply.error.kind}: ${reply.error.message}`), prompts);
-        await this.finish();
+        await this.fail();
       }
     } catch (error) {
       this.endStep(seq, "failed", describeError(error), prompts);
-      if (this.held().state === "running") await this.finish();
+      if (this.held().state === "running") await this.fail();
     } finally {
       this.stepping = false;
     }
@@ -865,7 +906,7 @@ export class Run extends DurableObject<RunEnv> {
         }
       } catch (error) {
         this.endStep(seq, "failed", describeError(error), prompts);
-        if (this.held().state !== "finished") await this.finish();
+        if (!isOver(this.held().state)) await this.fail();
       }
     } finally {
       this.stepping = false;

@@ -20,7 +20,7 @@ import { WAIT_POLICIES } from "../src/objects/waits";
 import v1Check from "../../testdata/seam/v1/check.reply.json";
 import { fakeContainer, IMAGE_MAP } from "./fake-container";
 import { addUser, refusal } from "./objects-fixture";
-import { finished, finishedWith, fireAlarm, openWaitIn, parked, pollWaitIn, runWith, settle, TAG, USER, waiting, type Agent } from "./run-fixture";
+import { ended, failed, finished, finishedWith, fireAlarm, openWaitIn, parked, pollWaitIn, runWith, settle, TAG, USER, waiting, type Agent } from "./run-fixture";
 import { VAULT_KEY } from "./test-plugin";
 
 beforeEach(() => addUser(USER));
@@ -55,10 +55,15 @@ describe("a run's first step", () => {
     expect(await env.DB.prepare("SELECT finished_at FROM agent_runs WHERE run_id = ?").bind(record.runId).first<{ finished_at: string }>()).toMatchObject({ finished_at: expect.any(String) });
   });
 
-  it("that fails ends the run, its step failed and its container stopped", async () => {
+  it("that fails ends the run failed, its step failed and its container stopped", async () => {
     const { stub, fake, begin } = await runWith(() => ({ outcome: "failed", error: { kind: "model_refused", message: "budget_spent: this month's budget is spent" } }));
     await begin();
-    const { steps } = await finished(stub);
+    const { record, steps } = await failed(stub);
+    expect(record.state).toBe("failed");
+    expect((await stub.moves()).map((m) => [m.from, m.to])).toEqual([
+      [null, "running"],
+      ["running", "failed"],
+    ]);
     expect(steps).toMatchObject([{ kind: "start", outcome: "failed", detail: "model_refused: budget_spent: this month's budget is spent" }]);
     expect(fake.isRunning()).toBe(false);
   });
@@ -66,7 +71,7 @@ describe("a run's first step", () => {
   it("is refused for a tag not in this Worker version's image map, and the run ends", async () => {
     const { stub, fake, begin } = await runWith(() => finishedWith("x"), {}, { tag: "agent-v0.0.9-1" });
     await begin();
-    const { record, steps } = await finished(stub);
+    const { record, steps } = await failed(stub);
     expect(steps[0]!.detail).toContain("not in this Worker version's image map");
     // No container started, so it has no size or start time.
     expect(steps[0]).toMatchObject({ size: null, readyMs: null });
@@ -77,7 +82,7 @@ describe("a run's first step", () => {
   it("whose image answers as another tag keeps the time it took to answer, and why it was refused", async () => {
     const { stub, fake, begin } = await runWith(() => finishedWith("x"), {}, { container: { infoTag: "agent-v0.1.0-2" } });
     await begin();
-    const { steps } = await finished(stub);
+    const { steps } = await failed(stub);
     expect(steps[0]!.detail).toContain("SeamMismatch");
     expect(steps[0]!.readyMs).toBeGreaterThanOrEqual(0);
     expect(steps[0]!.refusal).toBe("SeamMismatch: started tag agent-v0.1.0-1, but the image says it is agent-v0.1.0-2");
@@ -87,7 +92,7 @@ describe("a run's first step", () => {
   it("that stops on a call no waiting tool knows ends the run, rather than parking it on a wait that could not end", async () => {
     const { stub, begin } = await runWith(() => waiting("adk-x", "book_a_flight", {}));
     await begin();
-    const { steps } = await finished(stub);
+    const { steps } = await failed(stub);
     expect(steps[0]).toMatchObject({ outcome: "failed", detail: expect.stringContaining("book_a_flight is not one of the waiting tools") });
     expect(await stub.waits()).toEqual([]);
   });
@@ -153,22 +158,22 @@ describe("a run that waits", () => {
     const { runId, stub: before, fake, begin } = await runWith(asksThenFinishes());
     await begin();
     await parked(before);
-    // Its storage as the previous Worker left it: step 3's, without step 4's
-    // three columns or its row.
-    expect(RUN_STEPS).toHaveLength(4);
+    // Its storage as a Worker of step 3 left it: without step 4's three
+    // columns or its row, nor step 5's (which only widens run's states).
+    expect(RUN_STEPS).toHaveLength(5);
     expect(RUN_STEPS[3]!.name).toBe("step container size and start time");
     await runInDurableObject(before, (_run, state) => {
       state.storage.sql.exec("ALTER TABLE run_steps DROP COLUMN refusal");
       state.storage.sql.exec("ALTER TABLE run_steps DROP COLUMN ready_ms");
       state.storage.sql.exec("ALTER TABLE run_steps DROP COLUMN size");
-      state.storage.sql.exec("DELETE FROM _sql_schema_migrations WHERE step = 4");
+      state.storage.sql.exec("DELETE FROM _sql_schema_migrations WHERE step >= 4");
     });
     expect(await refusal(before.evict())).toContain("wake this object again");
 
-    // A new instance applies step 4 before anything reaches it; its
+    // A new instance applies steps 4 and 5 before anything reaches it; its
     // container is attached again, as Cloudflare attaches it to every instance.
     const stub = env.RUN.getByName(runObjectName(USER, runId));
-    expect(await stub.wakeUpgrade()).toEqual({ from: 3, to: 4 });
+    expect(await stub.wakeUpgrade()).toEqual({ from: 3, to: 5 });
     await runInDurableObject(stub, (_run, state) => {
       Object.defineProperty(state, "container", { value: fake.container, configurable: true });
     });
@@ -186,6 +191,46 @@ describe("a run that waits", () => {
     expect(steps[1]).toMatchObject({ callId: "adk-call-1", detail: "one month" });
     expect(starts(fake)).toEqual([IMAGE_MAP[TAG], IMAGE_MAP[TAG]]);
     expect(fake.isRunning()).toBe(false);
+  });
+
+  it("parked on storage step 4, wakes on step 5 (the failed run state) with its record as it was, and can then end failed", async () => {
+    // Its delivery stops on a call no waiting tool knows, after the agent took the result: the run ends failed.
+    const agent: Agent = (body) => (body.start ? waiting("adk-call-1") : waiting("adk-x", "book_a_flight", {}));
+    const { runId, stub: before, fake, begin } = await runWith(agent, { browser: true, waitTimeoutSeconds: 120 });
+    await begin();
+    await parked(before);
+    const record = await before.record();
+    // Its storage as a Worker of step 4 left it: the run table allows no failed state.
+    expect(RUN_STEPS[4]!.name).toBe("failed run state");
+    await runInDurableObject(before, (_run, state) => {
+      const sql = state.storage.sql;
+      const columns = "only, run_id, user_id, type, state, image_tag, prompt_version, created_at, updated_at, start_text, mail, wait_timeout_seconds, browser";
+      sql.exec(`CREATE TABLE run_step4 (
+        only INTEGER PRIMARY KEY CHECK (only = 1), run_id TEXT NOT NULL, user_id TEXT NOT NULL, type TEXT NOT NULL,
+        state TEXT NOT NULL CHECK (state IN ('running', 'parked', 'finished')), image_tag TEXT NOT NULL, prompt_version TEXT,
+        created_at TEXT NOT NULL, updated_at TEXT NOT NULL, start_text TEXT, mail TEXT, wait_timeout_seconds INTEGER,
+        browser INTEGER NOT NULL DEFAULT 0 CHECK (browser IN (0, 1)))`);
+      sql.exec(`INSERT INTO run_step4 (${columns}) SELECT ${columns} FROM run`);
+      sql.exec("DROP TABLE run");
+      sql.exec("ALTER TABLE run_step4 RENAME TO run");
+      sql.exec("DELETE FROM _sql_schema_migrations WHERE step = 5");
+      expect(() => sql.exec("UPDATE run SET state = 'failed'")).toThrow(/CHECK constraint/);
+    });
+    expect(await refusal(before.evict())).toContain("wake this object again");
+
+    const stub = env.RUN.getByName(runObjectName(USER, runId));
+    expect(await stub.wakeUpgrade()).toEqual({ from: 4, to: 5 });
+    await runInDurableObject(stub, (_run, state) => {
+      Object.defineProperty(state, "container", { value: fake.container, configurable: true });
+    });
+    expect(await stub.record()).toEqual(record);
+    expect((await stub.storageSteps()).map((s) => s.name).at(-1)).toBe("failed run state");
+
+    await stub.answer("adk-call-1", { status: "answered", answer: "one month" }, "reply");
+    const { record: ended_, steps } = await failed(stub);
+    expect(ended_).toMatchObject({ state: "failed", browser: true, waitTimeoutSeconds: 120 });
+    expect(steps.at(-1)).toMatchObject({ kind: "resume", outcome: "failed", detail: expect.stringContaining("book_a_flight is not one of the waiting tools") });
+    expect((await stub.moves()).map((m) => m.to)).toEqual(["running", "parked", "running", "failed"]);
   });
 
   it("takes its timeout path by itself when nobody answers: the defined next step is its function response", async () => {
@@ -323,12 +368,12 @@ describe("a run that finishes with a wait still open", () => {
     };
     const { runId, stub, begin } = await runWith(agent);
     await begin();
-    await finished(stub);
+    await failed(stub);
     const [ended] = await stub.waits();
     expect(ended).toMatchObject({ state: "ended", closedBy: "finish", result: { status: "run_finished" }, nextDeliveryAt: null, deliveredAt: null });
     expect((await env.CHIEF.getByName(USER).waitingList(USER)).filter((w) => w.runId === runId)).toEqual([]);
     expect(await stub.answer("adk-e", { status: "answered", answer: "one month" }, "reply")).toMatchObject({ changed: false, wait: { state: "ended" } });
-    expect(await refusal(stub.deliverAgain("adk-e"))).toContain("is finished, so nothing more is delivered to it");
+    expect(await refusal(stub.deliverAgain("adk-e"))).toContain("has failed, so nothing more is delivered to it");
     expect(await runInDurableObject(stub, (run: Run) => pollWaitIn(run, "adk-e"))).toMatchObject({ status: 409, body: { error: expect.stringContaining("finished before adk-e was answered") } });
   });
 });
@@ -341,7 +386,7 @@ describe("a step whose object's instance ended during it", () => {
       state.storage.sql.exec("INSERT INTO run_steps (kind, image_tag, started_at) VALUES ('start', ?, '2026-11-29T10:00:00.000Z')", TAG);
     });
     await fireAlarm(stub, "SELECT 1");
-    const { steps } = await finished(stub);
+    const { steps } = await failed(stub);
     expect(steps).toMatchObject([{ kind: "start", outcome: "failed", detail: "the step was lost: the object's instance ended during it" }]);
   });
 
@@ -516,7 +561,7 @@ describe("a run's saved browser state", () => {
     const { stub, begin } = await runWith(browsing, { browser: true, ...start }, { runId });
     await begin();
     await drive(stub);
-    await finished(stub);
+    await ended(stub);
     expect(await saved(USER, runId)).toBe(false);
     expect(await saved(other, runId)).toBe(true);
     expect(await saved(USER, otherRun)).toBe(true);
@@ -581,7 +626,7 @@ describe("a new run", () => {
     // The test Worker has no container, so each queued start ends the run
     // at its first step; what matters here is the tag it was recorded on.
     const run = env.RUN.getByName(`${USER}/${first.runId}`);
-    const { steps } = await finished(run);
+    const { steps } = await failed(run);
     expect(steps[0]).toMatchObject({ kind: "start", imageTag: "agent-v0.1.0-2", outcome: "failed" });
   });
 });

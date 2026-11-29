@@ -10,7 +10,7 @@ import { containerMemory, containerStart, EMAIL_START_TEXT, PROOF_TYPES } from "
 import { RUN_STEPS, type RunStepRecord } from "../src/objects/run";
 import { ENV, generateKey, serveCerts, signToken, type TestKey } from "./access-fixture";
 import { addUser } from "./objects-fixture";
-import { finished, finishedWith, openWaitIn, parked, runWith, TAG, waiting, type Agent } from "./run-fixture";
+import { failed, finished, finishedWith, openWaitIn, parked, runWith, TAG, waiting, type Agent } from "./run-fixture";
 import { userFor } from "./test-plugin";
 
 const BASE = "https://shell.test/chief-of-staff/admin/runs";
@@ -105,9 +105,9 @@ describe("the reply control", () => {
     const run = env.RUN.getByName(`${userId}/${runId}`);
     expect(await run.record()).toMatchObject({ type: PROOF_TYPES.hot, imageTag: TAG, waitTimeoutSeconds: 120 });
     // The test Worker has no container: the first step fails and the run ends.
-    await finished(run);
+    await failed(run);
     const page = await (await send(location)).text();
-    expect(page).toContain("Finished, its last step failed: AgentNotReady: this object has no container attached.");
+    expect(page).toContain("Failed: its last step failed: AgentNotReady: this object has no container attached.");
     expect(page).toContain("Asks you, holding the container");
 
     await post({ action: "add-address", address: "cos@app.example" });
@@ -171,7 +171,7 @@ describe("the reply control", () => {
       await openWaitIn(run, { callId: "adk-q", name: "ask_owner", args: { question: "Notice period?" } });
       return { outcome: "failed", error: { kind: "agent_error", message: "the reply was lost" } };
     });
-    await finished(stub);
+    await failed(stub);
     const html = await (await send(`${BASE}?run=${runId}`)).text();
     expect(html).not.toContain("<h2>It asks you</h2>");
     expect(html).not.toContain("Deliver again");
@@ -191,7 +191,7 @@ describe("the reply control", () => {
       await run.answer("adk-q", { status: "answered", answer: "one month" }, "reply");
       return { outcome: "failed", error: { kind: "agent_error", message: "the reply was lost" } };
     });
-    await finished(stub);
+    await failed(stub);
     expect((await stub.waits())[0]).toMatchObject({ state: "answered", deliveredAt: null, nextDeliveryAt: null });
     const html = await (await send(`${BASE}?run=${runId}`)).text();
     expect(html).toContain("answered; never delivered: the run finished first");
@@ -251,10 +251,15 @@ describe("the reply control", () => {
 
   it("says a run's first step failed because both of its task's models are blocked, with Choose another", async () => {
     const { runId, stub } = await startedRun(async () => ({ outcome: "failed", error: { kind: "model_refused", message: BLOCKED } }));
-    await finished(stub);
+    await failed(stub);
     const html = await (await send(`${BASE}?run=${runId}`)).text();
     expect(html).toContain(`<div class="banner warn" role="alert">${notice}</div>`);
     expect(html).not.toContain("Finished, its last step failed");
+    // It reads failed, not finished: in its moves, and in the runs list.
+    expect(html).toMatch(/: – → running<br>[^<]*: running → failed<\/p>/);
+    expect(html).not.toContain("→ finished");
+    const list = await (await send(BASE)).text();
+    expect(list).toContain(`<td data-l="State">failed</td>`);
   });
 
   it("gives a blocked step's Detail models.cos's code and the notice alone, whatever the image's model client wrapped them in", async () => {
@@ -263,7 +268,7 @@ describe("the reply control", () => {
     const wrapped = "litellm.APIError: APIError: OpenAIException - no_model: Both models for Matching questions are blocked by your OpenRouter settings: choose another on Models › Setup › Model for each task (/chief-of-staff/models/setup/tasks)";
     const detail = `<td data-l="Detail">models_blocked: Both models for Matching questions are blocked by your OpenRouter settings.</td>`;
     const first = await startedRun(async () => ({ outcome: "failed", error: { kind: "model_refused", message: wrapped } }));
-    await finished(first.stub);
+    await failed(first.stub);
     expect(await (await send(`${BASE}?run=${first.runId}`)).text()).toContain(detail);
     // A delivery that fails so says the same, and its wait's last error too.
     const { runId, stub } = await startedRun(async (body, run) => {

@@ -10,7 +10,7 @@ import worker from "../src/index";
 import { matchMail, readMailExpect, senderExpected, type Mail, type MailWait } from "../src/mail/match";
 import { cloudflareSaysDmarcPass, MAX_ROUTED_BYTES } from "../src/mail/routed";
 import { addUser } from "./objects-fixture";
-import { finished, finishedWith, openWaitIn, parked, runWith, USER, waiting, type Agent } from "./run-fixture";
+import { failed, finished, finishedWith, openWaitIn, parked, runWith, USER, waiting, type Agent } from "./run-fixture";
 
 beforeEach(() => addUser(USER));
 
@@ -193,7 +193,7 @@ describe("mail through Cloudflare Email Routing", () => {
   it("does not wake a run that expects no mail: a run may wait for mail only from senders set when it starts", async () => {
     const { stub, begin } = await runWith(waitsForMail, { type: "proof_email" });
     await begin();
-    const { steps } = await finished(stub);
+    const { steps } = await failed(stub);
     expect(steps[0]).toMatchObject({ outcome: "failed", detail: expect.stringContaining("this run expects no mail") });
   });
 });

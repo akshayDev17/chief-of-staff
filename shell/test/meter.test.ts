@@ -20,7 +20,7 @@ import v1Finished from "../../testdata/seam/v1/run-finished.reply.json";
 import v1Waiting from "../../testdata/seam/v1/run-waiting.reply.json";
 import { ENV, generateKey, serveCerts, signToken, type TestKey } from "./access-fixture";
 import { fakeContainer, IMAGE_MAP } from "./fake-container";
-import { finished, parked } from "./run-fixture";
+import { failed, finished, parked } from "./run-fixture";
 import { userFor } from "./test-plugin";
 
 const TAG = "agent-v0.1.0-1";
@@ -186,11 +186,11 @@ describe("a run's step, metered", () => {
   it("closes the row when the step fails, or the image started is not the tag", async () => {
     const failing = await runOf(userId, [{ ...v1Finished, outcome: "lost" }]);
     await failing.begin("x");
-    expect((await finished(failing.stub)).steps[0]!.detail).toContain("no such outcome lost");
+    expect((await failed(failing.stub)).steps[0]!.detail).toContain("no such outcome lost");
     // Fails just after its container starts, in startAgent.
     const wrong = await runOf(userId, [], { infoTag: "agent-v0.1.0-2" });
     await wrong.begin("x");
-    expect((await finished(wrong.stub)).steps[0]!.detail).toContain("the image says it is agent-v0.1.0-2");
+    expect((await failed(wrong.stub)).steps[0]!.detail).toContain("the image says it is agent-v0.1.0-2");
     expect(wrong.fake.isRunning()).toBe(false);
     expect(await allRows()).toHaveLength(2);
     expect(await open()).toEqual([]);
@@ -199,7 +199,7 @@ describe("a run's step, metered", () => {
   it("writes nothing for a tag not in the image map, which starts nothing", async () => {
     const { stub, fake, begin } = await runOf(userId, [v1Finished], { tag: "agent-v0.0.9-1" });
     await begin("x");
-    expect((await finished(stub)).steps[0]!.detail).toContain("not in this Worker version's image map");
+    expect((await failed(stub)).steps[0]!.detail).toContain("not in this Worker version's image map");
     expect(fake.calls).toEqual([]);
     expect(await allRows()).toEqual([]);
   });
@@ -210,7 +210,7 @@ describe("a run's step, metered", () => {
     try {
       const { stub, fake, begin } = await runOf(userId, [v1Finished]);
       await begin("x");
-      const { record, steps } = await finished(stub);
+      const { record, steps } = await failed(stub);
       expect(steps[0]!.detail).toContain("container_runs refused");
       expect(fake.calls.filter((c) => c[0] === "start")).toEqual([]);
       expect(record).toMatchObject({ promptVersion: null });

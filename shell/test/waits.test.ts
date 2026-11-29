@@ -91,7 +91,7 @@ describe("a waiting record", () => {
     expect(await open("c-5", "await_email", { kind: "fax" })).toMatchObject({ status: 400 });
     expect((await call("GET", "/v1/waits")).status).toBe(405);
     await stub.finish();
-    expect(await open("c-6", "ask_owner", { question: "q" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("is finished") } });
+    expect(await open("c-6", "ask_owner", { question: "q" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("has finished") } });
   });
 });
 

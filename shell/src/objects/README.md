@@ -71,6 +71,7 @@ The steps today:
 | `Run` | 2 `run moves` | `run_moves` (each change of the run's state, with its time) |
 | `Run` | 3 `waits, effects and steps` | `waits` (each waiting record, waits.ts), `effects` (effect keys), `run_steps` (each step in a container, with its tag and how it ended), and three `run` columns: `start_text`, `mail`, `wait_timeout_seconds` |
 | `Run` | 4 `step container size and start time` | three `run_steps` columns: `size` (the instance type the step's container started as), `ready_ms` (how long it took to answer, as the Worker timed it) and `refusal` (why an image that answered was then refused: the wrong tag, or an info the Worker could not read) |
+| `Run` | 5 `failed run state` | `failed` among `run.state`'s allowed values. SQLite cannot widen a CHECK in place, so the `run` table is rebuilt with every column and row as it was. A rollback Worker of step 4 reads a `failed` run as not finished and refuses to move it (it has no such state), so such a run does nothing more until the newer Worker is back |
 | `Owner` | none | |
 
 ## The run's record, and the seam with the agent image
@@ -95,8 +96,12 @@ part B; this side records what that side passes it:
 - The **prompt version label** is recorded at `begin` when the caller knows
   it, or once afterwards with `Run.recordPromptVersion(label)` when the
   container reports it; another label for the same run is refused.
-- **States**: `running` -> `parked` -> `running` -> ... -> `finished`, each
-  move a row in `run_moves`; each step in a container a row in `run_steps`.
+- **States**: `running` -> `parked` -> `running` -> ... -> `finished`, or
+  `failed` when the run ends because a step failed (a failed or lost start,
+  or a delivery that fails after the agent took it); either ends the run
+  (`isOver`). Each move is a row in `run_moves`; each step in a container a
+  row in `run_steps`. A run that ended before the `failed` state existed
+  keeps its stored `finished`.
 - **The meter.** Each step's container is a `container_runs` row in D1,
   written just before the container starts and closed just after it stops;
   a row that cannot be written refuses the step before the container starts.
