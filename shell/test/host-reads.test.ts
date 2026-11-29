@@ -5,7 +5,8 @@
 // pressing Refresh or on the next daily refresh.
 import { env } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import worker, { DAILY_CRON, HOST_READ_CRON } from "../src/index";
+import worker from "../src/index";
+import { DAILY_CRON, HOST_READ_CRON } from "../src/crons";
 import wranglerConfig from "../wrangler.jsonc?raw";
 import { HOST_READ_LEASE_MS, HOST_READS_PER_RUN, readHostsWaiting, readWaitingHosts } from "../src/prices/host-reads";
 import { HOST_READS_NOW, refreshPrices } from "../src/prices/refresh";

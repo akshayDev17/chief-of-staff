@@ -1,0 +1,266 @@
+name: Release agent image
+
+# The agent image's own release unit (design-v3 2.4, 2.6, ADR-017; README
+# "Releasing the agent image"). On main, when agent/ or the seam's contract
+# changes: test the image and run it on an internal network with no
+# internet; push it to the account's Cloudflare registry by its version tag;
+# run the shell's own pipeline, which migrates, records the tag as kept and
+# deploys the Worker with every kept tag in its image map, so the Worker that
+# starts the tag is live before any run uses it (schema, then Worker, then
+# image); check the new tag live on that Worker version; and only then point
+# new runs at it.
+#
+# Rollback: run this workflow by hand with `rollback` ticked. It points new
+# runs back at the previous tag, the release before the current tag,
+# rollbacks left out (so a second rollback steps further back, and is
+# refused when no release came before), after checking it live on the
+# deployed Worker. No Worker deploy: every
+# kept tag is already in the image map. A run that started on the newer tag
+# still resumes on it (T22).
+#
+# Its Cloudflare and GitHub setup is the shell's: the GitHub environment
+# `production` with CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID. Until
+# they are there, the release stops after the tests and the smoke run with a
+# plain message, and nothing touches any Cloudflare account.
+#
+# What it costs: each release starts the new image once for its live check,
+# and the shell release it runs starts the current and previous tags once
+# each, every start a basic container (1/4 vCPU, 1 GiB) for a few seconds,
+# then stopped. Image storage in the registry is not billed (50 GB per
+# account). Nothing runs between releases.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'agent/**'
+      - 'testdata/seam/**'
+      - '.github/workflows/release-agent.yml'
+  workflow_dispatch:
+    inputs:
+      rollback:
+        description: 'Roll back new runs to the previous tag. Leave unticked to release this commit.'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+# One image release at a time, never cancelled half-way.
+concurrency:
+  group: release-agent
+  cancel-in-progress: false
+
+jobs:
+  # Only from main: a manual run on any other branch does nothing (the jobs
+  # below need this one, or check the same), so no branch's image is ever
+  # pushed and no branch's Worker deployed. Pull requests never run this.
+  image:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || !inputs.rollback)
+    runs-on: ubuntu-24.04
+    environment: production
+    outputs:
+      go: ${{ steps.gate.outputs.go }}
+      tag: ${{ steps.tag.outputs.tag }}
+      digest: ${{ steps.push.outputs.digest }}
+      seam: ${{ steps.labels.outputs.seam }}
+      prompts: ${{ steps.labels.outputs.prompts }}
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version-file: agent/pyproject.toml
+          enable-cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Check and test
+        run: make check test COMPONENTS=agent
+
+      - name: Name the tag
+        id: tag
+        run: echo "tag=agent-v$(sed -n 's/^version = "\(.*\)"/\1/p' agent/pyproject.toml)-${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+
+      - name: Build the image
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: make -C agent image TAG="$TAG" IMAGE="chief-of-staff-agent:$TAG"
+
+      - name: Run it on an internal network, beside a stand-in for the five names
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: agent/smoke/run.sh "chief-of-staff-agent:$TAG" "$TAG"
+
+      # The image's own word for what it is, read from the built image.
+      - name: Read the image's seam and prompt label
+        id: labels
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          info="$(docker run --rm "chief-of-staff-agent:$TAG" python -c 'from cos_agent.labels import image_info; print(image_info().model_dump_json())')"
+          echo "$info"
+          echo "seam=$(echo "$info" | jq -r .seam)" >> "$GITHUB_OUTPUT"
+          echo "prompts=$(echo "$info" | jq -r .prompts)" >> "$GITHUB_OUTPUT"
+          test "$(echo "$info" | jq -r .image)" = "$TAG"
+
+      # Deploy order: the Worker this commit deploys must speak the image's
+      # seam, so the Worker that reads it is live before the image is used.
+      - name: Check the Worker speaks the image's seam
+        env:
+          SEAM: ${{ steps.labels.outputs.seam }}
+        run: |
+          if ! jq -e --argjson s "$SEAM" 'index($s) != null' shell/src/agent/accepted-seams.json >/dev/null; then
+            echo "::error::The image speaks seam ${SEAM}; the shell Worker speaks $(jq -c . shell/src/agent/accepted-seams.json). Release a Worker that speaks it first."
+            exit 1
+          fi
+
+      - name: Skip until the production environment is set up
+        id: gate
+        run: |
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+            if [ -z "${!name}" ]; then
+              echo "Release skipped: ${name} is not set in the production environment. The image was built and tested; nothing was pushed or deployed."
+              echo "go=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "go=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install the shell's tools
+        if: steps.gate.outputs.go == 'true'
+        working-directory: shell
+        run: make check
+
+      # Cloudflare's own registry for the account; wrangler logs in to it with
+      # the deploy token. The tag never moves: each release is a new one.
+      - name: Push the image by its tag
+        id: push
+        if: steps.gate.outputs.go == 'true'
+        working-directory: shell
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          pushed="$(npx wrangler containers push "chief-of-staff-agent:$TAG" | tee /dev/stderr | sed -n 's/^Pushed image: //p')"
+          # The image map pins registry.cloudflare.com/<account>/chief-of-staff-agent@<digest>
+          # (src/release/agent-images.ts imageRef): the push must have gone exactly there.
+          ref="registry.cloudflare.com/${CLOUDFLARE_ACCOUNT_ID}/chief-of-staff-agent"
+          if [ "$pushed" != "$ref:$TAG" ]; then
+            echo "::error::wrangler pushed '${pushed}', not ${ref}:${TAG}, which the image map would pin."
+            exit 1
+          fi
+          digest="$(docker image inspect --format '{{join .RepoDigests "\n"}}' "$pushed" | sed -n "s|^$ref@||p" | head -1)"
+          test -n "$digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Pushed \`$TAG\` as \`$digest\`." >> "$GITHUB_STEP_SUMMARY"
+
+  # The shell's own pipeline, at this commit: its tests, its migrations, this
+  # image recorded as kept, then the Worker with every kept tag (this one
+  # too) in its image map, and its own live checks of the current and the
+  # previous tag on that release.
+  worker:
+    needs: image
+    if: needs.image.outputs.go == 'true'
+    uses: ./.github/workflows/release-shell.yml
+    with:
+      image_tag: ${{ needs.image.outputs.tag }}
+      image_digest: ${{ needs.image.outputs.digest }}
+      image_seam: ${{ needs.image.outputs.seam }}
+      image_prompts: ${{ needs.image.outputs.prompts }}
+      image_commit: ${{ github.sha }}
+      image_run_url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    secrets: inherit
+    permissions:
+      contents: write
+
+  release:
+    needs: [image, worker]
+    if: needs.image.outputs.go == 'true'
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      contents: write # the release and its tag
+    defaults:
+      run:
+        working-directory: shell
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      TAG: ${{ needs.image.outputs.tag }}
+      WORKER_TAG: ${{ needs.worker.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: make check
+
+      - name: Check the new tag live on the Worker version just deployed
+        run: node scripts/agent-images.mjs check "$TAG" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" "$WORKER_TAG"
+
+      - name: Point new runs at it
+        id: point
+        run: |
+          echo "previous=$(node scripts/agent-images.mjs current)" >> "$GITHUB_OUTPUT"
+          node scripts/agent-images.mjs point "$TAG" release "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+      - name: Record the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS: ${{ steps.point.outputs.previous }}
+          SEAM: ${{ needs.image.outputs.seam }}
+          PROMPTS: ${{ needs.image.outputs.prompts }}
+        run: |
+          {
+            echo "Agent image \`${TAG}\`, from ${GITHUB_SHA}: seam ${SEAM}, prompts \`${PROMPTS}\`."
+            echo
+            echo "New runs start on it. Before it they started on \`${PREVIOUS:-none}\`."
+            echo "Roll back: run \"Release agent image\" with \`rollback\` ticked."
+          } > release-notes.md
+          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file release-notes.md
+
+  rollback:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.rollback
+    runs-on: ubuntu-24.04
+    environment: production
+    defaults:
+      run:
+        working-directory: shell
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: make check
+
+      - name: Name the target
+        id: target
+        run: |
+          current="$(node scripts/agent-images.mjs current)"
+          target="$(node scripts/agent-images.mjs previous)"
+          if [ -z "$target" ]; then
+            echo "::error::Nothing to roll back to: new runs start on '${current:-none}', and no release came before it."
+            exit 1
+          fi
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+          echo "tag=$target" >> "$GITHUB_OUTPUT"
+
+      - name: Check it live on the deployed Worker
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: node scripts/agent-images.mjs check "$TAG" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+
+      - name: Point new runs back at it
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+          CURRENT: ${{ steps.target.outputs.current }}
+        run: |
+          node scripts/agent-images.mjs point "$TAG" rollback "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          echo "Rolled back: new runs start on \`$TAG\` again, not \`$CURRENT\`. \`$CURRENT\` stays kept for any run that started on it." >> "$GITHUB_STEP_SUMMARY"

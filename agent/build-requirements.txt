@@ -1,0 +1,6 @@
+# The image's build tool, installed only in the Dockerfile's build stage:
+# uv at the version pyproject.toml requires, from PyPI with each Linux
+# wheel's hash (pip --require-hashes refuses anything else).
+uv==0.11.29 \
+    --hash=sha256:eec03a8b63d55915694db3af4e91324b39ced49e2aeac7af37851c7eb3f470ea \
+    --hash=sha256:2b49e175bfbcd8ac1e09e06f0b9d544b9e671d2cdecf753aa3fbff4d61d19317

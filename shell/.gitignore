@@ -1,2 +1,4 @@
 node_modules/
 .wrangler/
+# Written by each release: wrangler.jsonc with the agent image map (scripts/agent-images.mjs).
+wrangler.release.json

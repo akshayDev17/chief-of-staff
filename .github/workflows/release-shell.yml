@@ -3,8 +3,17 @@ name: Release shell
 # The shell Worker's own release unit (design-v3 2.4, 8.4, ADR-017): on main,
 # test with every migration applied to a fresh local database holding only
 # the made-up persona, then migrate the deployed D1, then deploy the Worker
-# as a tagged version. README "Releasing the shell" has the rules, the
-# rollback and the restore steps.
+# as a tagged version, with every kept agent image tag in its image map, and
+# check the current and the previous image tag live on it: every Worker
+# release still starts the previous image. README "Releasing the shell" has
+# the rules, the rollback and the restore steps.
+#
+# The agent image's pipeline (release-agent.yml) runs this same pipeline for
+# each new image tag it pushed (`image_tag` and the image's digest, seam and
+# prompt label): it records the image as kept once the migrations are
+# applied, so the Worker whose map holds the tag is deployed before any run
+# starts on it (schema, then Worker, then image). Its output `tag` is the
+# Worker version tag it deployed.
 #
 # Its Cloudflare and GitHub setup is the portfolio-app tool's, as for every
 # app on akshayprabhakant.com: the route's Access application and the
@@ -29,7 +38,44 @@ on:
     branches: [main]
     paths:
       - 'shell/**'
+      - 'testdata/seam/**'
       - '.github/workflows/release-shell.yml'
+  workflow_call:
+    inputs:
+      image_tag:
+        description: The new agent image tag this release records as kept and deploys the Worker for.
+        type: string
+        required: false
+        default: ''
+      image_digest:
+        description: The new image's registry digest (sha256:<hex>).
+        type: string
+        required: false
+        default: ''
+      image_seam:
+        description: The seam version the new image speaks.
+        type: string
+        required: false
+        default: ''
+      image_prompts:
+        description: The new image's prompt label (prompts-v<N>).
+        type: string
+        required: false
+        default: ''
+      image_commit:
+        description: The commit the new image was built from.
+        type: string
+        required: false
+        default: ''
+      image_run_url:
+        description: The image pipeline's run that pushed it.
+        type: string
+        required: false
+        default: ''
+    outputs:
+      tag:
+        description: The Worker version tag this release deployed.
+        value: ${{ jobs.release.outputs.tag }}
 
 permissions:
   contents: read
@@ -41,10 +87,15 @@ concurrency:
 
 jobs:
   release:
+    # Only from main, also when the agent image's pipeline calls it (a called
+    # workflow sees its caller's ref): no branch's Worker is ever deployed.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: production
     permissions:
       contents: write # the release and its tag
+    outputs:
+      tag: ${{ steps.gate.outputs.tag }}
     defaults:
       run:
         working-directory: shell
@@ -67,6 +118,7 @@ jobs:
         env:
           ACCESS_AUD: ${{ vars.ACCESS_AUD }}
           ACCESS_TEAM_DOMAIN: ${{ vars.ACCESS_TEAM_DOMAIN }}
+          IMAGE_TAG: ${{ inputs.image_tag }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
             echo "Release skipped: CLOUDFLARE_API_TOKEN is not set in the production environment (the portfolio-app tool puts it there). Nothing was migrated or deployed."
@@ -86,7 +138,10 @@ jobs:
             exit 1
           fi
           echo "go=true" >> "$GITHUB_OUTPUT"
-          echo "tag=shell-v$(node -p 'require("./package.json").version')-${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
+          # Run for an image, the run number is the image pipeline's, so the
+          # tag names the image instead: shell-v<version>-<image tag>.
+          version="$(node -p 'require("./package.json").version')"
+          echo "tag=shell-v${version}-${IMAGE_TAG:-${GITHUB_RUN_NUMBER}}" >> "$GITHUB_OUTPUT"
 
       # Which migrations are pending, and D1's Time Travel bookmark when any
       # is pending.
@@ -108,6 +163,32 @@ jobs:
         if: steps.gate.outputs.go == 'true'
         run: npx wrangler d1 migrations apply chief-of-staff --remote
 
+      # The agent image's pipeline's new image, on the schema just migrated
+      # and before the release config reads the kept tags, so this Worker's
+      # map holds it.
+      - name: Record the new agent image as kept
+        if: steps.gate.outputs.go == 'true' && inputs.image_tag != ''
+        env:
+          TAG: ${{ inputs.image_tag }}
+          DIGEST: ${{ inputs.image_digest }}
+          SEAM: ${{ inputs.image_seam }}
+          PROMPTS: ${{ inputs.image_prompts }}
+          COMMIT: ${{ inputs.image_commit }}
+          BY: ${{ inputs.image_run_url }}
+        run: node scripts/agent-images.mjs record "$TAG" "$DIGEST" "$SEAM" "$PROMPTS" "$COMMIT" "$BY"
+
+      # Every kept agent image tag, read from the just-migrated database, in
+      # the agent container's image map. Stops the release when a kept tag
+      # speaks a seam this Worker does not (src/agent/accepted-seams.json).
+      - name: Write the release config, with the agent image map
+        id: images
+        if: steps.gate.outputs.go == 'true'
+        run: |
+          out="$(node scripts/agent-images.mjs release-config wrangler.release.json)"
+          echo "$out"
+          echo "container=$(echo "$out" | jq -r .container)" >> "$GITHUB_OUTPUT"
+          echo "Agent image tags in this release's map: $(echo "$out" | jq -r '.tags | join(", ") | if . == "" then "none" else . end')" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Deploy the Worker as a tagged version
         if: steps.gate.outputs.go == 'true'
         env:
@@ -115,6 +196,23 @@ jobs:
           ACCESS_TEAM_DOMAIN: ${{ vars.ACCESS_TEAM_DOMAIN }}
           ACCESS_AUD: ${{ vars.ACCESS_AUD }}
         run: scripts/release-deploy.sh
+
+      # The release's live proof that it still starts what runs use: the tag
+      # new runs start on, and the release before it (a rollback's target,
+      # scripts/agent-images.mjs previous), each started once on this
+      # Worker version, and on no other, and stopped
+      # (scripts/agent-images.mjs check).
+      - name: Check the current and the previous agent image live on it
+        if: steps.gate.outputs.go == 'true' && steps.images.outputs.container == 'true'
+        env:
+          TAG: ${{ steps.gate.outputs.tag }}
+        run: |
+          by="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          current="$(node scripts/agent-images.mjs current)"
+          previous="$(node scripts/agent-images.mjs previous)"
+          if [ -z "$current" ]; then echo "No agent image is released yet: nothing to check."; exit 0; fi
+          node scripts/agent-images.mjs check "$current" "$by" "$TAG"
+          if [ -n "$previous" ]; then node scripts/agent-images.mjs check "$previous" "$by" "$TAG"; fi
 
       - name: Record the release
         if: steps.gate.outputs.go == 'true'
@@ -128,6 +226,8 @@ jobs:
             echo "Shell Worker version tagged \`${TAG}\`, from ${GITHUB_SHA}."
             echo
             echo "Migrations applied: ${PENDING}."
+            echo
+            echo "Agent image tags it starts: $(jq -r '[.containers[]? | select(.name == "agent") | .images // {} | keys[]] | join(", ") | if . == "" then "none" else . end' wrangler.release.json)."
             if [ -n "$BOOKMARK" ]; then
               echo
               echo "Restore bookmark recorded before migrating: \`${BOOKMARK}\`."

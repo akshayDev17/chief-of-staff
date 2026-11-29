@@ -17,11 +17,17 @@ import type { Chief } from "./objects/chief";
 import type { Owner } from "./objects/owner";
 import type { Run } from "./objects/run";
 import { handleStorageCheck } from "./objects/storage-check";
+import { checkInRunObject, runNextImageCheck } from "./agent/image-checks";
+import { HOST_READ_CRON } from "./crons";
 
 // The Durable Object classes, declared in wrangler.jsonc's `exports` map.
 export { Chief } from "./objects/chief";
 export { Owner } from "./objects/owner";
 export { Run } from "./objects/run";
+
+// The five names a run's container reaches (src/agent/names.ts): each `Run`
+// object binds them to its container through `ctx.exports`.
+export { FilesCos, HubCos, ModelsCos, SessionsCos, VaultCos } from "./agent/cos";
 
 // Variables and secrets the Worker reads besides Access's: APP_ORIGIN (in
 // wrangler.jsonc "vars") and VAULT_KEY (secret: the vault key, which seals
@@ -39,13 +45,11 @@ export interface Env extends ProvidersEnv {
   CHIEF: DurableObjectNamespace<Chief>;
   RUN: DurableObjectNamespace<Run>;
   OWNER: DurableObjectNamespace<Owner>;
+  // This Worker version's id and tag, recorded on each live image check.
+  CF_VERSION_METADATA?: WorkerVersionMetadata;
 }
 
-// The Cron Triggers in wrangler.jsonc: 06:00 UTC daily, and every minute.
-export const DAILY_CRON = "0 6 * * *";
-export const HOST_READ_CRON = "* * * * *";
-
-const json = (body: unknown, status = 200): Response =>
+const json =(body: unknown, status = 200): Response =>
   new Response(JSON.stringify(body), {
     status,
     headers: { "content-type": "application/json" },
@@ -141,12 +145,21 @@ export default {
 
   // Two Cron Triggers (wrangler.jsonc): the daily refresh, and every minute
   // one batch of any hosts the current snapshot's figures still wait for
-  // (src/prices/host-reads.ts), which reads once and does nothing when none wait.
+  // (src/prices/host-reads.ts), which reads once and does nothing when none
+  // wait, and the oldest live image check a pipeline asked for
+  // (src/agent/image-checks.ts), which also does nothing when none waits.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
     const now = new Date(controller.scheduledTime);
     if (controller.cron === HOST_READ_CRON) {
-      const batch = await readWaitingHosts({ db: env.DB, fetcher: fetch, now });
-      if (batch) console.log(`host read: ${JSON.stringify(batch)}`);
+      const [hosts, check] = await Promise.allSettled([
+        readWaitingHosts({ db: env.DB, fetcher: fetch, now }),
+        runNextImageCheck(env.DB, () => new Date(), checkInRunObject(env.RUN), { id: env.CF_VERSION_METADATA?.id, tag: env.CF_VERSION_METADATA?.tag }),
+      ]);
+      if (hosts.status === "fulfilled" && hosts.value) console.log(`host read: ${JSON.stringify(hosts.value)}`);
+      if (check.status === "fulfilled" && check.value) console.log(`image check: ${JSON.stringify(check.value)}`);
+      // Each runs whatever the other did; a failure still fails the tick.
+      const failed = [hosts, check].find((r) => r.status === "rejected");
+      if (failed) throw failed.reason;
       return;
     }
     const { results } = await refreshPrices({ db: env.DB, fetcher: fetch, now, daily: true });

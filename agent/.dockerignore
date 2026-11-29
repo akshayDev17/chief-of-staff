@@ -1,0 +1,8 @@
+# Only what the Dockerfile copies goes into the build context.
+*
+!pyproject.toml
+!uv.lock
+!.python-version
+!build-requirements.txt
+!cos_agent/
+**/__pycache__/

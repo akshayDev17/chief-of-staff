@@ -9,7 +9,9 @@ The design is [docs/design-v3.md](docs/design-v3.md) and its decision records ar
 One directory per release unit (design-v3 ADR-017), each with its own lock
 file and version, so a component's CI job sees only its own changes:
 
-- `agent/`: the Python 3.13 agent, built on Google ADK. Managed with
+- `agent/`: the Python 3.13 agent, built on Google ADK, shipped as one
+  container image that the shell's `Run` objects start on Cloudflare
+  Containers by its version tag (see `agent/README.md`). Managed with
   [uv](https://docs.astral.sh/uv/) (version pinned by `required-version`);
   `uv.lock` pins every dependency to an exact version with hashes. Version in
   `agent/pyproject.toml`.
@@ -33,6 +35,8 @@ file and version, so a component's CI job sees only its own changes:
   dependency with integrity hashes. Version in `shell/package.json`.
 - `testdata/persona/`: Morgan Sample, a made-up test persona with invented
   facts and a fake resume. The repository holds nothing about any real user.
+- `testdata/seam/`: the seam's contract between the shell and the agent
+  image, one directory per seam version, read by both sides' tests.
 
 Later release units get their own directory when their ticket builds them.
 
@@ -109,8 +113,11 @@ design-v3 section 10.3). Two parts:
 
 `.github/workflows/ci.yml` runs on every pull request. A component's check and
 tests run only in that component's job, and only when that component's files
-change (`agent/**`, `shell/**`) or the shared `Makefile` or `ci.yml` change;
-each component's build ticket adds its own filter and job. The `ci` job runs
+change (`agent/**`, `shell/**`, and `testdata/seam/**` for both) or the
+shared `Makefile` or `ci.yml` change;
+each component's build ticket adds its own filter and job. The agent job also
+builds the image and runs it on an internal Docker network with no internet,
+beside a stand-in for the five names (`make -C agent smoke`). The `ci` job runs
 no commands of its own: it fails when a component job failed and passes when
 a component job was skipped. Require the `ci` and `secret-scan` checks.
 Third-party actions are pinned to full commit SHAs.
@@ -119,7 +126,8 @@ Third-party actions are pinned to full commit SHAs.
 
 The shell Worker is its own release unit with its own pipeline,
 `.github/workflows/release-shell.yml` (design-v3 2.4, 8.4, ADR-017). On a
-push to `main` that touches `shell/`, it runs in the GitHub environment
+push to `main` that touches `shell/` or `testdata/seam/`, and for each new
+agent image (below), it runs in the GitHub environment
 `production`, where the `portfolio-app` tool (above) puts the secrets
 `CLOUDFLARE_API_TOKEN` (the narrow deploy token, no Access permission) and
 `CLOUDFLARE_ACCOUNT_ID` and the variables `ACCESS_AUD` and
@@ -141,14 +149,29 @@ push to `main` that touches `shell/`, it runs in the GitHub environment
    (`scripts/release-migrations.mjs`); with no bookmark it stops;
 4. runs `wrangler d1 migrations apply chief-of-staff --remote`; a failed file
    is rolled back by D1 and stops the release, so the Worker is not deployed;
-5. deploys the Worker, with its route, as
-   `wrangler deploy --tag shell-v<version>-<run>` (`shell/scripts/release-deploy.sh`),
+   run for a new image, it then records that image as kept, on the schema
+   just migrated (`node scripts/agent-images.mjs record`);
+5. writes `wrangler.release.json`: `shell/wrangler.jsonc` with every kept
+   agent image tag (`agent_images`, migration 0018) in the agent container's
+   image map, each pinned by its registry digest
+   (`node scripts/agent-images.mjs release-config`), so every Worker release
+   still starts the previous image (below, "Releasing the agent image"). It
+   stops the release when a kept tag speaks a seam version this Worker does
+   not (`shell/src/agent/accepted-seams.json`);
+6. deploys the Worker, with its route, as
+   `wrangler deploy --config wrangler.release.json --tag shell-v<version>-<run>`
+   (`shell/scripts/release-deploy.sh`; run for a new image, the tag is
+   `shell-v<version>-<image tag>`),
    passing `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN` as variables alongside the
    `APP_ORIGIN` in `shell/wrangler.jsonc`. A deploy keeps the Worker's secrets but replaces
    its variables, so a variable set only in the Cloudflare dashboard is gone
    after the next release: set them in the `production` environment;
-6. creates a GitHub release with that tag naming the migrations applied and
-   the restore bookmark.
+7. checks the current and the previous agent image tag live on the new
+   version (`node scripts/agent-images.mjs check`, below), once an image is
+   released, and fails a check another Worker version ran: the release's own
+   proof that it still serves the previous image;
+8. creates a GitHub release with that tag naming the migrations applied, the
+   restore bookmark and the image tags it starts.
 
 **No provider variables.** OpenRouter needs no GitHub variable or secret:
 PKCE needs no client secret, the callback is built from `APP_ORIGIN`, and the
@@ -212,6 +235,10 @@ A rollback cannot cross a Durable Object class change: no version from
 before the release that created, renamed or deleted a class can be rolled
 back to, so the release that first declared `Chief`, `Run` and `Owner` is
 the earliest a rollback reaches.
+A version keeps the agent image map it was deployed with, so after rolling
+back past an image release, new runs on that newer tag are refused ("not in
+this Worker version's image map"): roll the image back too (below), or
+release again.
 
 **Restoring the database** is a deliberate, owner-approved act, never
 automatic. D1's Time Travel restores to any minute in the last 30 days and
@@ -220,6 +247,89 @@ overwrites the database in place. Take the bookmark named in the release (or
 `npx wrangler d1 time-travel restore chief-of-staff --bookmark=<bookmark>`; it
 prints the bookmark to undo the restore. Then roll the Worker back to the
 version that ran on that schema.
+
+### Releasing the agent image
+
+The agent image is its own release unit with its own pipeline,
+`.github/workflows/release-agent.yml` (design-v3 2.4, 2.6, ADR-017). Its tag
+is `agent-v<version>-<run>`, from `agent/pyproject.toml` and the run number;
+a tag never moves. The `Run` object starts a run's container on the tag its
+record holds: new runs on the current tag, a parked run on the one it started
+on (T22).
+
+**How a tag becomes startable.** With Cloudflare's `durable_object`
+scheduling, the images a `Run` object can start are the Worker version's own
+image map, each entry a digest-pinned image in the account's registry, and
+"the image map is uploaded with the Worker version"
+(https://developers.cloudflare.com/containers/configuration/scheduling-policy/,
+updated 2026-11-24). So a tag is startable once a Worker version with it in
+its map is deployed, and every Worker release carries every kept tag.
+
+On a push to `main` that touches `agent/` or `testdata/seam/`, in the GitHub
+environment `production` (the shell's `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID`), the pipeline:
+
+1. runs `make check test` for the agent, builds the image for linux/amd64
+   with its tag baked in, and runs it on an internal network with no
+   internet beside a stand-in for the five names (`agent/smoke/run.sh`);
+2. reads the image's own seam version and prompt label from the built image,
+   and stops unless the shell at this commit speaks that seam (deploy order:
+   the Worker that reads a seam deploys before the image that speaks it);
+3. stops there, with a plain message, while the token or account id is not
+   set, having pushed and deployed nothing;
+4. pushes the image to the account's registry by its tag
+   (`wrangler containers push`);
+5. runs the shell's own pipeline at this commit (`release-shell.yml`) with
+   the image's tag, digest, seam and prompt label, so its migrations apply,
+   then it records the image as kept, then a Worker with the new tag in its
+   map deploys, with that release's own checks of the current and the
+   previous tag: schema, then Worker, then image;
+6. checks the new tag live on that Worker version (a check another version
+   ran fails) and only then points new runs at it (`agent_image_releases`),
+   and creates a GitHub release with the tag.
+
+**A live check** (`node scripts/agent-images.mjs check <tag> <run url> [worker tag]`) is
+how a pipeline sees the deployed Worker serve an image, with every app path
+behind Cloudflare Access: it inserts a request row in `agent_image_checks`;
+the Worker's every-minute cron takes it and, in a `Run` object of its own
+with no user, starts a container on the tag, asks it which of the five names
+answer and whether anything outside them does, stops it, and writes the
+result with the Worker version id and tag that ran it
+(`shell/src/agent/image-checks.ts`). The pipeline waits up to five minutes
+for the answer and fails unless it passed and, given the Worker version tag
+a release just deployed, unless that version ran it.
+
+**Rolling the image back** is pointing new runs at the previous tag, the
+release before the current tag in release order, rollbacks left out
+(`previousRelease` in `shell/src/release/agent-images.ts`), with no Worker
+deploy, since every kept tag is already in the image map: run "Release
+agent image" by hand on `main` (Actions, Run workflow; on any other branch
+both release pipelines do nothing) with `rollback` ticked. It checks that
+tag live on the deployed Worker, then points new runs at it. A second
+rollback steps further back, never forward to the tag just rolled back
+from, and is refused once no release came before the current tag. The newer
+tag stays kept, so a run that started on it still resumes on it.
+
+**Retiring a tag** (setting `retired_at`, then deleting it from the
+registry with `wrangler containers images delete`) waits until no parked run
+uses it (T22). Until then it is in every release's map; deleting a tag a
+Worker version still names breaks that version's starts and its rollback.
+
+**What it costs to run** (Cloudflare's pricing page, updated 2026-11-13, a
+docs figure): a container is billed only while it runs, "for every 10ms that
+they are actively running", and "Charges stop after the container instance
+goes to sleep". Runs without a browser use the `basic` size (1/4 vCPU,
+1 GiB, 4 GB disk); the `Run` object stops a step's container as soon as the
+step ends and sets Cloudflare's inactivity stop at 60 seconds, so nothing
+runs between steps or releases. Workers Paid includes 25 GiB-hours of memory,
+375 vCPU-minutes and 200 GB-hours of disk a month, about 25 hours of `basic`;
+beyond that a `basic` container costs at most about $0.028 an hour
+($0.0000025 per GiB-second of memory, $0.000020 per vCPU-second of CPU while
+working, $0.00000007 per GB-second of disk). A live check runs a container
+for a few seconds, and a release runs three, well inside the included hours.
+Images in the registry are not billed (50 GB per account). With the internet
+switched off, a container's traffic goes only to the five names, inside
+Cloudflare: no egress.
 
 ### Secret scan
 
