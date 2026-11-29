@@ -183,8 +183,8 @@ def test_a_usage_check_run_finishes_with_its_report_as_its_last_words():
 
     async def go():
         async with store.client() as sessions, cos.client() as models:
-            agent = lambda client: make_usage_check_agent(models, StreamingConnector(model="openai/extract"))
-            return await run_step(request, sessions, INFO, {"usage_check": agent})
+            agent = {"usage_check": lambda client: make_usage_check_agent(models, StreamingConnector(model="openai/extract"))}
+            return await run_step(request, sessions, INFO, agent)
 
     reply = asyncio.run(go())
     assert reply.outcome == "finished"

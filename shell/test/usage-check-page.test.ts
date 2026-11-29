@@ -14,6 +14,7 @@ import { checkDueCalls, readRunCalls, type RunCall } from "../src/proxy/checks";
 import { writeConnection } from "../src/proxy/connections";
 import { writeLedgerRow, type LedgerRow } from "../src/proxy/ledger";
 import SHAPES from "./fixtures/openrouter-usage-shapes.json";
+import { finished, runWith } from "./run-fixture";
 import { seedPrices, testPlugin, userFor, type TestPlugin } from "./test-plugin";
 
 const ORIGIN = "https://cos.example.com";
@@ -157,6 +158,15 @@ describe("the page", () => {
     html = await (await get(`?run=${runId}`)).text();
     expect(html).toContain("in 194 (cached 0) · out 2 (reasoning 0) · $0.95 · streamed");
     expect(html).toContain("Agrees with the row.");
+  });
+
+  it("shows why a run's step failed, from the step its container ended", async () => {
+    const failed = { outcome: "failed", error: { kind: "model_refused", message: "budget_spent: model budget reached" } };
+    const { runId, stub, begin } = await runWith(() => failed, { type: "usage_check", text: "match" }, { userId });
+    await begin();
+    await finished(stub);
+    const html = await (await get(`?run=${runId}`)).text();
+    expect(html).toContain("The run failed: model_refused: budget_spent: model budget reached");
   });
 
   it("refuses a run id that is not one of the user's usage check runs", async () => {

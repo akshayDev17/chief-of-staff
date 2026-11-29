@@ -205,18 +205,13 @@ async def check_usage(task: str, run_id: str, client: httpx.AsyncClient, connect
 class UsageCheckAgent(BaseAgent):
     """Makes the check's calls and ends with their report as its last words."""
 
-    client: httpx.AsyncClient | None = None
+    client: httpx.AsyncClient
     connector: BaseLlm | None = None
 
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
         said = "".join(p.text or "" for p in (ctx.user_content.parts if ctx.user_content and ctx.user_content.parts else []))
         task = said.strip() or TASK
-        client = self.client or httpx.AsyncClient(timeout=httpx.Timeout(600.0, connect=10.0))
-        try:
-            report = await check_usage(task, ctx.session.id, client, self.connector or task_model(task))
-        finally:
-            if self.client is None:
-                await client.aclose()
+        report = await check_usage(task, ctx.session.id, self.client, self.connector or task_model(task))
         yield Event(
             invocation_id=ctx.invocation_id,
             author=self.name,
@@ -225,5 +220,5 @@ class UsageCheckAgent(BaseAgent):
         )
 
 
-def make_usage_check_agent(client: httpx.AsyncClient | None = None, connector: BaseLlm | None = None) -> UsageCheckAgent:
+def make_usage_check_agent(client: httpx.AsyncClient, connector: BaseLlm | None = None) -> UsageCheckAgent:
     return UsageCheckAgent(name="usage_check", description="M3 step 12: one model call of each kind, and each reply's usage as read in the container.", client=client, connector=connector)

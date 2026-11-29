@@ -17,7 +17,8 @@
 //
 // Every call is the user's own, on their own OpenRouter key and credits,
 // under their monthly budget. Nothing is started by opening the page: only
-// Start does. Owner only: behind the Cloudflare Access check (src/access.ts)
+// Start does. Start only records the run (start-run.ts): its step goes on
+// in the run's container, and the run's page shows how far it got. Owner only: behind the Cloudflare Access check (src/access.ts)
 // that every request passes first.
 //
 //   GET  /chief-of-staff/admin/checks/usage            the form
@@ -296,13 +297,16 @@ async function readRunReport(env: UsageCheckEnv, userId: string, runId: string):
   return parseReport(last?.content?.parts?.map((p) => p.text ?? "").join(""));
 }
 
-async function runPage(env: UsageCheckEnv, userId: string, runId: string, notice = ""): Promise<string> {
-  const record = await env.RUN.getByName(runObjectName(userId, runId)).record();
+async function runPage(env: UsageCheckEnv, userId: string, runId: string): Promise<string> {
+  const stub = env.RUN.getByName(runObjectName(userId, runId));
+  const record = await stub.record();
   if (!record || record.userId !== userId || record.type !== USAGE_CHECK_RUN) return `<div class="banner warn" role="alert">No usage check run of yours with that id.</div>`;
-  const [report, rows] = await Promise.all([readRunReport(env, userId, runId), readRunCalls(env.DB, userId, runId)]);
+  const [report, rows, steps] = await Promise.all([readRunReport(env, userId, runId), readRunCalls(env.DB, userId, runId), stub.steps()]);
+  const failed = steps.find((s) => s.outcome === "failed");
+  const notice = failed ? `<div class="banner warn" role="alert">The run failed: ${esc(failed.detail ?? "no reason given")}</div>` : "";
   const task = report ? taskById(report.task) : undefined;
   const head = `<p>Run <code>${esc(runId)}</code>, started ${esc(record.createdAt.slice(0, 16).replace("T", " "))} UTC on image <code>${esc(record.imageTag)}</code>: ${esc(record.state)}${task ? `, on ${esc(task.label)}` : ""}.</p>`;
-  const note = `<p class="small muted">OpenRouter's record of each call is read about a minute after the call, then retried for some hours: reload to see it. The credit OpenRouter drew, against the app's count, is on <a href="${USAGE_PATH}">Models › Usage</a>.</p>`;
+  const note = `<p class="small muted">The run's step goes on in its container after Start, and its calls show here as it makes them. OpenRouter's record of each call is read about a minute after the call, then retried for some hours: reload to see it. The credit OpenRouter drew, against the app's count, is on <a href="${USAGE_PATH}">Models › Usage</a>.</p>`;
   return `${notice}${head}${renderCallsTable(pairCalls(report, rows))}${note}<p><a href="${USAGE_CHECK_PATH}">Start another</a></p>`;
 }
 
@@ -327,12 +331,7 @@ export async function handleUsageCheck(request: Request, env: UsageCheckEnv, use
   if (typeof task !== "string" || !taskById(task)) return html(page(`<div class="banner warn" role="alert">Pick one of the app's tasks.</div>${await startForm(env, userId)}`), 400);
   let runId: string;
   try {
-    const { record, reply } = await startAgentRun(env, { userId, type: USAGE_CHECK_RUN, text: task });
-    runId = record.runId;
-    if (reply.outcome === "failed") {
-      const why = reply.error ? `${reply.error.kind}: ${reply.error.message}` : "no reason given";
-      return html(page(await runPage(env, userId, runId, `<div class="banner warn" role="alert">The run failed: ${esc(why)}</div>`)), 502);
-    }
+    runId = (await startAgentRun(env, { userId, type: USAGE_CHECK_RUN, text: task })).runId;
   } catch (error) {
     const why = error instanceof NoImageReleased || error instanceof Error ? error.message : String(error);
     return html(page(`<div class="banner warn" role="alert">The run did not start: ${esc(why)}</div>${await startForm(env, userId)}`), 502);
