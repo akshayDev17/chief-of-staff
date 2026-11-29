@@ -146,6 +146,22 @@ def test_a_refused_call_is_reported_with_models_cos_words_and_the_rest_still_run
     assert len(report["calls"]) == 8
     assert report["calls"][1]["status"] == 402 and "budget_spent" in report["calls"][1]["error"]
     assert report["calls"][2]["status"] == 402 and "budget_spent" in report["calls"][2]["error"]
+    # models.cos's own refusal names its type, streamed or not.
+    assert report["calls"][1]["error_type"] == "budget_spent"
+    assert report["calls"][2]["error_type"] == "budget_spent"
+
+
+def test_an_openrouter_refusal_passed_through_carries_no_error_type():
+    def refuse(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"error": {"code": 429, "message": "Rate limited", "metadata": {}}})
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(refuse)) as client:
+            return await check_usage("match", "run-1", client, StreamingConnector(model="openai/match"))
+
+    report = asyncio.run(go())
+    assert report["calls"][1] == {"kind": "plain", "streamed": False, "status": 429, "id": None, "usage": None, "error": "Rate limited"}
+    assert report["calls"][2]["status"] == 429 and "error_type" not in report["calls"][2]
 
 
 def test_a_reply_that_is_not_a_json_object_is_that_calls_error_and_the_report_still_ends():

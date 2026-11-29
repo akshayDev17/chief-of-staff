@@ -64,8 +64,17 @@ describe("each call's verdicts", () => {
   });
 
   it("expects no row for a call the proxy refused before OpenRouter, and flags a missing one otherwise", () => {
-    expect(replyVerdict({ kind: "plain", streamed: false, status: 402, error: "budget_spent: …" }, undefined).ok).toBe(true);
+    expect(replyVerdict({ kind: "plain", streamed: false, status: 402, error: "budget_spent: …", error_type: "budget_spent" }, undefined).ok).toBe(true);
+    expect(replyVerdict({ kind: "plain", streamed: false, status: 409, error: "no_model: …", error_type: "no_model" }, undefined).ok).toBe(true);
     expect(replyVerdict({ kind: "plain", streamed: false, status: 200, id: "gen-1", usage: STREAM_USAGE }, undefined)).toEqual({ ok: false, text: "The app wrote no row for this call." });
+    // OpenRouter's own refusal always has its row.
+    expect(replyVerdict({ kind: "plain", streamed: false, status: 429, error: "Rate limited" }, undefined)).toEqual({ ok: false, text: "The app wrote no row for this call." });
+  });
+
+  it("passes OpenRouter's refusal when its row holds $0 and no generation ID", () => {
+    const refusal = row({ status: 429, streamed: false, callId: null, row: { inputTokens: 0, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, outputTokens: 0, reasoningTokens: 0, costUsd: 0 } });
+    expect(replyVerdict({ kind: "plain", streamed: false, status: 429, error: "Rate limited" }, refusal)).toEqual({ ok: true, text: "Refused by OpenRouter (status 429) before it began: the row holds $0 and no generation ID." });
+    expect(recordVerdict(refusal)).toBeUndefined();
   });
 
   it("reads the check of each row", () => {
@@ -88,7 +97,7 @@ describe("pairing the agent's calls with the run's rows", () => {
       calls: [
         { kind: "connector_stream", streamed: true, status: 200, usage: {}, read_by: "adk" },
         { kind: "streamed", streamed: true, status: 200, id: "gen-3", usage: {} },
-        { kind: "plain", streamed: false, status: 402, error: "budget_spent" },
+        { kind: "plain", streamed: false, status: 402, error: "budget_spent", error_type: "budget_spent" },
         { kind: "cut", streamed: true, status: 200, id: "gen-2", usage: null },
       ],
     };
@@ -96,6 +105,23 @@ describe("pairing the agent's calls with the run's rows", () => {
       ["connector_stream", 1],
       ["streamed", 3],
       ["plain", undefined],
+      ["cut", 2],
+    ]);
+  });
+
+  it("pairs a call OpenRouter refused with its row, in order, and leaves only the proxy's own refusal without one", () => {
+    const refusedRow = row({ id: 4, status: 429, callId: null });
+    const report: CheckReport = {
+      task: "match",
+      calls: [
+        { kind: "plain", streamed: false, status: 402, error: "budget_spent", error_type: "budget_spent" },
+        { kind: "streamed", streamed: true, status: 429, error: "Rate limited" },
+        { kind: "cut", streamed: true, status: 200, id: "gen-2", usage: null },
+      ],
+    };
+    expect(pairCalls(report, [row({ id: 2, callId: "gen-2" }), refusedRow]).map((p) => [p.kind, p.row?.id])).toEqual([
+      ["plain", undefined],
+      ["streamed", 4],
       ["cut", 2],
     ]);
   });

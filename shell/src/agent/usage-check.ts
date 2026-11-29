@@ -34,6 +34,7 @@ import { CONTROLS_CSS, esc, PAGE_CSS } from "../prices/page";
 import { COST_ROUNDING_USD, readRunCalls, type RunCall } from "../proxy/checks";
 import type { PluginRegistry } from "../proxy/plugin";
 import { differencesText, exactUsd } from "../models/usage-checks";
+import { refusedByModelsCos } from "./cos";
 import { NoImageReleased, startAgentRun } from "./start-run";
 
 export const USAGE_CHECK_RUN = "usage_check";
@@ -52,6 +53,9 @@ export interface ReplyCall {
   usage?: Record<string, unknown> | null;
   read_by?: string;
   error?: string;
+  // The error's `type` as models.cos answered it: its own refusal's
+  // (refusedByModelsCos), or none for OpenRouter's own error.
+  error_type?: string;
 }
 
 export interface CheckReport {
@@ -114,8 +118,11 @@ export type Verdict = { ok: boolean; text: string };
 // (ADK's reading gives no cost), or, for a reply with no usage, that the row
 // is never $0 and names where its figures came from.
 export function replyVerdict(reply: ReplyCall | undefined, row: RunCall | undefined): Verdict {
-  if (!row) return reply?.status && reply.status >= 400 && !reply.id ? { ok: true, text: "Refused before OpenRouter: no row, as for every refusal the proxy makes itself." } : { ok: false, text: "The app wrote no row for this call." };
+  if (!row) return refusedByModelsCos(reply?.error_type) ? { ok: true, text: "Refused before OpenRouter: no row, as for every refusal the proxy makes itself." } : { ok: false, text: "The app wrote no row for this call." };
   if (!reply) return { ok: false, text: "The agent reported no such call." };
+  if (!reply.usage && row.status >= 400 && row.usageSource === "reply" && row.row.costUsd === 0) {
+    return { ok: true, text: `Refused by OpenRouter (status ${row.status}) before it began: the row holds $0 and no generation ID.` };
+  }
   if (!reply.usage) {
     const estimate = row.outputUnbounded ? "an estimate at list price, its output not bounded, until OpenRouter's record replaces it" : "an upper bound at list price, until OpenRouter's record replaces it";
     const from = row.usageSource === "generation" ? "OpenRouter's record of the call" : row.usageSource === "none" ? estimate : "the reply";
@@ -166,7 +173,8 @@ export interface PairedCall {
 
 // Each reported call with its ledger row: by OpenRouter's generation ID where
 // the agent saw one, else the next row not yet paired, in order (calls run
-// one at a time, and a call refused before OpenRouter writes no row).
+// one at a time). A call models.cos refused itself has no row; one
+// OpenRouter refused has its row, with no generation ID, in order.
 export function pairCalls(report: CheckReport | undefined, rows: RunCall[]): PairedCall[] {
   const free = [...rows];
   const take = (pred: (r: RunCall) => boolean): RunCall | undefined => {
@@ -175,10 +183,7 @@ export function pairCalls(report: CheckReport | undefined, rows: RunCall[]): Pai
   };
   const calls = report?.calls ?? [];
   const byId = calls.map((c) => (c.id ? take((r) => r.callId === c.id) : undefined));
-  const paired = calls.map((c, i) => {
-    const refusedBefore = !c.id && c.status !== undefined && c.status >= 400;
-    return { kind: c.kind, reply: c, row: byId[i] ?? (refusedBefore ? undefined : take(() => true)) };
-  });
+  const paired = calls.map((c, i) => ({ kind: c.kind, reply: c, row: byId[i] ?? (refusedByModelsCos(c.error_type) ? undefined : take(() => true)) }));
   return [...paired, ...free.map((row) => ({ kind: "other", row }))];
 }
 

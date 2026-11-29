@@ -123,7 +123,7 @@ generation ID. The check is OpenRouter's own records, and since T118 the app
 runs it itself (`checks.ts`):
 
 - **Each call against its record.** A row with a generation ID gets a
-  pending check (`model_call_checks`, migration 0020) in the same write. The
+  pending check (`model_call_checks`, migration 0022) in the same write. The
   Worker's existing every-minute Cron Trigger (no trigger of its own) takes
   the due checks, at most 25 a tick; a tick with none due is one indexed D1
   read, with no write, no plug-ins built and no request to OpenRouter. Each

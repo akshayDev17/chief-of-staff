@@ -32,7 +32,10 @@ sends (model, messages, max_tokens, and for a stream `stream` and
 cost included, which the connector does not pass on. Nothing is retried. The
 run ends with a JSON report: per call, its kind, whether it streamed, the
 HTTP status, the generation ID it saw, and the reply's usage as read here
-(null when the reply carried none), or the error.
+(null when the reply carried none), or the error, with its `type` when the
+reply gave one (`error_type`), by which the shell tells a refusal models.cos
+made itself, which writes no ledger row, from OpenRouter's own error, passed
+through with none (shell/src/agent/cos.ts refusedByModelsCos).
 """
 
 import json
@@ -108,6 +111,14 @@ def read_stream_line(seen: dict[str, Any], line: str) -> bool:
     return False
 
 
+def _error_type(reply: Any) -> str | None:
+    """The `type` of an error reply's `error` object, as models.cos's own
+    refusals carry it; None for any other reply."""
+    error = reply.get("error") if isinstance(reply, dict) else None
+    kind = error.get("type") if isinstance(error, dict) else None
+    return kind if isinstance(kind, str) and kind else None
+
+
 async def _post(client: httpx.AsyncClient, kind: str, body: dict[str, Any]) -> dict[str, Any]:
     url = name_url("models.cos", CHAT_PATH)
     result: dict[str, Any] = {"kind": kind, "streamed": bool(body.get("stream"))}
@@ -126,6 +137,8 @@ async def _post(client: httpx.AsyncClient, kind: str, body: dict[str, Any]) -> d
             if response.is_error:
                 error = reply.get("error")
                 result["error"] = ((error.get("message") if isinstance(error, dict) else None) or response.text)[:300]
+                if error_type := _error_type(reply):
+                    result["error_type"] = error_type
             return result
         cut = kind == "cut"
         seen: dict[str, Any] = {}
@@ -134,6 +147,12 @@ async def _post(client: httpx.AsyncClient, kind: str, body: dict[str, Any]) -> d
             if response.is_error:
                 text = (await response.aread()).decode(errors="replace")
                 result["error"] = text[:300]
+                try:
+                    error_type = _error_type(json.loads(text))
+                except json.JSONDecodeError:
+                    error_type = None
+                if error_type:
+                    result["error_type"] = error_type
                 return result
             async for line in response.aiter_lines():
                 if read_stream_line(seen, line) or (cut and seen.get("text")):

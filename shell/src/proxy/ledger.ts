@@ -29,7 +29,7 @@ export interface LedgerRow {
   costUsd: number;
   // How the cost was worked out: the provider's reported cost, or list prices.
   costSource: "reported" | "list_price";
-  // Where the tokens and cost came from (migration 0020): the reply's own
+  // Where the tokens and cost came from (migration 0022): the reply's own
   // usage, or none, when the reply carried none (an upper bound at list
   // price, until the provider's record of the call replaces it).
   usageSource: "reply" | "none";

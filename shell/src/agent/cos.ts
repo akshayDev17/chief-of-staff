@@ -22,8 +22,11 @@
 // A streamed call (`stream: true`, as ADK's connector sends it when the run
 // streams) comes back as OpenRouter's event stream, byte for byte, while the
 // proxy reads its usage from the stream's last chunk; its ledger row is
-// written when the stream ends, or when the container closes it, which also
-// stops the call at OpenRouter (src/proxy/README.md, T118).
+// written as the stream begins, at the call's upper bound, and updated in
+// place when the stream ends, or when the container closes it, which also
+// stops the call at OpenRouter (src/proxy/README.md, T118). A refusal
+// models.cos makes itself (refusedByModelsCos) writes no row; a refusal
+// from OpenRouter writes one and passes OpenRouter's own error through.
 //
 // sessions.cos: the run's ADK session, and its waiting records and effect
 // keys, kept and served by its own `Run` object (`Run.sessions`;
@@ -47,7 +50,7 @@
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { callTask, taskById } from "../models/tasks";
 import type { PluginRegistry } from "../proxy/plugin";
-import type { CallOutcome } from "../proxy/proxy";
+import type { CallOutcome, Refusal } from "../proxy/proxy";
 import { browserStateKey, getUserFile, putUserFile, type FileStore } from "../files";
 import { readProviderPlugins, type ProvidersEnv } from "../providers/index";
 import { importVaultKey } from "../vault";
@@ -85,7 +88,7 @@ async function readJson(request: Request): Promise<Record<string, unknown> | und
 const STEERING = ["model", "models", "route", "provider", "plugins"];
 
 // Each refusal of the proxy, as the HTTP status the connector reads.
-const REFUSAL_STATUS: Record<string, number> = {
+const REFUSAL_STATUS: Record<Refusal, number> = {
   no_budget: 402,
   budget_spent: 402,
   not_connected: 401,
@@ -95,6 +98,12 @@ const REFUSAL_STATUS: Record<string, number> = {
   no_cap: 409,
   no_plugin: 409,
 };
+
+// The refusals models.cos makes itself, by their error `type`: each comes
+// before any call reaches a provider, so none writes a ledger row.
+const REQUEST_REFUSALS: readonly string[] = ["not_found", "no_user", "bad_request", "no_such_task", "no_model"];
+export const refusedByModelsCos = (type: string | undefined): boolean =>
+  type !== undefined && (Object.hasOwn(REFUSAL_STATUS, type) || REQUEST_REFUSALS.includes(type));
 
 export function modelsReply(outcome: CallOutcome | { kind: "no_model"; detail: string }): Response {
   switch (outcome.kind) {
