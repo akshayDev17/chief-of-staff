@@ -34,8 +34,13 @@
 // read; a refresh before any month has lines works them out then, unless
 // hosts are left waiting (the lines are drawn from host figures, and the
 // background read draws them), and none ever replaces a month's.
+// A snapshot stored under older rules than this Worker's (an older
+// CATALOG_VERSION: a release changed what a snapshot holds) keeps none of
+// its figures in the next Refresh, and the every-minute run replaces it as
+// Refresh does, so what the release added is there within minutes, not at the
+// next daily refresh (refreshOlderRulesSnapshot).
 
-import { HOST_READS_AT_ONCE, readAllHosts, readOpenRouter } from "./openrouter";
+import { CATALOG_VERSION, HOST_READS_AT_ONCE, isCurrentCatalog, readAllHosts, readOpenRouter } from "./openrouter";
 import { headlineFigure, headlineFigures, headlinePrices, linesOver, strengthKey, tieredModels } from "./strength";
 import { addAlert, currentSnapshot, readFigures, readHostReads, readLatestLines, readSnapshotRows, readStoredCatalog, writeSnapshot, type StoredFigure } from "./store";
 import { figureOf, type Lines } from "./tiers";
@@ -87,18 +92,21 @@ export interface RefreshInput {
 
 // The figures for a snapshot of `rows` (src/prices/strength.ts), and how
 // many models' hosts are left for the background read. `previous`: the last
-// snapshot's figures; `before`: its headline prices.
+// snapshot's figures, none of them kept when they were stored under older
+// rules (`previousCurrent` false: they may lack what this Worker's rules
+// store, such as each host's most output); `before`: its headline prices.
 async function figuresFor(
   input: RefreshInput,
   rows: PriceRow[],
   catalog: Parameters<typeof tieredModels>[1],
   previous: Map<string, StoredFigure>,
+  previousCurrent: boolean,
   before: Map<string, { input: number; output: number }>,
 ): Promise<{ figures: StoredFigure[]; waiting: number }> {
   const readAt = input.now.toISOString();
   const targets = tieredModels(rows, catalog);
   const kept = (t: (typeof targets)[number]): StoredFigure | undefined => {
-    if (input.daily) return undefined;
+    if (input.daily || !previousCurrent) return undefined;
     const p = previous.get(strengthKey(t));
     const b = before.get(strengthKey(t));
     const holds = b !== undefined && b.input === t.headline.input && b.output === t.headline.output;
@@ -155,7 +163,8 @@ export async function refreshPrices(input: RefreshInput): Promise<{ snapshotId: 
     };
   });
   const failed = results.filter((r) => !r.ok);
-  const catalog = catalogRead ?? (last ? await readStoredCatalog(db, last.id) : undefined);
+  const lastCatalog = last ? await readStoredCatalog(db, last.id) : undefined;
+  const catalog = catalogRead ?? lastCatalog;
   // A failed read keeps the last snapshot's figures with its rows.
   const previous = last ? await readFigures(db, last.id) : [];
   // A failed read keeps whatever of them still waited for its hosts waiting;
@@ -164,7 +173,7 @@ export async function refreshPrices(input: RefreshInput): Promise<{ snapshotId: 
   const lastReads = last && !read.ok ? await readHostReads(db, last.id) : undefined;
   const lastWaits = lastReads !== undefined && lastReads.finishedAt === undefined;
   const { figures, waiting } = read.ok
-    ? await figuresFor(input, merged.rows, catalog, new Map(previous.map((f) => [strengthKey(f), f])), headlinePrices(lastRows))
+    ? await figuresFor(input, merged.rows, catalog, new Map(previous.map((f) => [strengthKey(f), f])), isCurrentCatalog(lastCatalog), headlinePrices(lastRows))
     : previous.length
       ? lastWaits ? withWaiting(previous) : { figures: previous, waiting: 0 }
       : withWaiting(headlineFigures(merged.rows, catalog, now.toISOString()));
@@ -202,4 +211,42 @@ export async function refreshPrices(input: RefreshInput): Promise<{ snapshotId: 
     await addAlert(db, now, "sources_disagree", detail);
   }
   return { snapshotId, results };
+}
+
+// How long after a snapshot stored under older rules the every-minute run
+// tries again to replace it, should its refresh fail: OpenRouter not
+// answering, which stores a snapshot keeping the old model list.
+export const OLDER_RULES_RETRY_MS = 60 * 60_000;
+
+// The current snapshot when its model list was stored under older rules than
+// this Worker's (CATALOG_VERSION), so it may lack what a release added to a
+// snapshot: T118 added each model's context window and its hosts' most
+// output, the bound on a call whose reply carried no usage, and a snapshot
+// the previous Worker stored left every such call unbounded until the next
+// daily refresh. One read, no write, when the snapshot is current.
+export async function readOlderRulesSnapshot(db: D1Database, now: Date): Promise<{ id: number; version: number } | undefined> {
+  const due = await db
+    .prepare(
+      `SELECT s.id, s.taken_at, coalesce(json_extract(c.catalog, '$.version'), 0) AS version
+       FROM price_snapshots s JOIN openrouter_catalogs c ON c.snapshot_id = s.id
+       WHERE s.id = (SELECT id FROM price_snapshots WHERE status != 'rolled_back' ORDER BY id DESC LIMIT 1)`,
+    )
+    .first<{ id: number; taken_at: string; version: number }>();
+  if (!due || due.version >= CATALOG_VERSION) return undefined;
+  if (now.getTime() - new Date(due.taken_at).getTime() < OLDER_RULES_RETRY_MS) return undefined;
+  return { id: due.id, version: due.version };
+}
+
+// One run of the every-minute Cron Trigger (src/index.ts): when the current
+// snapshot was stored under older rules (readOlderRulesSnapshot), replace it
+// as Refresh model list does, which reads OpenRouter's list once and stores
+// it under this Worker's rules, its models' hosts left for the background
+// read (src/prices/host-reads.ts), since figures stored under older rules
+// are not kept (the owner, 2026-11-28: what a deploy adds to the price data
+// does not wait for someone pressing Refresh or for the next daily refresh).
+export async function refreshOlderRulesSnapshot(input: { db: D1Database; fetcher: typeof fetch; now: Date }): Promise<{ replaced: number; snapshotId: number } | undefined> {
+  const older = await readOlderRulesSnapshot(input.db, input.now);
+  if (!older) return undefined;
+  const { snapshotId } = await refreshPrices({ ...input, hostReadsNow: HOST_READS_NOW });
+  return { replaced: older.id, snapshotId };
 }

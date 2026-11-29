@@ -1,6 +1,6 @@
 import { parseSort, renderPriceTablePage } from "./prices/page";
 import { readHostsWaiting, readWaitingHosts } from "./prices/host-reads";
-import { refreshPrices } from "./prices/refresh";
+import { refreshOlderRulesSnapshot, refreshPrices } from "./prices/refresh";
 import { readStrength } from "./prices/strength";
 import { currentSnapshot, readSnapshotRows, readStoredCatalog, recentAlerts } from "./prices/store";
 import { accessDenied, readAccessIdentity } from "./access";
@@ -190,7 +190,9 @@ export default {
   },
 
   // Two Cron Triggers (wrangler.jsonc): the daily refresh, and every minute
-  // one batch of any hosts the current snapshot's figures still wait for
+  // a refresh of the current snapshot when it was stored under older rules
+  // than this Worker's (src/prices/refresh.ts refreshOlderRulesSnapshot), one
+  // read and nothing more when it was not; one batch of any hosts the current snapshot's figures still wait for
   // (src/prices/host-reads.ts), which reads once and does nothing when none
   // wait; the oldest live image check a pipeline asked for
   // (src/agent/image-checks.ts), which also does nothing when none waits;
@@ -202,18 +204,20 @@ export default {
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
     const now = new Date(controller.scheduledTime);
     if (controller.cron === HOST_READ_CRON) {
-      const [hosts, check, sweep, calls] = await Promise.allSettled([
+      const [older, hosts, check, sweep, calls] = await Promise.allSettled([
+        refreshOlderRulesSnapshot({ db: env.DB, fetcher: fetch, now }),
         readWaitingHosts({ db: env.DB, fetcher: fetch, now }),
         runNextImageCheck(env.DB, () => new Date(), checkInRunObject(env.RUN), { id: env.CF_VERSION_METADATA?.id, tag: env.CF_VERSION_METADATA?.tag }),
         endStrandedContainerRuns(env.DB, (open) => env.RUN.getByName(runObjectName(open.userId, open.runId)).endStrandedContainerRun(open.id)),
         checkDueCalls(env.DB, () => readProviderPlugins(env, env.DB), now),
       ]);
+      if (older.status === "fulfilled" && older.value) console.log(`older rules snapshot replaced: ${JSON.stringify(older.value)}`);
       if (hosts.status === "fulfilled" && hosts.value) console.log(`host read: ${JSON.stringify(hosts.value)}`);
       if (check.status === "fulfilled" && check.value) console.log(`image check: ${JSON.stringify(check.value)}`);
       if (sweep.status === "fulfilled" && sweep.value && (sweep.value.ended.length || sweep.value.failed.length)) console.log(`container run sweep: ${JSON.stringify(sweep.value)}`);
       if (calls.status === "fulfilled" && calls.value.checked) console.log(`call checks: ${JSON.stringify(calls.value)}`);
       // Each runs whatever the others did; a failure still fails the tick.
-      const failed = [hosts, check, sweep, calls].find((r) => r.status === "rejected");
+      const failed = [older, hosts, check, sweep, calls].find((r) => r.status === "rejected");
       if (failed) throw failed.reason;
       return;
     }

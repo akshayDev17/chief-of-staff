@@ -223,6 +223,68 @@ describe("the most output a model's hosts can give, for a reply that carried no 
     expect(await cutStreamBound()).toMatchObject({ bound: { output: LUNA.context_length }, outputBounded: true });
   });
 
+  // The M3 live run of 2026-11-29: the snapshot the daily refresh took at
+  // 06:00 was stored by the Worker before T118's release (its model list
+  // under version 3, with no context windows, and its figures with no most
+  // output), so a streamed call whose reply carried no usage came out not
+  // bounded (`output_unbounded` 1) until the next daily refresh.
+  const storeAsPreviousWorker = async () => {
+    const { id } = (await currentSnapshot(env.DB))!;
+    const catalog = (await readCurrentCatalog(env.DB))!;
+    const older = { ...catalog, version: 3, models: catalog.models.map(({ contextLength: _, ...m }) => m) };
+    await env.DB.batch([
+      env.DB.prepare("UPDATE openrouter_catalogs SET catalog = ? WHERE snapshot_id = ?").bind(JSON.stringify(older), id),
+      env.DB.prepare("UPDATE model_price_figures SET max_output = NULL WHERE snapshot_id = ?").bind(id),
+    ]);
+    return id;
+  };
+  const tick = (fetcher: typeof fetch, at: Date) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(fetcher);
+    return worker.scheduled({ cron: HOST_READ_CRON, scheduledTime: at.getTime(), noRetry: () => {} } as ScheduledController, { DB: env.DB } as never);
+  };
+
+  it("replaces a snapshot stored under older rules within minutes, so the call is bounded again", async () => {
+    await daily(sources(40, { endpoints: cappedHosts([8192, 32_000]) }));
+    const older = await storeAsPreviousWorker();
+    // As the live row was: no cap in the request, and neither figure.
+    expect(await cutStreamBound()).toMatchObject({ outputBounded: false });
+
+    const later = new Date(AT.getTime() + 2 * 3_600_000);
+    const fetcher = sources(40, { endpoints: cappedHosts([8192, 32_000]) });
+    await tick(fetcher, later);
+    // One read of OpenRouter's list: a new snapshot under this Worker's rules,
+    // none of the older figures kept, their hosts (more than Refresh reads
+    // at once, as the live list's 290) left for the background read.
+    const now = (await currentSnapshot(env.DB))!;
+    expect(now.id).toBeGreaterThan(older);
+    expect((await readCurrentCatalog(env.DB))?.version).toBe(4);
+    expect(endpointReads(fetcher)).toBe(0);
+    expect(await readHostsWaiting(env.DB)).toMatchObject({ waiting: FIXTURE_PAID + 40 });
+    // Bounded at once by the model's context window, then by its hosts.
+    expect(await cutStreamBound()).toMatchObject({ bound: { output: LUNA.context_length }, outputBounded: true });
+    await tick(sources(40, { endpoints: cappedHosts([8192, 32_000]) }), new Date(later.getTime() + 60_000));
+    expect(await readHostsMaxOutput(env.DB, LUNA.id)).toBe(32_000);
+    expect(await cutStreamBound()).toMatchObject({ bound: { output: 32_000 }, outputBounded: true });
+    // Current now: the next tick takes no snapshot.
+    await tick(sources(40), new Date(later.getTime() + 120_000));
+    expect((await currentSnapshot(env.DB))!.id).toBe(now.id);
+  });
+
+  it("tries again only an hour after a snapshot stored under older rules, so a refresh that cannot read OpenRouter is not repeated each minute", async () => {
+    await daily(sources(0));
+    const older = await storeAsPreviousWorker();
+    await tick(sources(), new Date(AT.getTime() + 30 * 60_000));
+    expect((await currentSnapshot(env.DB))!.id).toBe(older);
+    // OpenRouter not answering: the refresh keeps the older list, dated now.
+    const down = fakeFetch({ models: () => new Response("down", { status: 503 }) });
+    await tick(down, new Date(AT.getTime() + 2 * 3_600_000));
+    const kept = (await currentSnapshot(env.DB))!;
+    expect(kept.id).toBeGreaterThan(older);
+    expect((await readCurrentCatalog(env.DB))?.version).toBe(3);
+    await tick(down, new Date(AT.getTime() + 2 * 3_600_000 + 60_000));
+    expect((await currentSnapshot(env.DB))!.id).toBe(kept.id);
+  });
+
   it("keeps the limit when the background read stores the hosts", async () => {
     await button(sources(40));
     await run(sources(40, { endpoints: cappedHosts([8192, 32_000]) }));
