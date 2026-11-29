@@ -237,6 +237,19 @@ describe("the model list and plain reasons", () => {
     expect(classify({ step: "credential", status: 401, errorName: "no_key", message: "" }).reason).toBe("not_set_up");
   });
 
+  it("reads a streamed call that gave no output as the model's failure, which marks it, where a plain 502 does not", () => {
+    const empty = classify({ step: "call", status: 502, errorName: "empty_stream", message: "Provider returned an empty response" });
+    expect(empty).toMatchObject({ reason: "refused", fix: expect.stringContaining("empty reply") });
+    expect(classify({ step: "call", status: 502, errorName: "empty_stream", message: "the stream ended before any output" }).reason).toBe("refused");
+    // Whatever a plain 502 says, even OpenRouter's words for an empty reply, or nothing, it stays busy.
+    expect(classify({ step: "call", status: 502, errorName: "HTTP 502", message: "Provider returned an empty response" }).reason).toBe("busy");
+    expect(classify({ step: "call", status: 502, errorName: "HTTP 502", message: "Provider disconnected unexpectedly" }).reason).toBe("busy");
+    expect(classify({ step: "call", status: 502, errorName: "", message: "" }).reason).toBe("busy");
+    // A call that failed before any output for another reason keeps that reason's own.
+    expect(classify({ step: "call", status: 402, errorName: "empty_stream", message: "Insufficient credits" }).reason).toBe("no_credits");
+    expect(classify({ step: "call", status: 429, errorName: "empty_stream", message: "Rate limited" }).reason).toBe("busy");
+  });
+
   it("says a key's limit is OpenRouter's to raise or reset, with the key's own page", () => {
     const connection = { method: "oauth_pkce", key_hash: "b".repeat(64) };
     const limit = classify({ step: "call", status: 403, errorName: "", message: "Key limit exceeded" }, connection);
@@ -302,6 +315,56 @@ describe("usage honesty: streams, caches and OpenRouter's own record", () => {
     await reader.cancel();
     expect(cancelled).toBe(true);
     expect(await seen).toMatchObject({ id: "cmpl-abc123", done: false, outputBytes: 4 });
+  });
+
+  // A source that hands out each piece only when the one before was read, so
+  // what passStream read ahead is countable.
+  const pieces = (parts: string[], end: "close" | "cut" = "close") => {
+    let read = 0;
+    const source = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (read < parts.length) return void c.enqueue(new TextEncoder().encode(parts[read++]!));
+        if (end === "cut") c.error(new Error("connection reset"));
+        else c.close();
+      },
+    });
+    return { source, read: () => read };
+  };
+  const data = (body: Record<string, unknown>) => `data: ${JSON.stringify({ id: "gen-b", ...body })}\n\n`;
+  const role = data({ choices: [{ index: 0, delta: { role: "assistant", content: "" } }] });
+  const text = data({ choices: [{ index: 0, delta: { content: "Used" } }] });
+  const usage = data({ choices: [{ index: 0, delta: { content: "" }, finish_reason: "stop" }], usage: { prompt_tokens: 9, completion_tokens: 0, cost: 0.000001 } });
+
+  it("has begun once the stream carries its first output, reading ahead only that far and then passing every byte through", async () => {
+    const { source, read } = pieces([": OPENROUTER PROCESSING\n\n", role, text, usage, "data: [DONE]\n\n"]);
+    const { stream, begun, seen } = passStream(source);
+    expect(await begun).toBe(true);
+    // The comment, the role chunk and the first text: held, nothing further.
+    expect(read()).toBe(3);
+    expect(await new Response(stream).text()).toBe(": OPENROUTER PROCESSING\n\n" + role + text + usage + "data: [DONE]\n\n");
+    expect(await seen).toMatchObject({ done: true, outputBytes: 4 });
+  });
+
+  it("counts reasoning and a tool call as output, as text is", async () => {
+    const reasoning = data({ choices: [{ index: 0, delta: { reasoning: "Think" } }] });
+    const tool = data({ choices: [{ index: 0, delta: { tool_calls: [{ function: { name: "lookup", arguments: "" } }] } }] });
+    expect(await passStream(pieces([role, reasoning]).source).begun).toBe(true);
+    expect(await passStream(pieces([role, tool]).source).begun).toBe(true);
+  });
+
+  it("has not begun when the stream errors, ends or is cut before any output, read to its end so its usage is seen", async () => {
+    const error = data({ error: { code: 502, message: "Provider returned an empty response" }, choices: [{ index: 0, delta: { content: "" }, finish_reason: "error" }] });
+    const errored = passStream(pieces([role, error, usage]).source);
+    expect(await errored.begun).toBe(false);
+    expect(await errored.seen).toMatchObject({ error: { status: 502, message: "Provider returned an empty response" }, usage: { prompt_tokens: 9 }, outputBytes: 0 });
+    const empty = passStream(pieces([role, usage, "data: [DONE]\n\n"]).source);
+    expect(await empty.begun).toBe(false);
+    expect(await empty.seen).toMatchObject({ done: true, outputBytes: 0, usage: { prompt_tokens: 9 } });
+    const cut = passStream(pieces([role], "cut").source);
+    expect(await cut.begun).toBe(false);
+    expect(await cut.seen).toMatchObject({ done: false, outputBytes: 0 });
+    // An error in the same read as the first output: nothing was handed out, so it has not begun.
+    expect(await passStream(new Response(SHAPES.midStreamError.sse).body!).begun).toBe(false);
   });
 
   it("takes the cache kind from the request's breakpoints, the dearer kind when they are mixed or absent", () => {

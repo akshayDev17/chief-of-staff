@@ -229,6 +229,41 @@ describe("streamed answers (T118)", () => {
     expect(await checks()).toEqual([expect.objectContaining({ call_id: rows[0]!.id, state: "pending" })]);
   });
 
+  it("fall back once when the stream fails before any output, the main row at the failure's status and the caller never handed it", async () => {
+    let cancelled = false;
+    const failed = new ReadableStream<Uint8Array>({ cancel: () => void (cancelled = true) });
+    const usage = { input: 1931, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 0, longPrompt: false, reportedCostUsd: 0.0001931 };
+    let end!: (e: StreamEnd) => void;
+    const answer = new ReadableStream<Uint8Array>();
+    openrouter.replies.push(
+      { status: 200, body: undefined, stream: failed, begun: Promise.resolve(false), unread: OPEN, callId: "gen-e", ended: Promise.resolve({ callId: "gen-e", usage, error: { status: 502, name: "HTTP 502", message: "Provider returned an empty response" } }) },
+      { status: 200, body: undefined, stream: answer, begun: Promise.resolve(true), unread: OPEN, callId: "gen-f", ended: new Promise<StreamEnd>((resolve) => (end = resolve)) },
+    );
+    const outcome = await callModel(env.DB, plugins(), call(), clock);
+    expect(outcome).toMatchObject({ kind: "streaming", model: "test-mini", fallback: true, callId: "gen-f" });
+    expect((outcome as Extract<typeof outcome, { kind: "streaming" }>).stream).toBe(answer);
+    expect(outcome.fellBackFrom).toMatchObject({ kind: "provider_error", model: "test-sonnet", status: 502, failure: { step: "call", status: 502, errorName: "empty_stream", message: "Provider returned an empty response" } });
+    expect(cancelled).toBe(true);
+    expect(openrouter.calls.map((c) => c.model)).toEqual(["test-sonnet", "test-mini"]);
+    end({ callId: "gen-f", usage: { ...usage, input: 40, output: 7, reportedCostUsd: 0.00001 } });
+    await (outcome as Extract<typeof outcome, { kind: "streaming" }>).ledgered;
+    // The main row keeps what OpenRouter reported for the failed call.
+    expect(await ledger()).toEqual([
+      expect.objectContaining({ model: "test-sonnet", status: 502, fallback: 0, streamed: 1, usage_source: "reply", cost_source: "reported", input_tokens: 1931, cost_usd: 0.0001931, provider_call_id: "gen-e" }),
+      expect.objectContaining({ model: "test-mini", status: 200, fallback: 1, fallback_reason: "refused", streamed: 1, cost_usd: 0.00001 }),
+    ]);
+  });
+
+  it("name a stream that ends before any output with no error of the provider's an empty reply, a 502, costed at its bound", async () => {
+    const cut = { ...OPEN, why: "the stream ended with no usage" };
+    openrouter.replies.push({ status: 200, body: undefined, stream: new ReadableStream(), begun: Promise.resolve(false), unread: OPEN, ended: Promise.resolve({ callId: "gen-z", unread: cut }) });
+    const outcome = await callModel(env.DB, plugins(), call({ fallback: undefined }), clock);
+    expect(outcome).toMatchObject({ kind: "provider_error", status: 502, body: { error: { code: 502, message: "the stream ended before any output" } }, failure: { errorName: "empty_stream" } });
+    const [row] = await ledger();
+    expect(row).toMatchObject({ status: 502, usage_source: "none", cost_source: "list_price", provider_call_id: "gen-z" });
+    expect(row!.cost_usd).toBeCloseTo((2000 * 7.5 + 1000 * 22.5) / 1e6, 12);
+  });
+
   it("are refused by a caller whose request asked for no stream, with the row still written", async () => {
     openrouter.replies.push({ status: 200, body: undefined, stream: new ReadableStream(), unread: OPEN, ended: Promise.resolve({ callId: "gen-x", unread: { why: "the stream was cut before its last chunk", bound: { input: 100, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 0, longPrompt: false }, outputBounded: true } }) });
     await expect(unstreamed(await callModel(env.DB, plugins(), call(), clock))).rejects.toThrow("answered with one");

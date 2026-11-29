@@ -48,16 +48,22 @@
 // T118). The request and reply bodies pass through untouched and are never
 // logged or stored; the credential lives only for the call.
 //
-// A streamed answer (`streaming`) hands the caller the provider's stream as
-// it comes. Its row is written as the stream begins, at the plug-in's bound
-// on the call, so the budget counts it while it streams, and stays so should
-// the stream never end (the Worker stopped mid-stream), until the provider's
-// own record replaces it; its check is first due long after any stream
-// (ledger.ts OPEN_STREAM_CHECK_AFTER_MS). When the stream ends, or the caller
-// cancels it, which cancels the call at the provider, the same row is
-// updated from the usage its last chunk carried, and its check is due soon
-// after. Nothing falls back once a stream has begun. A reply that carried no
-// usage the plug-in can read (a stream cut short, a generation that failed
+// A streamed answer (`streaming`) hands the caller the provider's stream
+// once it carries its first output, then as it comes. Its row is written as
+// the stream begins, at the plug-in's bound on the call, so the budget counts
+// it while it streams, and stays so should the stream never end (the Worker
+// stopped mid-stream), until the provider's own record replaces it; its
+// check is first due long after any stream (ledger.ts
+// OPEN_STREAM_CHECK_AFTER_MS). When the stream ends, or the caller cancels
+// it, which cancels the call at the provider, the same row is updated from
+// the usage its last chunk carried, and its check is due soon after. A
+// stream that fails or ends before any output (a mid-stream error, an empty
+// reply) is the provider failing the call, so it falls back, with nothing of
+// it sent to the caller; nothing falls back once output has been handed to
+// the caller, since the fallback is decided before the caller gets the
+// stream at all (the owner, 2026-11-29: a mid-stream failure or an empty
+// streamed reply goes once to the fallback within the same step). A reply
+// that carried no usage the plug-in can read (a stream cut short, a generation that failed
 // after it began) is never recorded as $0: the plug-in's upper bound on its
 // tokens is costed at list price (`boundCost`) and the row says so
 // (`usage_source` 'none') until the provider's own record of the call
@@ -83,7 +89,7 @@ import { readBudget } from "./budgets";
 import { readConnection } from "./connections";
 import { monthSpend, nextMonthStart, OPEN_STREAM_CHECK_AFTER_MS, updateStreamedRow, writeLedgerRow, type LedgerRow } from "./ledger";
 import { recordGrantRefused } from "../providers/revoked";
-import { ProviderRefusal, type Failure, type ModelRequest, type PluginRegistry, type ProviderReply, type Unread, type Usage } from "./plugin";
+import { EMPTY_STREAM, ProviderRefusal, type Failure, type ModelRequest, type PluginRegistry, type ProviderReply, type Unread, type Usage } from "./plugin";
 
 export interface ModelChoice {
   provider: Provider;
@@ -117,8 +123,8 @@ export type ProxyOutcome =
   // A streamed answer, under way: the provider's bytes, untouched, for the
   // caller, and the call's ledger row, written at its bound as the stream
   // began and updated once the stream ends or the caller cancels it
-  // (`ledgered`, which the caller keeps the Worker alive for). Nothing falls
-  // back once a stream has begun.
+  // (`ledgered`, which the caller keeps the Worker alive for). Only a stream
+  // that has carried output comes back so, and nothing falls back after.
   | { kind: "streaming"; provider: Provider; model: string; fallback: boolean; status: number; stream: ReadableStream<Uint8Array>; ledgered: Promise<void>; callId?: string }
   // The provider's own refusal or failure, passed back as it came; `failure`
   // is its status, error name and message, absent when it did not reply.
@@ -375,9 +381,7 @@ async function attempt(
     // The row is written as the stream begins, at the bound on the call
     // (`usage_source` 'none'), so the budget counts it while it streams and
     // should the stream never end; its check waits past any stream. The
-    // end updates it in place. A failure after the stream began
-    // (OpenRouter's mid-stream error chunk) is the row's status: the caller
-    // already has the 2xx and the stream.
+    // end updates it in place.
     const { stream, ended } = reply;
     let id: number;
     try {
@@ -385,6 +389,25 @@ async function attempt(
     } catch (error) {
       await stream.cancel().catch(() => undefined);
       throw error;
+    }
+    // The caller gets nothing of the stream until it carries its first
+    // output (`begun`). One that fails, is cut or ends first never reaches
+    // the caller: its row takes the end's usage and the failure's status
+    // (the provider's mid-stream error, else an empty reply as a 502), named
+    // EMPTY_STREAM either way, and it is returned as the provider failing the
+    // call, which hands it to the fallback (handOver). Once the stream is handed over, a later failure
+    // (OpenRouter's mid-stream error chunk) is only the row's status: the
+    // caller already has the 2xx and the stream's output.
+    if (!(await (reply.begun ?? true))) {
+      await stream.cancel().catch(() => undefined);
+      const end = await ended;
+      const error = end.error ?? { status: 502, name: EMPTY_STREAM, message: "the stream ended before any output" };
+      const settled = rowOf({ status: error.status, usage: end.usage, unread: end.unread, callId: end.callId ?? callId, streamed: true });
+      await updateStreamedRow(db, id, settled.row);
+      await report(settled);
+      const failure: Failure = { step: "call", status: error.status, errorName: EMPTY_STREAM, message: error.message };
+      await recordIfRevoked(failure);
+      return { kind: "provider_error", ...base, status: error.status, body: { error: { code: error.status, message: error.message } }, failure, durationMs: settled.row.durationMs };
     }
     const ledgered = ended.then(async (end) => {
       const settled = rowOf({ status: end.error?.status ?? status, usage: end.usage, unread: end.unread, callId: end.callId ?? callId, streamed: true });

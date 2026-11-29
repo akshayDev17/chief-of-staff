@@ -56,6 +56,7 @@ import type { OpenRouterCatalog, OpenRouterModel } from "../prices/openrouter";
 import { BASE_PATH } from "../paths";
 import {
   ConnectProblem,
+  EMPTY_STREAM,
   ProviderRefusal,
   type AccountInfo,
   type CallRecord,
@@ -271,11 +272,15 @@ function outputBytesOf(body: unknown, part: "message" | "delta"): number {
 }
 
 // Passes a streamed reply's bytes through untouched while reading what it
-// carries (readStreamLine). `seen` resolves once the stream ends, fails, or
-// its reader cancels it; a cancel is passed on to the source, so OpenRouter
-// stops the call ("Streaming requests can be cancelled by aborting the
-// connection", the streaming page).
-export function passStream(source: ReadableStream<Uint8Array>): { stream: ReadableStream<Uint8Array>; seen: Promise<StreamSeen> } {
+// carries (readStreamLine). It first reads ahead, holding every chunk, until
+// the stream carries its first output with no error before it (`begun`
+// true), or ends, is cut or fails first (`begun` false, the source read to
+// its end, so its last chunk's usage is seen); `stream` hands out the held
+// chunks, then the rest, only once `begun` has settled. `seen` resolves once
+// the stream ends, fails, or its reader cancels it; a cancel is passed on to
+// the source, so OpenRouter stops the call ("Streaming requests can be
+// cancelled by aborting the connection", the streaming page).
+export function passStream(source: ReadableStream<Uint8Array>): { stream: ReadableStream<Uint8Array>; seen: Promise<StreamSeen>; begun: Promise<boolean> } {
   const reader = source.getReader();
   const decoder = new TextDecoder();
   const seen: StreamSeen = { done: false, outputBytes: 0 };
@@ -295,8 +300,31 @@ export function passStream(source: ReadableStream<Uint8Array>): { stream: Readab
     scan(true);
     settle(seen);
   };
+  const held: Uint8Array[] = [];
+  const begun = (async (): Promise<boolean> => {
+    try {
+      for (;;) {
+        if (seen.outputBytes > 0 && !seen.error) return true;
+        const { done, value } = await reader.read();
+        if (done) break;
+        held.push(value);
+        buffer += decoder.decode(value, { stream: true });
+        scan(false);
+      }
+    } catch {
+      // Cut before any output: as an end with none.
+    }
+    finish();
+    return false;
+  })();
   const stream = new ReadableStream<Uint8Array>({
     async pull(controller) {
+      await begun;
+      const next = held.shift();
+      if (next) {
+        controller.enqueue(next);
+        return;
+      }
       try {
         const { done, value } = await reader.read();
         if (done) {
@@ -317,7 +345,7 @@ export function passStream(source: ReadableStream<Uint8Array>): { stream: Readab
       await reader.cancel(reason).catch(() => undefined);
     },
   });
-  return { stream, seen: ended };
+  return { stream, seen: ended, begun };
 }
 
 // The call's generation record, read with the user's key: "Get request &
@@ -583,9 +611,14 @@ export function classify(failure: Failure, connection?: ConnectionFields): { rea
       return { reason: "no_permission", fix: "OpenRouter's own words say why. A guardrail or your privacy settings on OpenRouter can block a model.", links: [link("Privacy settings", SETTINGS_PRIVACY)] };
     case 404:
       return { reason: "no_such_model", fix: "OpenRouter may no longer offer it: Refresh model list.", links: [] };
+    case 502:
+      // A streamed call that failed or ended before any output (the core's
+      // EMPTY_STREAM): the model gave nothing, so it marks the model, where a
+      // busy provider's 502 does not.
+      if (failure.errorName === EMPTY_STREAM) return { reason: "refused", fix: "The model sent back an empty reply. A task's calls go to its fallback model meanwhile; Try again to check it.", links: [] };
+      return { reason: "busy", fix: "Try again later. A task's calls go to its fallback model meanwhile.", links: [] };
     case 408:
     case 429:
-    case 502:
     case 503:
       return { reason: "busy", fix: "Try again later. A task's calls go to its fallback model meanwhile.", links: [] };
     case 0:
@@ -675,12 +708,14 @@ export function openrouterPlugin(
       // a 2xx reply's is kept: a call refused before it began has no record
       // to check.
       const headerId = (response.ok && response.headers.get("x-generation-id")) || undefined;
-      // A streamed reply: its bytes go to the caller as they come, and its
-      // usage is read from its last chunk once it ends; until then, it is
-      // unread, bounded from the request alone. A refusal before the stream
-      // begins is plain JSON with its status, read below.
+      // A streamed reply: its bytes go to the caller as they come once it
+      // carries its first output (`begun`; until then they are held, so a
+      // stream that fails or ends first goes to the fallback with nothing
+      // sent), and its usage is read from its last chunk once it ends; until
+      // then, it is unread, bounded from the request alone. A refusal before
+      // the stream begins is plain JSON with its status, read below.
       if (response.ok && response.body && (response.headers.get("content-type") ?? "").includes("text/event-stream")) {
-        const { stream, seen } = passStream(response.body);
+        const { stream, seen, begun } = passStream(response.body);
         const bounds = { longPromptFrom, maxOutput: await mostOutput(model) };
         const ended: Promise<StreamEnd> = seen.then((s) => {
           const usage = s.usage ? usageFromReply({ usage: s.usage }, longPromptFrom, writes) : undefined;
@@ -693,7 +728,7 @@ export function openrouterPlugin(
           };
         });
         const unread = { why: "the stream has not ended", ...unreadBound(body, 0, bounds) };
-        return { status: response.status, body: undefined, stream, ended, unread, ...(headerId ? { callId: headerId } : {}) };
+        return { status: response.status, body: undefined, stream, ended, begun, unread, ...(headerId ? { callId: headerId } : {}) };
       }
       const reply = await readBody(response);
       const callId = typeof (reply as { id?: unknown } | null)?.id === "string" ? ((reply as { id: string }).id) : headerId;

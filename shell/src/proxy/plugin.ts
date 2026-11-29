@@ -66,6 +66,10 @@ export interface StreamEnd {
   error?: { status: number; name: string; message: string };
 }
 
+// The error name the core gives a stream that ended before any output with
+// no error of the provider's own: an empty reply.
+export const EMPTY_STREAM = "empty_stream";
+
 // What one call to the provider returned. `body` is handed back to the
 // caller untouched and never logged or stored.
 export interface ProviderReply {
@@ -84,6 +88,13 @@ export interface ProviderReply {
   // caller cancelling `stream` cancels the call at the provider.
   stream?: ReadableStream<Uint8Array>;
   ended?: Promise<StreamEnd>;
+  // A streamed reply: true once the stream carries its first output (text,
+  // reasoning or a tool call) with no error before it; false when it ended,
+  // was cut or failed first. The plug-in reads ahead until then, holding what
+  // it read, so `stream` has handed out nothing before this settles; on false
+  // the core never hands it to the caller, and the call goes to the task's
+  // fallback as any failed call does. Absent: taken as true.
+  begun?: Promise<boolean>;
   // The provider's own ID for the call (OpenRouter's generation ID), kept on
   // the ledger row so the call can be found in the provider's own records.
   callId?: string;

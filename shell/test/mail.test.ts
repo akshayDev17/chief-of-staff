@@ -215,23 +215,29 @@ describe("a user's Chief, given a mail", () => {
 
   it("keeps a wait listed when its run fails to answer, and drops one whose record had already closed", async () => {
     const chief = env.CHIEF.getByName(USER);
-    const listing = { userId: USER, callId: "adk-mail", name: "await_email" as const, mail: { kind: "code" as const, expects: { from: ["owner@example.com"] } }, openedAt: opened, timeoutAt: "2026-11-29T11:00:00.000Z" };
+    const sender = "owner@isolated.example";
+    // The window is around the test clock's now, as the real run's own wait is.
+    const clock = Date.now();
+    const at = (offsetMs: number) => new Date(clock + offsetMs).toISOString();
+    const listing = { userId: USER, callId: "adk-mail", name: "await_email" as const, mail: { kind: "code" as const, expects: { from: [sender] } }, openedAt: at(-5 * 60_000), timeoutAt: at(55 * 60_000) };
+    // From a sender no other test's parked run expects, so only this test's listings match.
+    const arrived = mail({ from: sender, receivedAt: at(0) });
     // A run whose object cannot answer: it holds no run, as an object reset mid-deploy may not.
     const unanswering = crypto.randomUUID();
     await chief.listWait({ ...listing, runId: unanswering });
     const error = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    expect(await chief.handMail(USER, mail())).toMatchObject({ woke: null });
+    expect(await chief.handMail(USER, arrived)).toMatchObject({ woke: null });
     expect(error).toHaveBeenCalledWith(expect.stringContaining(`mail for run ${unanswering} not taken`));
     expect((await chief.waitingList(USER)).filter((w) => w.runId === unanswering)).toHaveLength(1);
     await chief.unlistWait(USER, unanswering, "adk-mail");
 
-    const { runId, stub, begin } = await runWith(waitsForMail, { type: "proof_email", mail: { from: ["owner@example.com"] } });
+    const { runId, stub, begin } = await runWith(waitsForMail, { type: "proof_email", mail: { from: [sender] } });
     await begin();
     await parked(stub);
     await stub.answer("adk-mail", { status: "received", code: "1111" }, "reply");
     await finished(stub);
     await chief.listWait({ ...listing, runId });
-    expect(await chief.handMail(USER, mail())).toMatchObject({ woke: null });
+    expect(await chief.handMail(USER, arrived)).toMatchObject({ woke: null });
     expect((await chief.waitingList(USER)).filter((w) => w.runId === runId)).toEqual([]);
   });
 

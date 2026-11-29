@@ -78,8 +78,8 @@ no key in the vault) records the connection as revoked, for T49's alert
    its check is first due an hour later, past any stream. When the stream
    ends, or the caller closes it, which also stops the call at OpenRouter,
    the same row is updated in place: its usage is the stream's last chunk, a
-   failure after the stream began (OpenRouter's mid-stream error chunk) is
-   the row's status, and its check is due 30 seconds after the end. A reply
+   failure after output reached the caller (OpenRouter's mid-stream error
+   chunk) is the row's status, and its check is due 30 seconds after the end. A reply
    with no readable usage (a stream cut before its last chunk, or an
    unstreamed generation that failed after it began, a 200 with an error in
    its body) is never $0; a refusal before any generation (a 4xx) stays $0
@@ -99,10 +99,19 @@ no key in the vault) records the connection as revoked, for T49's alert
    OpenRouter gives neither figure is the output what the reply carried: the
    row is then an estimate, flagged as not bounded (`output_unbounded`) on
    Models › Usage.
-   Nothing falls back once a stream has begun.
+   The caller gets a stream only once it carries its first output (text,
+   reasoning or a tool call): the plug-in reads ahead and holds what it read
+   until then (`begun`, `passStream` in `src/providers/openrouter.ts`). A
+   stream that fails (OpenRouter's mid-stream error chunk), is cut or ends
+   before any output never reaches the caller: its row takes the end's usage
+   and the failure's status (an empty reply is a 502, `empty_stream`), and
+   the call is the provider failing it, so it falls back (6). Nothing falls
+   back once output has reached the caller: the fallback is decided before
+   the caller is handed the stream at all.
 6. Falls back once, to the task's fallback, another model, when the provider
-   refuses or fails the main call (any refusal of the call, or no reply): a
-   free fallback answers where a paid main model needs credit, and another
+   refuses or fails the main call (any refusal of the call, no reply, or a
+   stream that failed or ended before any output), within the same call, so
+   the agent sees one reply, the fallback's: a free fallback answers where a paid main model needs credit, and another
    model where the account's settings refuse this one. The fallback passes
    every check above, and its ledger row carries `fallback` 1 and the reason;
    the outcome carries the main model's own (`fellBackFrom`), which marks its
