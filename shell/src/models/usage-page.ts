@@ -342,7 +342,7 @@ ${table("tasks", input.tasks, input, noCalls)}
 <details class="more"><summary>How these figures are counted</summary><ul class="small">
 <li>From the app's own record of every call it sent to OpenRouter, the same count that stops calls at the budget.</li>
 <li>An estimated cost is the model's list price from the price table, never below what OpenRouter can charge.</li>
-<li>A reply that gave no usage, such as a stream cut short, is costed at list price as an upper bound, never $0, until OpenRouter's record of the call replaces it.</li>
+<li>A reply that gave no usage, such as a stream cut short, is costed at list price as an upper bound, never $0, until OpenRouter's record of the call replaces it: its output at the request's cap, or the most the model can give by OpenRouter's model list. Where neither is known, the call is flagged as not bounded, its cost an estimate that may be low.</li>
 <li>About a minute after each call, the app reads OpenRouter's record of it and compares every figure; “Checked against OpenRouter” shows the result.</li>
 <li>Calls OpenRouter refused are counted, at what it reported, usually $0.</li>
 <li>Model tests are the test calls on Providers and models.</li>

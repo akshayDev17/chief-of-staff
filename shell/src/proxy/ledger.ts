@@ -33,6 +33,9 @@ export interface LedgerRow {
   // usage, or none, when the reply carried none (an upper bound at list
   // price, until the provider's record of the call replaces it).
   usageSource: "reply" | "none";
+  // A 'none' row whose output the plug-in could not bound (plugin.ts
+  // Unread): an estimate, flagged as not bounded.
+  outputUnbounded: boolean;
   streamed: boolean;
   // The provider's own ID for the call (OpenRouter's generation ID).
   providerCallId?: string;
@@ -53,8 +56,9 @@ export async function writeLedgerRow(db: D1Database, r: LedgerRow): Promise<void
     .prepare(
       `INSERT INTO model_calls (user_id, at, task, site, company, run_id, provider, model, region, tier, plugin_version, status,
          fallback, fallback_reason, input_tokens, cached_input_tokens, cache_write_tokens, cache_write_1h_tokens, output_tokens,
-         long_prompt, duration_ms, cost_usd, costed_conservatively, cost_source, provider_call_id, reasoning_tokens, streamed, usage_source)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)`,
+         long_prompt, duration_ms, cost_usd, costed_conservatively, cost_source, provider_call_id, reasoning_tokens, streamed, usage_source,
+         output_unbounded)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)`,
     )
     .bind(
       r.userId, r.at.toISOString(), r.task, r.site, r.company ?? null, r.runId ?? null, r.provider, r.model, r.region,
@@ -62,6 +66,7 @@ export async function writeLedgerRow(db: D1Database, r: LedgerRow): Promise<void
       r.cachedInputTokens, r.cacheWriteTokens, r.cacheWrite1hTokens, r.outputTokens, r.longPrompt ? 1 : 0, r.durationMs,
       r.costUsd, Object.keys(r.costedConservatively).length ? JSON.stringify(r.costedConservatively) : null, r.costSource,
       r.providerCallId ?? null, r.reasoningTokens, r.streamed ? 1 : 0, r.usageSource,
+      r.outputUnbounded ? 1 : 0,
     );
   if (!r.providerCallId) {
     await insert.run();

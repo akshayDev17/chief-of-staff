@@ -210,7 +210,7 @@ describe("Models › Setup › Budgets, before the budget is set", () => {
     await writeLedgerRow(env.DB, {
       userId: ownerId, at: NOW, task: "model_test", site: "", provider: "openrouter", model: "test-sonnet", region: "global", pluginVersion: "test", status: 200,
       inputTokens: 1000, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, outputTokens: 10, longPrompt: false, durationMs: 10,
-      costUsd: 1.234, costSource: "reported", usageSource: "reply", streamed: false, reasoningTokens: 0, costedConservatively: {},
+      costUsd: 1.234, costSource: "reported", usageSource: "reply", outputUnbounded: false, streamed: false, reasoningTokens: 0, costedConservatively: {},
     });
     expect(await page()).toContain('<p class="stop">Already spent this month: $1.23. The budget counts it.</p>');
   });

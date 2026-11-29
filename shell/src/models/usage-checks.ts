@@ -12,7 +12,8 @@
 // - each call against OpenRouter's record of it (src/proxy/checks.ts), this
 //   month: how many agree, differ, wait, have no record or could not be
 //   checked, and the replies that gave no usage, still costed at list price
-//   as an upper bound or since filled from OpenRouter's record.
+//   as an upper bound (flagged as not bounded when the app could not bound
+//   their output) or since filled from OpenRouter's record.
 // Then the newest calls that need a look, each with what differs, as the
 // app's figure and OpenRouter's. Every figure is exact, to the cent's
 // hundred-thousandth, because the two sides agree only within OpenRouter's
@@ -73,7 +74,9 @@ export function attentionText(c: AttentionCall): string {
   if (c.state === "missing") return "OpenRouter has no record of this call.";
   if (c.state === "failed") return `The app could not ask OpenRouter${c.lastError ? ` (${c.lastError})` : ""}.`;
   if (c.estimated) {
-    return `The reply gave no usage: costed at list price as an upper bound, ${exactUsd(c.costUsd)}, ${c.state === "pending" ? "until OpenRouter's record is read" : "and OpenRouter's record could not replace it"}.`;
+    const until = c.state === "pending" ? "until OpenRouter's record is read" : "and OpenRouter's record could not replace it";
+    if (c.unbounded) return `Not bounded: the reply gave no usage, and neither the request nor OpenRouter's model list sets the most output it could give, so its cost, ${exactUsd(c.costUsd)}, is an estimate from the output seen and may be below what OpenRouter bills, ${until}.`;
+    return `The reply gave no usage: costed at list price as an upper bound, ${exactUsd(c.costUsd)}, ${until}.`;
   }
   return "";
 }
@@ -90,7 +93,12 @@ function drawdownLine(input: ChecksCardInput): string {
   if (Math.abs(gap) <= COST_ROUNDING_USD * Math.max(1, keySpend.calls)) return `<li>${head} They agree.</li>`;
   const why = [
     ...(keySpend.pending ? [`${plural(keySpend.pending, "call")} still wait for their check, and OpenRouter's figure may not include the newest calls yet`] : []),
-    ...(keySpend.estimatedUsd > 0 ? [`${exactUsd(keySpend.estimatedUsd)} of the app's count is an upper bound for replies that gave no usage`] : []),
+    ...(keySpend.estimatedUsd > 0
+      ? [
+          `${exactUsd(keySpend.estimatedUsd)} of the app's count is ${keySpend.unbounded ? "an estimate" : "an upper bound"} for replies that gave no usage` +
+            (keySpend.unbounded ? `, ${plural(keySpend.unbounded, "of which is", "of which are")} not bounded and may be below what OpenRouter drew` : ""),
+        ]
+      : []),
   ];
   const known = why.length ? ` Known so far: ${why.join("; ")}.` : ` The app knows no reason. Compare the calls on <a href="${OPENROUTER_ACTIVITY_URL}" target="_blank" rel="noopener noreferrer">OpenRouter's Activity page</a>.`;
   return `<li>${head} The app's count is ${exactUsd(Math.abs(gap))} ${gap > 0 ? "more" : "less"}.${known}</li>`;
@@ -114,6 +122,9 @@ function callsLine(checks: MonthChecks): string {
     checks.estimated.calls
       ? `<li>${plural(checks.estimated.calls, "reply", "replies")} gave no usage: costed at list price as an upper bound, ${exactUsd(checks.estimated.usd)} in all, until OpenRouter's record replaces ${checks.estimated.calls === 1 ? "it" : "them"}.</li>`
       : "",
+    checks.estimated.unbounded
+      ? `<li>${plural(checks.estimated.unbounded, "of them is", "of them are")} not bounded: neither the request nor OpenRouter's model list sets the most output ${checks.estimated.unbounded === 1 ? "it" : "they"} could give, so ${checks.estimated.unbounded === 1 ? "its cost is an estimate" : "their cost is an estimate"} from the output seen and may be below what OpenRouter bills.</li>`
+      : "",
     checks.filled ? `<li>${plural(checks.filled, "reply", "replies")} that gave no usage now ${checks.filled === 1 ? "carries" : "carry"} OpenRouter's own figures, from its record of the call.</li>` : "",
     c.unchecked ? `<li>${plural(c.unchecked, "call")} this month ${c.unchecked === 1 ? "was" : "were"} made before the app checked calls, and ${c.unchecked === 1 ? "is" : "are"} not checked.</li>` : "",
     c.no_id ? `<li>${plural(c.no_id, "call")} OpenRouter refused before ${c.no_id === 1 ? "it" : "they"} began ${c.no_id === 1 ? "has" : "have"} no record to check.</li>` : "",
@@ -128,6 +139,7 @@ function headline(checks: MonthChecks): { text: string; warn: boolean } {
     const n = (c.missing ?? 0) + (c.failed ?? 0);
     return { text: `${plural(n, "call")} this month could not be checked against OpenRouter's record.`, warn: true };
   }
+  if (checks.estimated.unbounded) return { text: `${plural(checks.estimated.unbounded, "reply", "replies")} gave no usage and ${checks.estimated.unbounded === 1 ? "is" : "are"} not bounded, so ${checks.estimated.unbounded === 1 ? "its cost is" : "their cost is"} an estimate that may be low.`, warn: true };
   if (checks.estimated.calls) return { text: `${plural(checks.estimated.calls, "reply", "replies")} gave no usage, so ${checks.estimated.calls === 1 ? "its cost is" : "their cost is"} an upper bound for now.`, warn: true };
   if (c.agrees || c.filled) return { text: "Every call checked so far matches OpenRouter's own record of it.", warn: false };
   if (c.pending) return { text: "This month's calls are checked against OpenRouter's own record a minute or so after each call.", warn: false };

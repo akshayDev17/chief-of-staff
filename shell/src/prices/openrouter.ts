@@ -92,6 +92,11 @@ export interface OpenRouterModel {
   expires?: string;
   // The smallest prompt length at which a higher price applies, when any.
   longPromptFrom?: number;
+  // The most output tokens one call can give, when OpenRouter lists it:
+  // `top_provider.max_completion_tokens`, else `context_length`, which no
+  // call's output can pass. The bound on a call whose reply carried no usage
+  // and whose request set no cap (providers/openrouter.ts unreadBound).
+  maxOutput?: number;
   // Free by isTrulyFreeTextModel.
   free?: true;
   // The fee per web search, in USD, for a model that searches on its own
@@ -107,8 +112,9 @@ export interface OpenRouterModel {
 // also gives audio, images or video is blocked (2026-11-27). 3: `~` aliases,
 // `:batch` variants and routers no cap can bound dropped, a router OpenRouter
 // publishes that takes request parameters listed as a router, and the
-// fee-charging models listed (2026-11-28).
-export const CATALOG_VERSION = 3;
+// fee-charging models listed (2026-11-28). 4: each model's most output
+// tokens per call kept (`maxOutput`, 2026-11-29).
+export const CATALOG_VERSION = 4;
 
 // The stored model list follows parseModels' current rules.
 export const isCurrentCatalog = (catalog: OpenRouterCatalog | undefined): boolean => catalog?.version === CATALOG_VERSION;
@@ -131,7 +137,16 @@ export interface Listed {
   pricing?: Record<string, unknown>;
   supported_parameters?: unknown;
   expiration_date?: unknown;
+  context_length?: unknown;
+  top_provider?: { max_completion_tokens?: unknown };
 }
+
+const positive = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 1 ? Math.floor(v) : undefined);
+
+// The most output tokens one call can give: the top provider's
+// `max_completion_tokens`, else the model's `context_length`; undefined when
+// OpenRouter lists neither.
+export const maxOutputOf = (m: Listed): number | undefined => positive(m.top_provider?.max_completion_tokens) ?? positive(m.context_length);
 
 const PRICE_FIELDS: ReadonlyArray<readonly [string, TokenKind]> = [
   ["prompt", "input"],
@@ -297,9 +312,10 @@ export function parseModels(body: unknown, now: Date): { rows: PriceRow[]; catal
       dropped.unusable++;
       continue;
     }
+    const maxOutput = maxOutputOf(m);
     if (isRouter(m)) {
       leftOut++;
-      models.push({ id, name, router: true, tools });
+      models.push({ id, name, router: true, tools, ...(maxOutput ? { maxOutput } : {}) });
       continue;
     }
     const { standard, long, longPromptFrom } = modelPrices(m.pricing ?? {});
@@ -319,6 +335,7 @@ export function parseModels(body: unknown, now: Date): { rows: PriceRow[]; catal
       ...(isTrulyFreeTextModel(m) ? { free: true as const } : {}),
       ...(expires ? { expires } : {}),
       ...(longPromptFrom ? { longPromptFrom } : {}),
+      ...(maxOutput ? { maxOutput } : {}),
       ...(searchesOnItsOwn ? { searchFeeUsd: searchFee } : {}),
     });
   }

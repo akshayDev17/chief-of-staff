@@ -336,8 +336,10 @@ T118; `src/proxy/README.md`, "How token honesty is checked") compares the
 credit OpenRouter drew for the current key since it was made with the app's
 count since then, and this month's calls with OpenRouter's record of each:
 how many agree, differ, wait, have no record or could not be checked; the
-replies that gave no usage, still an upper bound at list price or since
-filled from OpenRouter's record; and the calls made before checks began. The
+replies that gave no usage, still an upper bound at list price (flagged as
+not bounded, an estimate that may be low, when neither the request's cap nor
+OpenRouter's model list bounds the output) or since filled from OpenRouter's
+record; and the calls made before checks began. The
 newest calls that need a look are listed, each with what differs as the
 app's figure and OpenRouter's. Every figure there is exact, to seven decimal
 places of a dollar. It shows once this month has a call.
