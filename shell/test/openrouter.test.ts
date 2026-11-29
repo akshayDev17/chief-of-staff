@@ -261,6 +261,19 @@ describe("usage honesty: streams, caches and OpenRouter's own record", () => {
     expect(usageFromReply({ usage: seen.usage })).toMatchObject({ input: 94, cachedInput: 0, cacheWrite1h: 100, output: 2, reportedCostUsd: 0.95 });
   });
 
+  it("counts a streamed tool call's name and arguments among the bytes of output seen", () => {
+    const chunk = (delta: Record<string, unknown>) => `data: ${JSON.stringify({ id: "gen-tool", choices: [{ index: 0, delta, finish_reason: null }] })}`;
+    const sse = [
+      chunk({ role: "assistant", content: "Ok" }),
+      chunk({ tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "read_inbox", arguments: "" } }] }),
+      chunk({ tool_calls: [{ index: 0, function: { arguments: '{"limit":' } }] }),
+      chunk({ tool_calls: [{ index: 0, function: { arguments: " 10}" } }] }),
+    ].join("\n\n");
+    const seen = seenOf(sse);
+    expect(seen).toMatchObject({ id: "gen-tool", done: false, outputBytes: "Ok".length + "read_inbox".length + '{"limit": 10}'.length });
+    expect(unreadBound({ messages: [] }, seen.outputBytes)).toMatchObject({ bound: { output: 25 }, outputBounded: false });
+  });
+
   it("reads a mid-stream error as the call's failure, with no usage", () => {
     const seen = seenOf(SHAPES.midStreamError.sse);
     expect(seen.error).toEqual({ status: 502, name: "HTTP 502", message: "Provider disconnected unexpectedly" });

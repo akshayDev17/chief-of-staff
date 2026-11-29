@@ -80,7 +80,8 @@ no key in the vault) records the connection as revoked, for T49's alert
    host in its endpoints list, stored with its price figure
    (`model_price_figures.max_output`), else, when any host lists none or the
    hosts were not read, the model's `context_length` from OpenRouter's model
-   list; or a token per byte streamed if more), the core costs that at the
+   list; or a token per byte of output streamed, text, reasoning and tool
+   calls, if more), the core costs that at the
    model's dearest input-side and output rates with its fee per call
    (`boundCost`), and the row says so (`usage_source` `none`) until
    OpenRouter's record replaces it. Only when the request sets no cap and

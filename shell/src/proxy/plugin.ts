@@ -47,7 +47,8 @@ export interface Usage {
 // is bounded by the request's cap or, with none, by the most any host of the
 // model can give (a call is not pinned to one host), else by its context
 // window; `outputBounded` is false only when the plug-in knows none, so the
-// output is what the reply carried, an estimate that may be below what the
+// output is what the stream carried (its text, reasoning and tool calls, a
+// token a byte), an estimate that may be below what the
 // provider charges, and the row is flagged as not bounded.
 export interface Unread {
   why: string;

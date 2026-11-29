@@ -196,8 +196,8 @@ const bytes = (text: string): number => new TextEncoder().encode(text).length;
 // `max_completion_tokens` over every host in its endpoints list, since a
 // call is not pinned to one host; else, when any host lists none or the
 // hosts were not read, the model's context window, `context_length`), or one
-// token for every byte of output the stream carried before it ended,
-// whichever is more. A call with no cap whose model gives neither has no
+// token for every byte of output the stream carried before it ended (its
+// text, reasoning and tool calls' names and arguments), whichever is more. A call with no cap whose model gives neither has no
 // output bound: what the stream carried is all there is, so `outputBounded`
 // is false and the row says so. The core costs it at the model's dearest
 // input-side rate (proxy.ts boundCost), until OpenRouter's record of the
@@ -218,7 +218,10 @@ export function unreadBound(request: unknown, outputBytes: number, model: { long
 // extra chunk that carries the `usage` object for the request, sent just
 // before the `[DONE]` message"), a mid-stream error ("a chunk with a
 // top-level `error` and "finish_reason":"error""; the HTTP status stays 200),
-// and the bytes of output text seen. Comment lines (": OPENROUTER
+// and the bytes of output seen: each delta's text (`content`), reasoning
+// (`reasoning`) and tool calls' names and arguments
+// (`tool_calls[].function.name`, `.arguments`), as an agent's replies
+// stream them. Comment lines (": OPENROUTER
 // PROCESSING") are skipped (https://openrouter.ai/docs/api-reference/streaming.md,
 // read 2026-11-29).
 export interface StreamSeen {
@@ -251,7 +254,10 @@ export function readStreamLine(seen: StreamSeen, line: string): void {
     seen.error = { status, name: e.name, message: e.message };
   }
   for (const choice of Array.isArray(chunk.choices) ? (chunk.choices as Array<{ delta?: Record<string, unknown> }>) : []) {
-    for (const part of [choice?.delta?.content, choice?.delta?.reasoning]) if (typeof part === "string") seen.outputBytes += bytes(part);
+    const delta = choice?.delta ?? {};
+    const calls = Array.isArray(delta.tool_calls) ? (delta.tool_calls as Array<{ function?: Record<string, unknown> } | null>) : [];
+    const parts = [delta.content, delta.reasoning, ...calls.flatMap((c) => [c?.function?.name, c?.function?.arguments])];
+    for (const part of parts) if (typeof part === "string") seen.outputBytes += bytes(part);
   }
 }
 
