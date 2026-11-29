@@ -31,8 +31,15 @@ rows, `model_price_rows`, and OpenRouter's model list, `openrouter_catalogs`).
   On 2026-11-27 the API listed 477 models, 434 of them choosable.
 - **Refresh.** Cron `0 6 * * *`, and Refresh model list on the Connect screen
   (at most once a minute); a second Cron Trigger, `* * * * *`, runs the
-  background host read (below), which does nothing when no hosts wait. Each
-  stores a dated snapshot; the newest 14 are kept. A failed read keeps the last good rows with their own date read,
+  background host read (below), which does nothing when no hosts wait, and
+  takes a fresh snapshot itself after a release that changes the figure rules
+  (Strength, below). Each
+  stores a dated snapshot; the newest 14 are kept. Every refresh, from whichever
+  caller, holds the one refresh lease (`price_refresh_lease`,
+  `migrations/0023_figure_rules_and_refresh_lease.sql`, `src/prices/refresh.ts`)
+  while it reads and writes, 15 minutes at most; one that finds it held reads
+  and writes nothing (`busy`), and the Providers page says a refresh is running
+  and redraws when it is done. A failed read keeps the last good rows with their own date read,
   marked stale, and the last model list, and raises a refresh-failed alert. A
   read that answers stores what OpenRouter lists: a model no longer listed has
   no price yet, and the page shows how many rows were added and dropped against
@@ -68,16 +75,29 @@ rows, `model_price_rows`, and OpenRouter's model list, `openrouter_catalogs`).
   any month has them, at the first refresh that leaves no hosts waiting, or
   by the background read's last batch). Every reader goes through `src/prices/strength.ts`;
   a snapshot with no figures takes its headline prices until the background
-  host read stores them.
+  host read stores them. Each figure also holds its model's most output over
+  its hosts (`maxOutput`, T118: the bound on a call whose reply carried no
+  usage and whose request set no cap) and the `FIGURE_RULES` it was worked out
+  under (`model_price_figures.rules`, migration 0023). A refresh carries a
+  figure forward only when it was worked out under the current rules; one under
+  older rules (every figure the Worker before T118 stored, none with a most
+  output) is read again like a new model's, and until then stands at its
+  headline price, marked unread. Raise `FIGURE_RULES` (`src/prices/tiers.ts`)
+  whenever what a figure stores changes. Admin · Price table counts the
+  current snapshot's figures that give a most output, and says why each other
+  has none (`src/prices/output-bounds.ts`).
 - **Host reads.** The daily refresh reads every tiered model's endpoints list,
   six at a time. Refresh model list needs only the new ones, those whose
-  headline price changed and those last not read, and reads them while the
-  user waits only when there are at most `HOST_READS_NOW` (30); with more (the
-  first Refresh after a release), it reads none, stores them at their headline
+  headline price changed, those last not read and those worked out under older
+  figure rules, and reads them while the user waits only when there are at
+  most `HOST_READS_NOW` (30); with more (the first Refresh after a release
+  that changes the figure rules), it reads none, stores them at their headline
   price and records them in `price_host_reads` (migration 0017). Every minute
   the background read (`src/prices/host-reads.ts`) checks with one D1 read
-  and no write; when the current snapshot's hosts wait, or it has no figures
-  (one a previous Worker wrote), it takes them under a 15-minute lease, reads
+  and no write; when the current snapshot holds figures under older rules, it
+  takes a fresh snapshot through the refresh above, with those figures waiting
+  at their headline price and no list read; when the current snapshot's hosts
+  wait, or it has no figures (one a previous Worker wrote), it takes them under a 15-minute lease, reads
   at most `HOST_READS_PER_RUN` (60) endpoints lists and stores those figures
   beside the same snapshot; the run that tries the last draws the first lines
   when no month has them. About 290 take five minutes. While hosts wait,
