@@ -68,10 +68,9 @@
     ]
   },
   // 06:00 UTC daily: refresh the price table and model list from
-  // OpenRouter's models API. Every minute: read any hosts the current price
-  // snapshot's figures still wait for, which does nothing when none wait
-  // (src/prices/host-reads.ts). The same strings as src/crons.ts DAILY_CRON
-  // and HOST_READ_CRON.
+  // OpenRouter's models API. Every minute: the background jobs listed at
+  // `scheduled` in src/index.ts, each doing nothing when it has no work. The
+  // same strings as src/crons.ts DAILY_CRON and HOST_READ_CRON.
   "triggers": { "crons": ["0 6 * * *", "* * * * *"] },
   // This version's id and tag (shell-v<version>-<run>), which each live
   // check of an agent image records (src/agent/image-checks.ts), so a check
