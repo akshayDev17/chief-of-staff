@@ -78,7 +78,10 @@ T50, T53 and T61.
 - **Running**: two D1 writes per container a step starts (the row and its
   close); while a container runs, the sweep adds one Durable Object request
   a minute for it, and still no write.
-- **Reading**: one read of the month's rows per readout page view.
+- **Reading**: one read per readout page view of every row that started
+  before the month's end, not only the month's: all of the account's rows
+  for Platform Usage (on its `(user_id, started_at)` index), the whole
+  table for Admin · Users. So a view's reads grow with the meter's history.
 
 All within Workers Paid's included D1 (25 billion rows read, 50 million
 written a month) and Durable Object (1 million requests) amounts: $0. The

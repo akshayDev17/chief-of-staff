@@ -75,8 +75,8 @@ export async function readContainerRuns(db: D1Database, window: MeterWindow, use
 // start containers too, in check runs that belong to no account: each
 // finished check is a basic container from its start to its end, an
 // over-count, since the time around the container is included. A check that
-// never finished (its Worker ended mid-check) has no end to count to, so it
-// is only counted in `unfinished`.
+// has not finished (still running, or its Worker ended mid-check) has no end
+// to count to, so it is only counted in `unfinished`.
 export interface ImageCheckRuns {
   rows: ContainerRunRow[];
   unfinished: number;

@@ -376,7 +376,7 @@ describe("the readouts", () => {
     expect(idle).toBeTruthy();
     const total = containerUse("basic", HOUR + 60_000)!.usd + containerUse("standard-1", 30 * 60_000)!.usd + containerUse("basic", 60_000)!.usd;
     expect(html).toContain(`<span class="big">${meterMoney(total)}</span>`);
-    expect(html).toContain("One image check this month never finished");
+    expect(html).toContain("One image check this month has not finished, either still running or stopped mid-check");
     expect(html).toContain("Cloudflare's CPU will be lower");
   });
 });

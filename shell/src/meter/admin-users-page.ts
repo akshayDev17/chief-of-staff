@@ -58,7 +58,7 @@ export function renderAdminUsersPage(input: AdminUsersInput): string {
   const all = addLines("", [...accounts.map((a) => a.meter.total), checks]);
   const allToday = addLines("", [...accounts.map((a) => today(a.meter)), today(input.imageChecks)]);
   const unfinished = input.unfinishedChecks
-    ? `<li>${input.unfinishedChecks === 1 ? "One image check" : `${input.unfinishedChecks} image checks`} this month never finished, so ${input.unfinishedChecks === 1 ? "its" : "their"} time is not in the total; Cloudflare's figure includes it.</li>`
+    ? `<li>${input.unfinishedChecks === 1 ? "One image check this month has" : `${input.unfinishedChecks} image checks this month have`} not finished, either still running or stopped mid-check, so ${input.unfinishedChecks === 1 ? "its" : "their"} time is not in the total; Cloudflare's figure includes it.</li>`
     : "";
   const rows = accounts.length ? accounts.map((a) => accountRow(a, input.viewerId)).join("\n") : `<tr class="empty"><td colspan="7">No accounts yet.</td></tr>`;
   return `<!doctype html>
