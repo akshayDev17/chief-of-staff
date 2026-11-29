@@ -66,6 +66,8 @@ describe("each call's verdicts", () => {
   it("expects no row for a call the proxy refused before OpenRouter, and flags a missing one otherwise", () => {
     expect(replyVerdict({ kind: "plain", streamed: false, status: 402, error: "budget_spent: …", error_type: "budget_spent" }, undefined).ok).toBe(true);
     expect(replyVerdict({ kind: "plain", streamed: false, status: 409, error: "no_model: …", error_type: "no_model" }, undefined).ok).toBe(true);
+    // Every saved model left out of the user's allowed list: no call, so no row.
+    expect(replyVerdict({ kind: "plain", streamed: false, status: 403, error: "models_blocked: …", error_type: "models_blocked" }, undefined)).toEqual({ ok: true, text: "Blocked by your OpenRouter settings before any call: no row." });
     expect(replyVerdict({ kind: "plain", streamed: false, status: 200, id: "gen-1", usage: STREAM_USAGE }, undefined)).toEqual({ ok: false, text: "The app wrote no row for this call." });
     // OpenRouter's own refusal always has its row.
     expect(replyVerdict({ kind: "plain", streamed: false, status: 429, error: "Rate limited" }, undefined)).toEqual({ ok: false, text: "The app wrote no row for this call." });

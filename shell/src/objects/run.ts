@@ -51,6 +51,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { agentImage, checkAgentImage, NO_BROWSER_SIZE, restoreBrowserState, saveBrowserState, sendStep, startAgent, stopAgent, type AgentStarted, type ImageCheck } from "../agent/container";
+import { MODELS_BLOCKED } from "../agent/cos";
 import { cosFetchers } from "../agent/names";
 import type { RunReply, RunStep, WaitingCall } from "../agent/seam";
 import { browserStateKey, deleteUserFile } from "../files";
@@ -321,6 +322,15 @@ export interface Answered {
 }
 
 const describeError = (error: unknown): string => (error instanceof Error ? `${error.name}: ${error.message}` : String(error)).slice(0, 500);
+
+// A failed step's words. A step that failed because every model its task has
+// saved is blocked by the user's settings says only models.cos's own code and
+// the notice: the failure's kind and any wrapper the image's model client put
+// around models.cos's words are dropped, so a run on any image tag reads the same.
+export function stepFailure(words: string): string {
+  const notice = readBlockedNotice(words);
+  return notice ? `${MODELS_BLOCKED}: ${notice.text}.` : words;
+}
 
 export class Run extends DurableObject<RunEnv> {
   private readonly woke: Promise<StorageUpgrade>;
@@ -809,7 +819,7 @@ export class Run extends DurableObject<RunEnv> {
         this.endStep(seq, "finished", reply.text ?? null, prompts);
         await this.finish();
       } else {
-        this.endStep(seq, "failed", `${reply.error.kind}: ${reply.error.message}`, prompts);
+        this.endStep(seq, "failed", stepFailure(`${reply.error.kind}: ${reply.error.message}`), prompts);
         await this.finish();
       }
     } catch (error) {
@@ -836,7 +846,7 @@ export class Run extends DurableObject<RunEnv> {
         reply = done.reply;
         if (reply.outcome === "failed") throw new Error(`${reply.error.kind}: ${reply.error.message}`);
       } catch (error) {
-        const why = describeError(error);
+        const why = stepFailure(describeError(error));
         if (this.held().state === "running") this.park();
         // Every model its task has saved is blocked by the user's settings:
         // the step fails at once, and is not tried again by itself.

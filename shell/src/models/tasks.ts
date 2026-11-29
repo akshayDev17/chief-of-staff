@@ -65,7 +65,8 @@
 // main model's own as `fellBackFrom`, so the caller can say why. A refusal
 // for the user's settings at the provider re-reads their allowed list once
 // (models/account-list.ts); when every model the task has saved is blocked
-// so, the outcome carries `blocked`, the notice the step fails with at once
+// so (refused, or left out of that list, when the outcome is `no_model`
+// with no call made), the outcome carries `blocked`, the notice the step fails with at once
 // ("Both models for <task> are blocked by your OpenRouter settings"), and no
 // other model is tried. Nothing here writes a saved choice but the user's
 // own taps (changeTasks, acceptProposals, useFreeModels).
@@ -518,6 +519,10 @@ export interface NoModel {
   kind: "no_model";
   task: string;
   detail: string;
+  // Every model the task has saved is left out of the user's allowed list
+  // on the provider: blockedSentence, which models.cos answers as its own
+  // models_blocked.
+  blocked?: string;
 }
 
 const choiceOf = (m: Offered, call: TaskCall): ModelChoice => ({
@@ -544,11 +549,9 @@ export async function callTask(db: D1Database, plugins: PluginRegistry, call: Ta
   const route = routeOf(choice, offered);
   if (!route) {
     const blocked = task && saved.every((m) => whyNot(m) === "left_out") ? blockedSentence(task, saved.length, providerName) : undefined;
-    return {
-      kind: "no_model",
-      task: call.task,
-      detail: blocked ? `${blocked}: ${CHOOSE_ANOTHER}` : `no model for this task: the provider no longer offers its model; ${CHOOSE_ANOTHER}`,
-    };
+    return blocked
+      ? { kind: "no_model", task: call.task, detail: `${blocked}: ${CHOOSE_ANOTHER}`, blocked }
+      : { kind: "no_model", task: call.task, detail: `no model for this task: the provider no longer offers its model; ${CHOOSE_ANOTHER}` };
   }
   const { userId, site, company, runId } = call;
   const outcome = await callModel(

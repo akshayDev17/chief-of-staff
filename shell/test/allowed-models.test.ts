@@ -361,13 +361,17 @@ describe("a task's call refused for the user's settings", () => {
     expect(chatSent()).toEqual([smallest[0].model, smallest[1].model]);
   });
 
-  it("both left out of the allowed list: refused at once with the reason, with no call", async () => {
+  it("both left out of the allowed list: refused at once as models_blocked, the same as both refused, with no call", async () => {
     blocked.add(smallest[0].model).add(smallest[1].model);
     await open();
     fetcher.sent.length = 0;
     const res = await ask();
-    expect(res.status).toBe(409);
-    expect(((await res.json()) as { error: { message: string } }).error.message).toContain("Both models for Matching questions are blocked by your OpenRouter settings");
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: unknown }).error).toEqual({
+      type: "models_blocked",
+      code: 403,
+      message: `models_blocked: Both models for Matching questions are blocked by your OpenRouter settings. Choose another model for it on Models › Setup › Model for each task (${TASK_MODELS_PATH}).`,
+    });
     expect(chatSent()).toEqual([]);
   });
 });

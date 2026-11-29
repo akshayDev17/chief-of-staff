@@ -257,6 +257,29 @@ describe("the reply control", () => {
     expect(html).not.toContain("Finished, its last step failed");
   });
 
+  it("gives a blocked step's Detail models.cos's code and the notice alone, whatever the image's model client wrapped them in", async () => {
+    // As an image before agent-side unwrapping reports it, with the code an
+    // older shell answered the left-out case with.
+    const wrapped = "litellm.APIError: APIError: OpenAIException - no_model: Both models for Matching questions are blocked by your OpenRouter settings: choose another on Models › Setup › Model for each task (/chief-of-staff/models/setup/tasks)";
+    const detail = `<td data-l="Detail">models_blocked: Both models for Matching questions are blocked by your OpenRouter settings.</td>`;
+    const first = await startedRun(async () => ({ outcome: "failed", error: { kind: "model_refused", message: wrapped } }));
+    await finished(first.stub);
+    expect(await (await send(`${BASE}?run=${first.runId}`)).text()).toContain(detail);
+    // A delivery that fails so says the same, and its wait's last error too.
+    const { runId, stub } = await startedRun(async (body, run) => {
+      if (body.start) {
+        await openWaitIn(run, { callId: "adk-q", name: "ask_owner", args: { question: "Notice period?" } });
+        return waiting("adk-q");
+      }
+      return { outcome: "failed", error: { kind: "model_refused", message: BLOCKED } };
+    });
+    await parked(stub);
+    await post({ action: "answer", run: runId, call: "adk-q", answer: "one month" });
+    await parked(stub, 2);
+    expect(await (await send(`${BASE}?run=${runId}`)).text()).toContain(detail);
+    expect((await stub.waits())[0]!.lastError).toBe("models_blocked: Both models for Matching questions are blocked by your OpenRouter settings.");
+  });
+
   it("refreshes a run's page while a step is under way", async () => {
     let release_: () => void = () => undefined;
     const held = new Promise<void>((resolve) => (release_ = resolve));
