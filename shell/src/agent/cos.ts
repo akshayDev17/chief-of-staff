@@ -32,7 +32,8 @@
 // R2 under the run's user's own prefix and sealed with that user's own key
 // (src/files.ts), at users/<user>/browser-state/<run>. A browser run's
 // container saves it before it stops to wait and restores it first on every
-// cold resume (src/agent/container.ts):
+// cold resume (src/agent/container.ts), and the run deletes it whenever it
+// ends (src/objects/run.ts finish):
 //   PUT /v1/browser-state  <bytes>  -> 200 {saved: <bytes>} | 400
 //   GET /v1/browser-state           -> 200 <bytes> | 404
 // The bucket is the optional binding FILES: until one is bound (the
@@ -43,7 +44,7 @@ import { WorkerEntrypoint } from "cloudflare:workers";
 import { callTask, taskById } from "../models/tasks";
 import type { PluginRegistry } from "../proxy/plugin";
 import type { CallOutcome } from "../proxy/proxy";
-import { getUserFile, putUserFile, userFileKey, type FileStore } from "../files";
+import { browserStateKey, getUserFile, putUserFile, type FileStore } from "../files";
 import { readProviderPlugins, type ProvidersEnv } from "../providers/index";
 import { importVaultKey } from "../vault";
 import type { Run } from "../objects/run";
@@ -148,7 +149,7 @@ export async function answerFiles(request: Request, props: CosProps, files: () =
   if (!props.user) return refuse(403, "no_user", "this run belongs to no user, so it keeps no files");
   const store = await files();
   if (typeof store === "string") return refuse(503, "no_file_store", store);
-  const key = userFileKey(props.user, "browser-state", props.run);
+  const key = browserStateKey(props.user, props.run);
   if (request.method === "PUT") {
     const bytes = new Uint8Array(await request.arrayBuffer());
     if (!bytes.byteLength || bytes.byteLength > MAX_BROWSER_STATE_BYTES) return refuse(400, "bad_request", `a browser state is 1 to ${MAX_BROWSER_STATE_BYTES} bytes`);

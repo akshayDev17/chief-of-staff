@@ -177,8 +177,28 @@ describe("the reply control", () => {
     expect(html).toContain("ended: the run finished before it was answered");
     const late = await post({ action: "answer", run: runId, call: "adk-q", answer: "one month" });
     expect(late.status).toBe(303);
-    expect(late.headers.get("location")).toContain("said=already");
+    expect(late.headers.get("location")).toContain("said=ended");
+    const latePage = await (await send(late.headers.get("location")!)).text();
+    expect(latePage).toContain("The run finished before this was answered, so the answer changed nothing.");
+    expect(latePage).not.toContain("already answered");
     expect((await stub.waits())[0]).toMatchObject({ state: "ended", result: { status: "run_finished" } });
+  });
+
+  it("shows an answer the run finished before taking as never delivered, with no Deliver again and none due", async () => {
+    const { runId, stub } = await startedRun(async (_body, run) => {
+      await openWaitIn(run, { callId: "adk-q", name: "ask_owner", args: { question: "Notice period?" } });
+      await run.answer("adk-q", { status: "answered", answer: "one month" }, "reply");
+      return { outcome: "failed", error: { kind: "agent_error", message: "the reply was lost" } };
+    });
+    await finished(stub);
+    expect((await stub.waits())[0]).toMatchObject({ state: "answered", deliveredAt: null, nextDeliveryAt: null });
+    const html = await (await send(`${BASE}?run=${runId}`)).text();
+    expect(html).toContain("answered; never delivered: the run finished first");
+    expect(html).not.toContain("delivery due");
+    expect(html).not.toContain("Deliver again");
+    const again = await post({ action: "deliver-again", run: runId, call: "adk-q" });
+    expect(again.status).toBe(400);
+    expect((await stub.waits())[0]!.nextDeliveryAt).toBeNull();
   });
 
   it("refreshes a run's page while a step is under way", async () => {

@@ -42,7 +42,8 @@ switched off.
   (`NO_MCP`): LiteLLM 1.106.2 would otherwise import an optional package
   this image does not install on every call that carries a tool, and fail it.
 - `files.cos`: a browser run's state, one opaque blob per run
-  (`PUT`/`GET /v1/browser-state`), kept sealed under the user's own prefix.
+  (`PUT`/`GET /v1/browser-state`), kept sealed under the user's own prefix
+  until the run ends, when the shell deletes it.
   The shell asks the image to save it (`POST /v1/browser-state/save`) before
   stopping a browser run's container on a waiting call, and to restore it
   (`POST /v1/browser-state/restore`) first on every cold resume; the image

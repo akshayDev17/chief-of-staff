@@ -11,7 +11,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { answerFiles } from "../src/agent/cos";
-import { userFileKey, type FileStore } from "../src/files";
+import { browserStateKey, putUserFile, userFileKey, type FileStore } from "../src/files";
 import { importVaultKey } from "../src/vault";
 import { readCurrentImage } from "../src/agent/images";
 import { NoImageReleased, startAgentRun } from "../src/agent/start-run";
@@ -270,7 +270,7 @@ describe("a run that finishes with a wait still open", () => {
     expect(ended).toMatchObject({ state: "ended", closedBy: "finish", result: { status: "run_finished" }, nextDeliveryAt: null, deliveredAt: null });
     expect((await env.CHIEF.getByName(USER).waitingList(USER)).filter((w) => w.runId === runId)).toEqual([]);
     expect(await stub.answer("adk-e", { status: "answered", answer: "one month" }, "reply")).toMatchObject({ changed: false, wait: { state: "ended" } });
-    expect(await refusal(stub.deliverAgain("adk-e"))).toContain("has no result waiting to be delivered");
+    expect(await refusal(stub.deliverAgain("adk-e"))).toContain("is finished, so nothing more is delivered to it");
     expect(await runInDurableObject(stub, (run: Run) => pollWaitIn(run, "adk-e"))).toMatchObject({ status: 409, body: { error: expect.stringContaining("finished before adk-e was answered") } });
   });
 });
@@ -330,6 +330,26 @@ describe("a step whose object's instance ended during it", () => {
     expect(starts(fake)).toHaveLength(1);
     await fireAlarm(stub, "UPDATE waits SET next_delivery_at = '2026-01-01T00:00:00.000Z'");
     expect((await finished(stub)).steps.at(-1)).toMatchObject({ kind: "resume", outcome: "finished", detail: "one month" });
+  });
+});
+
+describe("a step lost after its result was delivered", () => {
+  it("is recorded lost, but the delivered result is not counted as a failed delivery", async () => {
+    const { stub, begin } = await runWith(asksThenFinishes());
+    await begin();
+    await parked(stub);
+    // As if an instance delivered the result, parked on the next call, and ended before the step was recorded.
+    await runInDurableObject(stub, (_, state) => {
+      const sql = state.storage.sql;
+      sql.exec(
+        "UPDATE waits SET state = 'answered', result = '{\"status\":\"answered\",\"answer\":\"one month\"}', closed_at = '2026-11-29T10:00:00.000Z', closed_by = 'reply', delivered_at = '2026-11-29T10:00:02.000Z', delivered_by = 'resume'",
+      );
+      sql.exec("INSERT INTO run_steps (kind, call_id, image_tag, started_at) VALUES ('resume', 'adk-call-1', ?, '2026-11-29T10:00:01.000Z')", TAG);
+    });
+    await fireAlarm(stub, "SELECT 1");
+    const { steps } = await settle(stub, (r, s) => r.state === "parked" && s.every((x) => x.endedAt));
+    expect(steps.at(-1)).toMatchObject({ kind: "resume", outcome: "failed", detail: "the step was lost: the object's instance ended during it" });
+    expect((await stub.waits())[0]).toMatchObject({ failedDeliveries: 0, lastError: null, nextDeliveryAt: null, deliveredBy: "resume" });
   });
 });
 
@@ -394,6 +414,67 @@ describe("a browser run", () => {
     await stub.answer("adk-call-1", { status: "answered", answer: "one month" }, "reply");
     await finished(stub);
     expect(sequence(fake)).toEqual(["/v1/run", "stop", "/v1/run", "stop"]);
+  });
+});
+
+describe("a run's saved browser state", () => {
+  const sealedStore = async (): Promise<FileStore> => ({ bucket: env.FILES, db: env.DB, vaultKey: await importVaultKey(VAULT_KEY) });
+  const saved = async (userId: string, runId: string) => (await env.FILES.head(browserStateKey(userId, runId))) !== null;
+  const seed = async (userId: string, runId: string) => putUserFile(await sealedStore(), userId, browserStateKey(userId, runId), new Uint8Array(new TextEncoder().encode(`page of ${userId}`)), new Date());
+
+  const endings: Array<[string, Agent, Partial<Parameters<typeof runWith>[1]>, (stub: DurableObjectStub<Run>) => Promise<void>]> = [
+    ["it finishes", () => finishedWith("submitted"), {}, async () => undefined],
+    ["its step fails", () => ({ outcome: "failed", error: { kind: "agent_error", message: "the page broke" } }), {}, async () => undefined],
+    [
+      "it gives up after its wait times out",
+      asksThenFinishes(),
+      {},
+      async (stub) => {
+        await parked(stub);
+        await fireAlarm(stub, "UPDATE waits SET timeout_at = '2026-01-01T00:00:00.000Z'");
+      },
+    ],
+    [
+      "its step was lost",
+      () => finishedWith("never"),
+      { text: undefined },
+      async (stub) => {
+        await runInDurableObject(stub, (_, state) => {
+          state.storage.sql.exec("INSERT INTO run_steps (kind, image_tag, started_at) VALUES ('start', ?, '2026-11-29T10:00:00.000Z')", TAG);
+        });
+        await fireAlarm(stub, "SELECT 1");
+      },
+    ],
+  ];
+
+  it.each(endings)("is deleted when %s, and only that run's own, under its own user", async (_ending, agent, start, drive) => {
+    const runId = crypto.randomUUID();
+    const other = await addUser();
+    const otherRun = crypto.randomUUID();
+    await seed(USER, runId);
+    await seed(other, runId);
+    await seed(USER, otherRun);
+    const browsing: Agent = (body, run, path) => (path.startsWith("/v1/browser-state/") ? {} : agent(body, run, path));
+    const { stub, begin } = await runWith(browsing, { browser: true, ...start }, { runId });
+    await begin();
+    await drive(stub);
+    await finished(stub);
+    expect(await saved(USER, runId)).toBe(false);
+    expect(await saved(other, runId)).toBe(true);
+    expect(await saved(USER, otherRun)).toBe(true);
+  });
+
+  it("with no bucket bound, is deleted from nowhere, and the run still ends and frees its tag", async () => {
+    const runId = crypto.randomUUID();
+    await seed(USER, runId);
+    const { stub, begin } = await runWith(() => finishedWith("submitted"), { browser: true }, { runId });
+    await runInDurableObject(stub, (run: Run) => {
+      Object.assign(run, { env: { ...env, FILES: undefined } });
+    });
+    await begin();
+    expect((await finished(stub)).record.state).toBe("finished");
+    expect(await saved(USER, runId)).toBe(true);
+    expect(await env.DB.prepare("SELECT finished_at FROM agent_runs WHERE run_id = ?").bind(runId).first<{ finished_at: string | null }>()).toMatchObject({ finished_at: expect.any(String) });
   });
 });
 

@@ -357,10 +357,10 @@ export const markDelivered = (sql: SqlStorage, callId: string, by: DeliveredBy, 
 
 // A delivery that failed: tried again after the next retry delay, or, when
 // they are spent, left undelivered with no time set (the reply control's
-// Deliver again sets one).
+// Deliver again sets one). A result already delivered is left as it is.
 export function markDeliveryFailed(sql: SqlStorage, callId: string, error: string, now: Date): WaitRecord | undefined {
   const wait = readWait(sql, callId);
-  if (!wait) return undefined;
+  if (!wait || wait.deliveredAt) return wait;
   const failed = wait.failedDeliveries + 1;
   const delay = DELIVERY_RETRY_SECONDS[failed - 1];
   sql.exec(
@@ -372,6 +372,12 @@ export function markDeliveryFailed(sql: SqlStorage, callId: string, error: strin
   );
   return readWait(sql, callId);
 }
+
+// A finished run's closed records whose results never reached it: no
+// delivery is due any more.
+export const stopDeliveries = (sql: SqlStorage): void => {
+  sql.exec("UPDATE waits SET next_delivery_at = NULL WHERE state != 'open' AND delivered_at IS NULL");
+};
 
 // The reply control's Deliver again, for a record whose retries are spent.
 export function deliverAgain(sql: SqlStorage, callId: string, now: Date): WaitRecord | undefined {

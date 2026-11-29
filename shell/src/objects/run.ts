@@ -49,6 +49,7 @@ import { DurableObject } from "cloudflare:workers";
 import { agentImage, checkAgentImage, NO_BROWSER_SIZE, restoreBrowserState, saveBrowserState, sendStep, startAgent, stopAgent, type AgentStarted, type ImageCheck } from "../agent/container";
 import { cosFetchers } from "../agent/names";
 import type { RunReply, RunStep, WaitingCall } from "../agent/seam";
+import { browserStateKey, deleteUserFile } from "../files";
 import { readMailExpect, type MailExpect } from "../mail/match";
 import { recordContainerStart, recordContainerStop, type OpenContainerRun, type StrandedEnd } from "../meter/container-runs";
 import type { Chief } from "./chief";
@@ -73,6 +74,7 @@ import {
   readWaits,
   recordEffect,
   Refusal,
+  stopDeliveries,
   timedOutResult,
   type ClosedBy,
   type EffectRecord,
@@ -276,6 +278,9 @@ export interface RunEnv {
   DB: D1Database;
   // The run's user's Chief, which lists what the user's runs wait on.
   CHIEF: DurableObjectNamespace<Chief>;
+  // The users' files, where a browser run's state is kept (files.cos): not
+  // bound until the account has a bucket.
+  FILES?: R2Bucket;
 }
 
 // A wait's shortest timeout: long enough for a reply control's test.
@@ -445,19 +450,28 @@ export class Run extends DurableObject<RunEnv> {
     return this.move("running", at);
   }
 
-  // Finishes the run and, in the same turn, ends its open waits, so nothing
-  // can answer them after; then marks its tag free in D1 and takes the ended
-  // waits off the user's list. A D1 failure leaves the tag kept: the safe side.
+  // Finishes the run, however it ends, and, in the same turn, ends its open
+  // waits, so nothing can answer them after, and drops the deliveries still
+  // due, which no step will take; then marks its tag free in D1, deletes its
+  // saved browser state from the user's files (when a bucket is bound), and
+  // takes the ended waits off the user's list. A D1 failure leaves the tag
+  // kept, the safe side; a failed delete is logged, and the run still ends.
   async finish(at: Date = new Date()): Promise<RunRecord> {
     const record = this.move("finished", at);
     const ended = this.waits()
       .filter((w) => w.state === "open")
       .filter((w) => closeWait(this.ctx.storage.sql, w.callId, { status: "run_finished" }, "finish", at))
       .map((w) => w.callId);
+    stopDeliveries(this.ctx.storage.sql);
     try {
       await this.env.DB.prepare("UPDATE agent_runs SET finished_at = ? WHERE run_id = ? AND finished_at IS NULL").bind(at.toISOString(), record.runId).run();
     } catch (error) {
       console.error(`run ${record.runId}: finished, but its tag was not marked free: ${describeError(error)}`);
+    }
+    if (this.env.FILES) {
+      await deleteUserFile(this.env.FILES, record.userId, browserStateKey(record.userId, record.runId)).catch((error) =>
+        console.error(`run ${record.runId}: finished, but its browser state was not deleted: ${describeError(error)}`),
+      );
     }
     for (const callId of ended) await this.unlist(callId);
     await this.ctx.storage.deleteAlarm();
@@ -569,6 +583,8 @@ export class Run extends DurableObject<RunEnv> {
   // The reply control's Deliver again, for a closed record whose automatic
   // retries are spent.
   async deliverAgain(callId: string, at: Date = new Date()): Promise<WaitRecord> {
+    const row = this.held();
+    if (row.state === "finished") throw new Error(`run ${row.run_id} is finished, so nothing more is delivered to it`);
     const wait = deliverAgain(this.ctx.storage.sql, callId, at);
     if (!wait) throw new Error(`wait ${callId} has no result waiting to be delivered`);
     await this.scheduleNext();

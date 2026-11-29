@@ -157,7 +157,7 @@ async function answerRun(env: ReplyControlEnv, userId: string, form: FormData): 
   const wait = (await stub.waits()).find((w) => w.callId === callId);
   if (!wait || wait.name !== "ask_owner") throw new Refused("That is not one of this run's questions.");
   const answered = await stub.answer(callId, { status: "answered", answer }, "reply");
-  return { runId, said: answered.changed ? "answered" : "already" };
+  return { runId, said: answered.changed ? "answered" : answered.wait.state === "ended" ? "ended" : "already" };
 }
 
 async function deliverRunAgain(env: ReplyControlEnv, userId: string, form: FormData): Promise<string> {
@@ -221,11 +221,12 @@ function waitSummary(w: WaitRecord): string {
   return esc(w.name);
 }
 
-function waitState(w: WaitRecord): string {
+function waitState(w: WaitRecord, runFinished: boolean): string {
   if (w.state === "open") return w.holdUntil && Date.parse(w.holdUntil) > Date.now() ? "open, the container held for an answer" : "open";
   if (w.state === "ended") return "ended: the run finished before it was answered";
   const closed = w.closedBy === "timeout" ? "timed out" : w.closedBy === "mail" ? "answered by mail" : "answered";
   if (w.deliveredAt) return `${closed}; delivered ${w.deliveredBy === "live" ? "to the live container" : "in a new container"}`;
+  if (runFinished) return `${closed}; never delivered: the run finished first`;
   if (w.nextDeliveryAt) return `${closed}; delivery due ${when(w.nextDeliveryAt)}${w.failedDeliveries ? ` (${w.failedDeliveries} failed)` : ""}`;
   return `${closed}; delivery failed ${w.failedDeliveries} times`;
 }
@@ -271,6 +272,7 @@ const SAID: Record<string, string> = {
   started: "Started. Its first step runs in a container now; this page refreshes until it parks or finishes.",
   answered: "Answered. The run takes it in a new container on its own image tag; this page refreshes until it does.",
   already: "That question was already answered, so this answer changed nothing.",
+  ended: "The run finished before this was answered, so the answer changed nothing.",
   again: "Delivering again now.",
 };
 
@@ -331,7 +333,7 @@ function waitingOn(record: RunRecord | null, waits: WaitRecord[]): string {
   const open = waits.find((w) => w.state === "open");
   if (open) return waitSummary(open);
   const undelivered = waits.find((w) => w.state !== "open" && !w.deliveredAt);
-  if (record?.state === "parked" && undelivered) return `${esc(undelivered.name)}: ${waitState(undelivered)}`;
+  if (record?.state === "parked" && undelivered) return `${esc(undelivered.name)}: ${waitState(undelivered, false)}`;
   return "–";
 }
 
@@ -378,7 +380,7 @@ function renderRun(view: RunView, addresses: string[]): string {
     })
     .join("");
   const stuck = waits
-    .filter((w) => w.state !== "open" && w.state !== "ended" && !w.deliveredAt && !w.nextDeliveryAt)
+    .filter((w) => record.state !== "finished" && w.state !== "open" && w.state !== "ended" && !w.deliveredAt && !w.nextDeliveryAt)
     .map(
       (w) =>
         `${banner(`Delivering ${esc(w.name)}'s result failed ${w.failedDeliveries} times: ${esc(w.lastError ?? "")}`, "warn", "alert")}<form method="post"><input type="hidden" name="action" value="deliver-again"><input type="hidden" name="run" value="${esc(runId)}"><input type="hidden" name="call" value="${esc(w.callId)}"><button type="submit" class="btn">Deliver again</button></form>`,
@@ -389,7 +391,7 @@ function renderRun(view: RunView, addresses: string[]): string {
   const waitRows = waits
     .map(
       (w) =>
-        `<tr><td data-l="Tool" class="mono nowrap">${esc(w.name)}</td><td data-l="What">${waitSummary(w)}</td><td data-l="Opened">${when(w.openedAt)}</td><td data-l="Gives up">${when(w.timeoutAt)}, then ${nextStep(w.nextStep)}</td><td data-l="State">${waitState(w)}</td><td data-l="Result">${result(w.result)}</td></tr>`,
+        `<tr><td data-l="Tool" class="mono nowrap">${esc(w.name)}</td><td data-l="What">${waitSummary(w)}</td><td data-l="Opened">${when(w.openedAt)}</td><td data-l="Gives up">${when(w.timeoutAt)}, then ${nextStep(w.nextStep)}</td><td data-l="State">${waitState(w, record.state === "finished")}</td><td data-l="Result">${result(w.result)}</td></tr>`,
     )
     .join("");
   const stepRows = steps
@@ -460,8 +462,9 @@ export async function handleReplyControl(request: Request, env: ReplyControlEnv,
       await ownRun(env, userId, runId);
       const view = await readRunView(env, userId, runId);
       // "Started" and "Answered" say what is under way, and go once it is
-      // done; "already" stays, since it is about the answer just sent.
-      const notice = SAID[said] && (said === "already" || underWay(view)) ? banner(SAID[said]!, said === "already" ? "warn" : "ok") : "";
+      // done; "already" and "ended" stay, since they are about the answer just sent.
+      const aboutAnswer = said === "already" || said === "ended";
+      const notice = SAID[said] && (aboutAnswer || underWay(view)) ? banner(SAID[said]!, aboutAnswer ? "warn" : "ok") : "";
       return html(page("Run", `${notice}${renderRun(view, await readAddresses(env.DB, userId))}`, underWay(view)));
     } catch (error) {
       if (!(error instanceof Refused)) throw error;

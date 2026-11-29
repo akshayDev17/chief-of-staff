@@ -141,7 +141,10 @@ container's long poll (`deliveredBy: "live"`). Whichever takes it marks it
 delivered in one write; a late poll of a result that went to a resume is
 refused. A record still open when its run finishes is closed in the same turn,
 `ended` with `{"status": "run_finished"}`, and delivered never: nothing
-answers it after, and the reply control shows no question for it.
+answers it after, and the reply control shows no question for it. A record
+closed but not yet delivered when its run finishes is never delivered
+either: its delivery is dropped in the same turn, and the reply control shows
+it as never delivered, with no Deliver again.
 
 **The alarm takes every step**, so nothing waits on a caller: a queued start,
 a timeout (closing the record with `{"status": "timed_out", "next_step"}`),
@@ -165,6 +168,11 @@ container restore it first, before the step is sent (`src/agent/container.ts`
 blob per run under the user's own R2 prefix, sealed with the user's key
 (`users/<user>/browser-state/<run>`, `src/files.ts`), in the bucket bound as
 FILES; until the account has one, files.cos refuses with a plain reason.
+The saved state lives only as long as its run: whenever the run ends
+(finished, failed, given up after a timeout, or lost), `Run.finish`, the path
+that frees its tag, deletes it, and only that run's own blob under its own
+user's prefix. With no bucket bound, ending a run deletes nothing and still
+ends it.
 Reopening the form, restoring that state in Chrome and refilling it from the
 saved answers are the image's, with Chrome (T27), proven on real forms in
 M12 steps 6 and 7 and M13 steps 10 and 11; effect keys still guard submit.
