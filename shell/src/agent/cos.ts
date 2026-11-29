@@ -28,7 +28,11 @@
 // place when the stream ends, or when the container closes it, which also
 // stops the call at OpenRouter (src/proxy/README.md, T118). A refusal
 // models.cos makes itself (refusedByModelsCos) writes no row; a refusal
-// from OpenRouter writes one and passes OpenRouter's own error through.
+// from OpenRouter writes one and passes OpenRouter's own error through,
+// except where it refused every model the task has saved for the user's
+// settings there: that reply is models.cos's own `models_blocked` (403),
+// saying "Both models for <task> are blocked by your OpenRouter settings",
+// which the step fails with at once (src/objects/run.ts).
 //
 // sessions.cos: the run's ADK session, and its waiting records and effect
 // keys, kept and served by its own `Run` object (`Run.sessions`;
@@ -51,6 +55,7 @@
 
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { callTask, taskById } from "../models/tasks";
+import { TASK_MODELS_PATH } from "../paths";
 import type { PluginRegistry } from "../proxy/plugin";
 import type { CallOutcome, Refusal } from "../proxy/proxy";
 import { browserStateKey, getUserFile, putUserFile, type FileStore } from "../files";
@@ -107,7 +112,16 @@ const REQUEST_REFUSALS: readonly string[] = ["not_found", "no_user", "bad_reques
 export const refusedByModelsCos = (type: string | undefined): boolean =>
   type !== undefined && (Object.hasOwn(REFUSAL_STATUS, type) || REQUEST_REFUSALS.includes(type));
 
-export function modelsReply(outcome: CallOutcome | { kind: "no_model"; detail: string }): Response {
+// Every model a task has saved is blocked by the user's settings at the
+// provider, and the provider refused them (models/tasks.ts callTask): the
+// step stops at once with the reason (the owner, 2026-11-29). OpenRouter's
+// own errors stay in the ledger rows; the image never retries a call.
+export const MODELS_BLOCKED = "models_blocked";
+
+export function modelsReply(outcome: (CallOutcome & { blocked?: string }) | { kind: "no_model"; detail: string }): Response {
+  if (outcome.kind !== "no_model" && outcome.blocked) {
+    return refuse(403, MODELS_BLOCKED, `${MODELS_BLOCKED}: ${outcome.blocked}. Choose another model for it on Models › Setup › Model for each task (${TASK_MODELS_PATH}).`);
+  }
   switch (outcome.kind) {
     case "answered":
       return json(outcome.body, outcome.status);

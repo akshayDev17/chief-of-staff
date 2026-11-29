@@ -6,7 +6,7 @@ import { readAccountLive, readReadyModels, readTable, rowState } from "../src/mo
 import { parsePriceCap, savePriceCap } from "../src/models/price-caps";
 import { renderPickerPage, handleTaskModels, type PickerPageInput } from "../src/models/picker-page";
 import { readModelNames, readToReady } from "../src/models/picker-data";
-import { acceptProposals, callTask, changeTasks, offeredFor, proposeRoute, readTaskRoutes, routeTask, taskById, TASKS, useFreeModels, type Offered } from "../src/models/tasks";
+import { acceptProposals, callTask, changeTasks, offeredFor, proposeRoute, readTaskRoutes, routeKey, routeTask, taskById, TASKS, useFreeModels, type Offered } from "../src/models/tasks";
 import { TASK_MODELS_PATH } from "../src/paths";
 import { barLabel, modelParts, nextStep, stripCounts, type ModelsTableInput } from "../src/providers/models-table";
 import { setBudget } from "../src/proxy/budgets";
@@ -40,10 +40,16 @@ const ready = async () => (await readReadyModels(env.DB, plugins(), userId)).map
 const stateOf = async (model: string) => (await readTable(env.DB, plugins(), userId, "openrouter")).rows.find((r) => r.model === model)?.state;
 // The row's mark: its latest call on the current key, passed or failed.
 const markOf = async (model: string) => (await readTable(env.DB, plugins(), userId, "openrouter")).rows.find((r) => r.model === model)?.latest?.state;
-const accountList = (models: string[]) =>
-  env.DB.prepare("INSERT INTO provider_model_lists (user_id, provider, read_at, models) VALUES (?, 'openrouter', ?, ?) ON CONFLICT (user_id, provider) DO UPDATE SET models = excluded.models")
+// Each pending proposal as Model for each task shows it, as Accept all sends it back.
+const shownNow = async () =>
+  new Map((await readTaskRoutes(env.DB, plugins(), userId)).routes.filter((r) => r.pending && r.proposal).map((r) => [r.task.id, routeKey(r.proposal!)] as const));
+// The account's allowed list, as last read and as OpenRouter answers it now.
+const accountList = (models: string[]) => {
+  plugin.allowed = models;
+  return env.DB.prepare("INSERT INTO provider_model_lists (user_id, provider, read_at, models) VALUES (?, 'openrouter', ?, ?) ON CONFLICT (user_id, provider) DO UPDATE SET models = excluded.models")
     .bind(userId, NOW.toISOString(), JSON.stringify(models))
     .run();
+};
 const latestCount = async () => (await env.DB.prepare("SELECT count(*) AS n FROM model_latest_tests").first<{ n: number }>())!.n;
 
 // A free model beside the seeded paid ones.
@@ -409,7 +415,7 @@ describe("the model for each task", () => {
     const change = (task: string, main: string, fallback = "") => ({ task, main: main && or(main), fallback: fallback && or(fallback) });
     const save = (...changes: Array<ReturnType<typeof change>>) => changeTasks(env.DB, plugins(), userId, changes, NOW);
     expect(await save(change("match", "test-luna", "test-luna"))).toEqual({ task: "match", problem: "same_model" });
-    expect(await save(change("score", "test-mid2"))).toEqual({ task: "score", problem: "not_your_model" });
+    expect(await save(change("score", "test-mid2"))).toEqual({ task: "score", problem: "blocked", model: { provider: "openrouter", model: "test-mid2" } });
     expect(await save(change("score", "test-sonnet"))).toEqual({ task: "score", problem: "wrong_strength" });
     expect(await save(change("score", "test-mid", "test-luna"))).toEqual({ task: "score", problem: "wrong_strength" });
     expect(await save(change("match", ""))).toEqual({ task: "match", problem: "no_main" });
@@ -444,7 +450,7 @@ describe("the model for each task", () => {
 
   it("accepts every proposal with one tap, only where the task's own strength has models", async () => {
     const smallest = TASKS.filter((t) => t.tier === "Smallest").length;
-    expect(await acceptProposals(env.DB, plugins(), userId, NOW)).toBe(smallest);
+    expect(await acceptProposals(env.DB, plugins(), userId, NOW, await shownNow())).toEqual({ accepted: smallest, skipped: [] });
     const { routes } = await readTaskRoutes(env.DB, plugins(), userId);
     expect(routes.find((r) => r.task.id === "match")?.current).toMatchObject({ main: { model: "test-luna" }, fallback: { model: "test-mini" }, setHow: "accepted" });
     expect(routes.find((r) => r.task.id === "score")).toMatchObject({ proposal: undefined, pending: false });
@@ -465,7 +471,7 @@ describe("the model for each task", () => {
     }
     await savePriceCap(env.DB, userId, "openrouter", "openrouter/auto", { input: 0.01, output: 0.01 }, NOW);
     expect(offeredFor(taskById("match")!, (await readTaskRoutes(env.DB, plugins(), userId)).offered)[0]?.model).toBe("openrouter/auto");
-    await acceptProposals(env.DB, plugins(), userId, NOW);
+    await acceptProposals(env.DB, plugins(), userId, NOW, await shownNow());
     const saved = await env.DB.prepare("SELECT main_model, fallback_model FROM task_routes WHERE user_id = ?").bind(userId).all<{ main_model: string; fallback_model: string | null }>();
     expect(saved.results.length).toBeGreaterThan(0);
     expect(saved.results.flatMap((r) => [r.main_model, r.fallback_model])).not.toContain("openrouter/auto");
@@ -499,7 +505,12 @@ describe("the model for each task", () => {
     const says = (task: string) => rowOf(html, task).match(/<div class="t-note">([\s\S]*?)<button type="submit"/)![1]!;
     const on = (text: string, fix: string) => `<p class="t-says"><span data-about="main">${text} Runs on its fallback for now.</span></p><span class="t-act" data-about="main">${fix}</span>`;
     expect(says("match")).toBe(on("test-luna is no longer on OpenRouter&#39;s list.", `<a class="btn small" href="#main-match" data-open="main-match">Choose another</a>`));
-    expect(says("extract")).toBe(on("Test Sonnet is left out by your OpenRouter settings.", `<a class="btn small ext" href="https://example.com/privacy" target="_blank" rel="noopener noreferrer">Privacy settings</a>`));
+    expect(says("extract")).toBe(
+      on(
+        "Test Sonnet is blocked by your OpenRouter settings.",
+        `<a class="btn small" href="#main-extract" data-open="main-extract">Choose another</a> <a class="ext t-set" href="https://example.com/privacy" target="_blank" rel="noopener noreferrer">Privacy settings</a>`,
+      ),
+    );
     expect(says("linkedin_message")).toBe(on("Auto router needs a price cap.", `<a class="btn small" href="/chief-of-staff/models/setup/providers?provider=openrouter&amp;cap=openrouter%2Fauto#m-openrouter-auto">Set its price cap</a>`));
     expect(says("score")).toContain("Test No Price is no longer offered.");
     expect(says("fill_form")).toContain("Test Toolless lists no tool use.");
@@ -515,8 +526,10 @@ describe("the model for each task", () => {
     expect(routes[0]).toMatchObject({ current: { main: { model: "test-luna" }, fallback: undefined }, fallbackGone: { model: "test-mini", why: "left_out" } });
     expect(await routeTask(env.DB, plugins(), userId, "match")).toEqual({ main: expect.objectContaining({ model: "test-luna" }) });
     const html = await page({ accountSettings: () => SETTINGS });
-    expect(rowOf(html, "match")).toContain('<span class="ov-id">test-mini</span><span class="pill bad">Not offered</span>');
-    expect(rowOf(html, "match")).toContain('<span data-about="fallback">Its fallback Test Mini is left out by your OpenRouter settings.</span></p><span class="t-act" data-about="fallback"><a class="btn small ext" href="https://example.com/privacy"');
+    expect(rowOf(html, "match")).toContain('<span class="ov-id">test-mini</span><span class="pill bad">Blocked</span>');
+    expect(rowOf(html, "match")).toContain(
+      '<span data-about="fallback">Its fallback Test Mini is blocked by your OpenRouter settings.</span></p><span class="t-act" data-about="fallback"><a class="btn small" href="#fallback-match" data-open="fallback-match">Choose another</a> <a class="ext t-set" href="https://example.com/privacy"',
+    );
   });
 
   it("says in a strength's rows when it has no Ready model, with Add credits where its paid models need credit", async () => {
@@ -598,7 +611,8 @@ describe("the model for each task", () => {
     }
     expect(await saved()).toEqual([]);
     // Matching questions is proposed test-luna with test-mini; the user chose test-mini alone.
-    const res = await post("accept", [["task", "match"], ["main.match", or("test-mini")], ["fallback.match", ""]], true);
+    const proposed = [...(await shownNow())].map(([task, key]): [string, string] => [`proposed.${task}`, key]);
+    const res = await post("accept", [["task", "match"], ["main.match", or("test-mini")], ["fallback.match", ""], ...proposed], true);
     expect(res.status).toBe(200);
     expect(((await res.json()) as { main: string }).main).toContain("Saved: Matching questions. Accepted: 2 tasks use their proposed models.");
     expect(await saved()).toEqual([

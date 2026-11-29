@@ -12,9 +12,12 @@
 //   sends every changed row in one request, asking for JSON; the answer is the
 //   page's <main>, swapped in place with the scroll kept and what it says shown
 //   in the bar for a few seconds, or a problem shown in the bar with the
-//   choices kept.
+//   choices kept. A problem that says a check could not be made comes with
+//   Try again, which sends the same request again in place.
 // - Accept all, Use my free models and Ask Admin for help (forms marked
-//   data-fetch, with no fields of their own) are sent in place the same way.
+//   data-fetch; Accept all's own fields are the proposals its rows show) are
+//   sent in place the same way. A problem that names a model the user's
+//   settings on the provider block comes with the link to those settings.
 //   The two taps (data-rows) carry the changed rows, which are saved as
 //   chosen in the same request, so the answer never drops a choice (a tap
 //   leaves those rows as chosen). Help carries none and saves nothing: its
@@ -100,14 +103,39 @@ export const PICKER_SCRIPT = String.raw`
     bar();
   }
   function dirtyRows() { return main.querySelectorAll(".task[data-dirty]"); }
-  function bar(problem) {
+  // A problem's words, then the page that fixes it (the provider's settings),
+  // opening in a new tab, or Try again, which sends the refused request again.
+  function put(el, problem, link, again) {
+    el.textContent = problem || "";
+    if (!problem) return;
+    if (link && /^https:/.test(link.href)) {
+      var a = document.createElement("a");
+      a.className = "ext";
+      a.href = link.href;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = link.label;
+      el.appendChild(document.createTextNode(" "));
+      el.appendChild(a);
+    }
+    if (again) {
+      var t = document.createElement("button");
+      t.type = "button";
+      t.className = "btn small";
+      t.textContent = "Try again";
+      t.addEventListener("click", again);
+      el.appendChild(document.createTextNode(" "));
+      el.appendChild(t);
+    }
+  }
+  function bar(problem, link, again) {
     var b = $("savebar");
     if (!b) return;
     var n = dirtyRows().length;
     b.removeAttribute("data-done");
     b.hidden = n === 0;
     b.querySelector(".sb-n").textContent = n === 1 ? "1 task changed" : n + " tasks changed";
-    b.querySelector(".sb-err").textContent = problem || "";
+    put(b.querySelector(".sb-err"), problem, link, again);
     // One solid blue button: Save while a row is changed.
     each(main.querySelectorAll(".btn.primary:not([data-save]), .btn[data-was-primary]"), function (x) {
       if (n) { x.classList.remove("primary"); x.setAttribute("data-was-primary", ""); }
@@ -193,11 +221,11 @@ export const PICKER_SCRIPT = String.raw`
       setTimeout(function () { if (bar.hasAttribute("data-done")) bar.hidden = true; }, 4000);
     }
   }
-  function say(text, cls, role) {
+  function say(text, cls, role, link, again) {
     var banner = main.querySelector('[data-part="banner"]');
     if (!banner) return;
     banner.innerHTML = '<div class="banner ' + cls + '" role="' + role + '" tabindex="-1"></div>';
-    banner.firstChild.textContent = text;
+    put(banner.firstChild, text, link, again);
     banner.firstChild.focus({ preventScroll: true });
   }
   function send(action, body, answered) {
@@ -209,7 +237,7 @@ export const PICKER_SCRIPT = String.raw`
       .then(function (j) {
         if (j.main) swap(j.main);
         else if (j.said) { say(j.said, "ok", "status"); answered(); }
-        else answered(j.problem || "Couldn't save. Try again.");
+        else answered(j.problem || "Couldn't save. Try again.", j.link, j.retry === true);
       })
       .catch(function () { answered("Couldn't reach the app. Try again."); })
       .then(function () { busy = false; main.removeAttribute("aria-busy"); });
@@ -228,9 +256,9 @@ export const PICKER_SCRIPT = String.raw`
     if (!dirtyRows().length) return;
     var body = changedRows();
     var btn = main.querySelector("[data-save]");
-    var sent = send(main.querySelector(".task-f").getAttribute("action"), body, function (problem) {
+    var sent = send(main.querySelector(".task-f").getAttribute("action"), body, function (problem, link, retry) {
       if (btn) { btn.disabled = false; btn.textContent = "Save"; }
-      bar(problem);
+      bar(problem, link, retry ? save : undefined);
     });
     if (sent && btn) { btn.disabled = true; btn.textContent = "Saving…"; }
   }
@@ -299,20 +327,27 @@ export const PICKER_SCRIPT = String.raw`
     else if (e.key === "Escape") { e.preventDefault(); closePick(true); }
     else if (e.key === "Tab") closePick(false);
   });
+  function submitForm(f) {
+    var b = f.querySelector('button[type="submit"]');
+    var rows = f.hasAttribute("data-rows");
+    var body = rows ? changedRows() : new FormData();
+    // The form's own fields: Accept all's proposals, as their rows show them.
+    each(f.querySelectorAll('input[type="hidden"]'), function (h) { body.append(h.name, h.value); });
+    var sent = send(f.getAttribute("action"), body, function (problem, link, retry) {
+      if (b) b.disabled = false;
+      if (!problem) return;
+      var again = retry ? function () { submitForm(f); } : undefined;
+      // A refused change shows in the bar, beside the rows it is about.
+      if (rows && dirtyRows().length) bar(problem, link, again);
+      else say(problem, "warn", "alert", link, again);
+    });
+    if (sent && b) b.disabled = true;
+  }
   document.addEventListener("submit", function (e) {
     var f = e.target;
     if (!main.contains(f) || !f.hasAttribute("data-fetch")) return;
     e.preventDefault();
-    var b = f.querySelector('button[type="submit"]');
-    var rows = f.hasAttribute("data-rows");
-    var sent = send(f.getAttribute("action"), rows ? changedRows() : new FormData(), function (problem) {
-      if (b) b.disabled = false;
-      if (!problem) return;
-      // A refused change shows in the bar, beside the rows it is about.
-      if (rows && dirtyRows().length) bar(problem);
-      else say(problem, "warn", "alert");
-    });
-    if (sent && b) b.disabled = true;
+    submitForm(f);
   });
   window.addEventListener("beforeunload", function (e) { if (dirtyRows().length) { e.preventDefault(); e.returnValue = ""; } });
 

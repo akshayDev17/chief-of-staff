@@ -40,7 +40,10 @@
 // A step that fails: a start ends the run (finished, its step failed), since
 // what it did is unknown; a delivery leaves the run parked and tries again
 // (waits.ts DELIVERY_RETRY_SECONDS), then waits for the reply control's
-// Deliver again. The container is stopped when every step ends, whatever
+// Deliver again. A delivery that failed because every model its task has
+// saved is blocked by the user's settings (models.cos models_blocked;
+// models/tasks.ts readBlockedNotice) is not tried again by itself: it waits
+// for Deliver again once the user chooses another model. The container is stopped when every step ends, whatever
 // happened. A step whose instance ended during it (the alarm's wall time ran
 // out, or the instance was evicted) is found still open by the next alarm
 // and counted as failed the same way: a lost delivery is a failed delivery,
@@ -52,6 +55,7 @@ import { cosFetchers } from "../agent/names";
 import type { RunReply, RunStep, WaitingCall } from "../agent/seam";
 import { browserStateKey, deleteUserFile } from "../files";
 import { readMailExpect, type MailExpect } from "../mail/match";
+import { readBlockedNotice } from "../models/tasks";
 import { recordContainerStart, recordContainerStop, type OpenContainerRun, type StrandedEnd } from "../meter/container-runs";
 import type { Chief } from "./chief";
 import { handleSessionRequest } from "./sessions";
@@ -834,7 +838,9 @@ export class Run extends DurableObject<RunEnv> {
       } catch (error) {
         const why = describeError(error);
         if (this.held().state === "running") this.park();
-        markDeliveryFailed(this.ctx.storage.sql, wait.callId, why, new Date());
+        // Every model its task has saved is blocked by the user's settings:
+        // the step fails at once, and is not tried again by itself.
+        markDeliveryFailed(this.ctx.storage.sql, wait.callId, why, new Date(), !readBlockedNotice(why));
         this.endStep(seq, "failed", why, prompts);
         return;
       }

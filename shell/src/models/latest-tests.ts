@@ -12,7 +12,7 @@
 // makes a new key) was made on an earlier key, whose account may have other
 // settings, so it marks nothing.
 
-import type { Link } from "../proxy/plugin";
+import type { Link, ProviderPlugin } from "../proxy/plugin";
 import type { TestRefusal, TestResult } from "./test-model";
 
 // What a call showed, as stored (model_latest_tests): the passed test call
@@ -60,6 +60,30 @@ export function latestTestWrite(
        WHERE excluded.tested_at >= model_latest_tests.tested_at`,
     )
     .bind(userId, provider, model, state, JSON.stringify(record), testedAt.toISOString());
+}
+
+// Whether a refusal (its plain `reason` and the provider's own `message`) says
+// the user's own settings on the provider block `model`. A router's `no_fit`
+// may be its price cap instead, so it is not one; a `no_permission` is one only
+// when the provider's words name those settings, since it also covers a
+// refusal of the request itself (moderation), which no setting changes.
+export function blockedBySettings(plugin: ProviderPlugin, model: string, reason: string | undefined, message: string | undefined): boolean {
+  if (plugin.connect.isRouter?.(model)) return false;
+  if (reason === "no_fit") return true;
+  return reason === "no_permission" && message !== undefined && plugin.connect.namesSettings?.(message) === true;
+}
+
+// `models`, which the account's allowed list includes again: a refusal of
+// theirs for the user's settings is taken back, since those settings now
+// allow them, so no row says they are blocked.
+export async function forgetSettingsRefusals(db: D1Database, userId: string, plugin: ProviderPlugin, models: readonly string[]): Promise<void> {
+  if (!models.length) return;
+  const latest = await readLatestTests(db, userId, plugin.provider);
+  const gone = models.filter((m) => {
+    const t = latest.get(m);
+    return t?.state === "failed" && blockedBySettings(plugin, m, t.result.reason, t.result.reply?.message);
+  });
+  if (gone.length) await db.batch(gone.map((m) => db.prepare("DELETE FROM model_latest_tests WHERE user_id = ? AND provider = ? AND model = ? AND state = 'failed'").bind(userId, plugin.provider, m)));
 }
 
 interface LatestRecord {

@@ -3,18 +3,22 @@
 // settings would refuse"). Read with the user's own key from OpenRouter's
 // /models/user, which honours the account's provider preferences, privacy
 // settings and guardrails, back from the provider's consent page
-// (providers/check.ts) and on Refresh model list.
+// (providers/check.ts), on Refresh model list, each time Model for each task
+// opens or saves (readAllowedLive), and once after a task's call the provider
+// refused because of those settings (models/tasks.ts callTask).
 // The model list still shows every model OpenRouter lists; one the account
 // leaves out cannot be chosen, and says why.
 //
 //   readAccountList(db, userId, provider) -> AccountList | undefined
 //   refreshAccountList(db, plugins, userId, provider, now) -> AccountList | { problem }
+//   readAllowedLive(db, plugins, userId, now) -> the provider whose list was not read | undefined
 //   saveAccountList(db, userId, provider, ids, now)   what a read returned
 //   deleteAccountList(db, userId, provider)   on Disconnect
 
-import type { Provider } from "../prices/types";
+import { PROVIDERS, type Provider } from "../prices/types";
 import { readConnection } from "../proxy/connections";
 import { ProviderRefusal, type PluginRegistry } from "../proxy/plugin";
+import { forgetSettingsRefusals } from "./latest-tests";
 
 export interface AccountList {
   readAt: string;
@@ -47,7 +51,25 @@ export async function refreshAccountList(
     const short = plugin.connect.guide.short;
     return { problem: `Showing ${short}'s public list.`, details: `${short} did not give your account's model list${said}; the list below is its public one.` };
   }
-  return saveAccountList(db, userId, provider, ids, now);
+  const before = await readAccountList(db, userId, provider);
+  const list = await saveAccountList(db, userId, provider, ids, now);
+  // A model the settings allow again is no longer marked blocked by them.
+  if (before) await forgetSettingsRefusals(db, userId, plugin, ids.filter((id) => !before.models.has(id)));
+  return list;
+}
+
+// The allowed lists of every provider the user is connected to, read live
+// now: once when Model for each task opens, and once before its Save, Accept
+// all or free tap writes a choice, never on a timer (the owner, 2026-11-29).
+// Returns the first provider whose list could not be read, where one could
+// not; that list stays as it was last read.
+export async function readAllowedLive(db: D1Database, plugins: PluginRegistry, userId: string, now: Date): Promise<Provider | undefined> {
+  const connected = await Promise.all(
+    PROVIDERS.filter((p) => plugins[p]).map(async (p) => ((await readConnection(db, userId, p)) ? p : undefined)),
+  );
+  const providers = connected.filter((p): p is Provider => p !== undefined);
+  const reads = await Promise.all(providers.map((p) => refreshAccountList(db, plugins, userId, p, now)));
+  return providers.find((_, i) => "problem" in reads[i]!);
 }
 
 export async function saveAccountList(db: D1Database, userId: string, provider: Provider, ids: readonly string[], now: Date): Promise<AccountList> {

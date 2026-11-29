@@ -75,11 +75,15 @@ are left out, each kind counted under "About this list": `~` aliases,
 images or video, give no text, or list no price, and models that list no
 tool use. The public list needs no key and is the same for every account.
 The user's own account can allow fewer: OpenRouter's `/api/v1/models/user`,
-read with the user's key after Connect, on Refresh model list and on Check
-again (`account-list.ts`), "filtered by user provider preferences, privacy
-settings, and guardrails". A model the account leaves out stays in the table
-in Needs a step, with one action on its row: a link to the account's
-settings on OpenRouter, then Check again.
+read with the user's key after Connect, on Refresh model list, on Check
+again, each time Model for each task opens and before its Save, Accept all
+or free tap writes a choice, and once after a task's call OpenRouter refused
+for the user's settings (`account-list.ts`; never on a timer, the owner,
+2026-11-29), "filtered by user provider preferences, privacy settings, and
+guardrails". A model the list includes again loses a settings refusal's
+mark (`latest-tests.ts` `forgetSettingsRefusals`). A model the account
+leaves out stays in the table in Needs a step, with one action on its row:
+a link to the account's settings on OpenRouter, then Check again.
 
 **One table**, nothing to type but the search. Search matches any part of a
 model's name, maker or ID. The Maker filter has its own find box and chips.
@@ -188,6 +192,28 @@ or none, and the tap leaves them as chosen. Ask Admin for help saves
 nothing: in place, its answer shows in the banner only, and the changed
 rows stay as they are, still to save.
 
+**A model the user's OpenRouter settings block** (T119; the owner,
+2026-11-29). Opening the page reads the account's allowed list once, live and
+server side, before it renders, as the credit figure is read; one that cannot
+be read keeps the last list. Save, Accept all and the free tap read it again
+right then: a choice naming a model it leaves out is not saved, even one a
+role already names, and the bar (or banner) says which model and why, with a
+link to the OpenRouter settings; a list that cannot be read saves nothing
+(503, "Couldn't check OpenRouter just now; nothing was saved", with Try again, which sends the same request again in
+place, or, without scripts, a form that posts it again).
+Accept all sends back each proposal as its row showed it (`proposed.<task>`)
+and saves only those still proposed: one whose model is now blocked, or
+that changed, is not saved and is named, never swapped for another. The app
+never writes a user's saved models by itself (a test checks that only these
+three taps write `task_routes`). A saved model left out of the list, or whose
+latest call OpenRouter refused for the user's settings (`no_permission` whose
+words name privacy settings, a data policy or a guardrail, or `no_fit` on a
+model that is not a router; a bare 403, such as moderation, is not one),
+reads Blocked, and its row says
+"<model> is blocked by your OpenRouter settings" with Choose another and the
+settings link; both of a task's models so: "Both models for <task> are
+blocked by your OpenRouter settings".
+
 - a task uses only its saved choice. A task with no saved choice has no
   model; migration 0013 saved, as an accepted choice with no fallback, the one
   model each user's tasks used before (the user's only added model, unless
@@ -245,7 +271,14 @@ fallback: OpenRouter refusing or failing the main call (any refusal of the
 call, or no reply) is answered once by the fallback, named in its ledger
 row, and the main model's row on Providers reads Failed when used (`ready.ts`
 `recordUse`). A spent budget or a missing key stops both, since they share
-the one provider. Until a proposal is accepted or a model chosen, a task has
+the one provider. A refusal for the user's settings re-reads the account's
+allowed list once, inside that call, so the row and Ready say so. When every
+model the task has saved is blocked so (refused, or left out of the list),
+nothing else is tried: `callTask` returns the notice ("Both models for
+<task> are blocked by your OpenRouter settings"), models.cos answers it as
+its own `models_blocked` (403), the step fails at once, a delivery is not
+retried by itself (`objects/run.ts`), and the run pages show the notice with
+Choose another (`readBlockedNotice`). Until a proposal is accepted or a model chosen, a task has
 none, and `callTask` refuses it (`no_model`), saying to choose a model for it
 on Model for each task; so does a task whose saved main model and fallback
 the provider both no longer offers, saying to choose another. Every query is
