@@ -37,10 +37,13 @@ rollback-check: $(INSTALLED)
 # Run the release's deploy step with a stand-in for npx and check which
 # config and variables it passes to `wrangler deploy`
 # (scripts/check-release-deploy.mjs), and the agent image map every release
-# deploys with (scripts/check-agent-images.mjs). Touches no account.
+# deploys with (scripts/check-agent-images.mjs), and the step that records
+# the release with a stand-in for gh (scripts/check-release-record.mjs).
+# Touches no account.
 release-deploy-check: $(INSTALLED)
 	node scripts/check-release-deploy.mjs
 	node scripts/check-agent-images.mjs
+	node scripts/check-release-record.mjs
 
 # A maintainer's rollback of the deployed price table to the snapshot before
 # the newest one (prices/README.md). Needs CLOUDFLARE_API_TOKEN (T10).

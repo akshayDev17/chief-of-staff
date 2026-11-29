@@ -217,6 +217,8 @@ jobs:
           node scripts/agent-images.mjs check "$current" "$by" "$TAG"
           if [ -n "$previous" ]; then node scripts/agent-images.mjs check "$previous" "$by" "$TAG"; fi
 
+      # A re-run of this run records onto its own tag; a tag on another
+      # commit fails the step (scripts/release-record.sh).
       - name: Record the release
         if: steps.gate.outputs.go == 'true'
         env:
@@ -237,4 +239,4 @@ jobs:
               echo "Restoring is owner-approved only: \`npx wrangler d1 time-travel restore chief-of-staff --bookmark=${BOOKMARK}\`."
             fi
           } > release-notes.md
-          gh release create "$TAG" --target "$GITHUB_SHA" --title "$TAG" --notes-file release-notes.md
+          scripts/release-record.sh release-notes.md
