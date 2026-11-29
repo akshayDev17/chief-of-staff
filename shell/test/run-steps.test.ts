@@ -15,7 +15,7 @@ import { browserStateKey, putUserFile, userFileKey, type FileStore } from "../sr
 import { importVaultKey } from "../src/vault";
 import { readCurrentImage } from "../src/agent/images";
 import { NoImageReleased, startAgentRun } from "../src/agent/start-run";
-import { type Run } from "../src/objects/run";
+import { RUN_STEPS, runObjectName, type Run } from "../src/objects/run";
 import { WAIT_POLICIES } from "../src/objects/waits";
 import v1Check from "../../testdata/seam/v1/check.reply.json";
 import { fakeContainer, IMAGE_MAP } from "./fake-container";
@@ -45,7 +45,9 @@ describe("a run's first step", () => {
     await begin();
     const { record, steps } = await finished(stub);
     expect(record).toMatchObject({ state: "finished", imageTag: TAG, promptVersion: "prompts-v1" });
-    expect(steps).toMatchObject([{ kind: "start", imageTag: TAG, prompts: "prompts-v1", outcome: "finished", detail: "Used SQL daily for 4 years" }]);
+    expect(steps).toMatchObject([{ kind: "start", imageTag: TAG, prompts: "prompts-v1", outcome: "finished", detail: "Used SQL daily for 4 years", size: "basic" }]);
+    // How long its container took to answer, as the Worker timed it.
+    expect(steps[0]!.readyMs).toBeGreaterThanOrEqual(0);
     expect(fake.calls.find((c) => c[0] === "start")![1]).toMatchObject({ image: IMAGE_MAP[TAG], instance: "basic", enableInternet: false });
     expect(posts(fake)[0]).toMatchObject({ seam: 1, start: { text: "Which fact?" } });
     expect(fake.isRunning()).toBe(false);
@@ -66,8 +68,20 @@ describe("a run's first step", () => {
     await begin();
     const { record, steps } = await finished(stub);
     expect(steps[0]!.detail).toContain("not in this Worker version's image map");
+    // No container started, so it has no size or start time.
+    expect(steps[0]).toMatchObject({ size: null, readyMs: null });
     expect(fake.calls).toEqual([]);
     expect(record.promptVersion).toBeNull();
+  });
+
+  it("whose image answers as another tag keeps the time it took to answer, and why it was refused", async () => {
+    const { stub, fake, begin } = await runWith(() => finishedWith("x"), {}, { container: { infoTag: "agent-v0.1.0-2" } });
+    await begin();
+    const { steps } = await finished(stub);
+    expect(steps[0]!.detail).toContain("SeamMismatch");
+    expect(steps[0]!.readyMs).toBeGreaterThanOrEqual(0);
+    expect(steps[0]!.refusal).toBe("SeamMismatch: started tag agent-v0.1.0-1, but the image says it is agent-v0.1.0-2");
+    expect(fake.isRunning()).toBe(false);
   });
 
   it("that stops on a call no waiting tool knows ends the run, rather than parking it on a wait that could not end", async () => {
@@ -119,6 +133,11 @@ describe("a run that waits", () => {
       ["resume", "agent-v0.1.0-2", "finished"],
     ]);
     expect(steps[1]).toMatchObject({ callId: "adk-call-1", detail: "one month" });
+    // Each step's own container has its own size and start time.
+    expect(steps.map((s) => [s.size, typeof s.readyMs])).toEqual([
+      ["basic", "number"],
+      ["basic", "number"],
+    ]);
     expect(starts(fake)).toEqual([IMAGE_MAP["agent-v0.1.0-2"], IMAGE_MAP["agent-v0.1.0-2"]]);
     expect(posts(fake)[1]).toMatchObject({ resume: { invocation_id: "e-1", call_id: "adk-call-1", name: "ask_owner", response: { status: "answered", answer: "one month" } } });
     expect((await stub.waits())[0]).toMatchObject({ deliveredBy: "resume", deliveredAt: expect.any(String) });
@@ -128,6 +147,45 @@ describe("a run that waits", () => {
     expect(second).toMatchObject({ changed: false, wait: { result: { answer: "one month" } } });
     expect(await stub.steps()).toHaveLength(2);
     expect((await stub.moves()).map((m) => m.to)).toEqual(["running", "parked", "running", "finished"]);
+  });
+
+  it("parked on storage step 3, wakes on step 4 (its steps' container size and start time) and goes on: its answer is delivered in a new container", async () => {
+    const { runId, stub: before, fake, begin } = await runWith(asksThenFinishes());
+    await begin();
+    await parked(before);
+    // Its storage as the previous Worker left it: step 3's, without step 4's
+    // three columns or its row.
+    expect(RUN_STEPS).toHaveLength(4);
+    expect(RUN_STEPS[3]!.name).toBe("step container size and start time");
+    await runInDurableObject(before, (_run, state) => {
+      state.storage.sql.exec("ALTER TABLE run_steps DROP COLUMN refusal");
+      state.storage.sql.exec("ALTER TABLE run_steps DROP COLUMN ready_ms");
+      state.storage.sql.exec("ALTER TABLE run_steps DROP COLUMN size");
+      state.storage.sql.exec("DELETE FROM _sql_schema_migrations WHERE step = 4");
+    });
+    expect(await refusal(before.evict())).toContain("wake this object again");
+
+    // A new instance applies step 4 before anything reaches it; its
+    // container is attached again, as Cloudflare attaches it to every instance.
+    const stub = env.RUN.getByName(runObjectName(USER, runId));
+    expect(await stub.wakeUpgrade()).toEqual({ from: 3, to: 4 });
+    await runInDurableObject(stub, (_run, state) => {
+      Object.defineProperty(state, "container", { value: fake.container, configurable: true });
+    });
+    expect(await stub.record()).toMatchObject({ state: "parked" });
+    expect(await stub.waits()).toMatchObject([{ callId: "adk-call-1", state: "open" }]);
+
+    expect((await stub.answer("adk-call-1", { status: "answered", answer: "one month" }, "reply")).changed).toBe(true);
+    const { record, steps } = await finished(stub);
+    expect(record).toMatchObject({ state: "finished", imageTag: TAG });
+    // The step taken before the upgrade has no figures; the one after has both.
+    expect(steps.map((s) => [s.kind, s.outcome, s.size, typeof s.readyMs])).toEqual([
+      ["start", "waiting", null, "object"],
+      ["resume", "finished", "basic", "number"],
+    ]);
+    expect(steps[1]).toMatchObject({ callId: "adk-call-1", detail: "one month" });
+    expect(starts(fake)).toEqual([IMAGE_MAP[TAG], IMAGE_MAP[TAG]]);
+    expect(fake.isRunning()).toBe(false);
   });
 
   it("takes its timeout path by itself when nobody answers: the defined next step is its function response", async () => {

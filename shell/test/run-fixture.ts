@@ -17,13 +17,13 @@ export type Agent = (body: Record<string, unknown>, run: Run, path: string) => u
 // The image's reply fields every reply carries.
 export const said = { seam: 1, prompts: "prompts-v1" };
 
-export async function runWith(agent: Agent, start: Partial<RunStart> = {}, opts: { userId?: string; runId?: string; tag?: string } = {}) {
+export async function runWith(agent: Agent, start: Partial<RunStart> = {}, opts: { userId?: string; runId?: string; tag?: string; container?: { infoTag?: string; notReadyFor?: number } } = {}) {
   const userId = opts.userId ?? USER;
   const tag = opts.tag ?? start.imageTag ?? TAG;
   const runId = opts.runId ?? crypto.randomUUID();
   const stub = env.RUN.getByName(runObjectName(userId, runId));
   let instance: Run | undefined;
-  const fake = fakeContainer(IMAGE_MAP, async (path, body) => ({ ...said, ...((await agent(body as Record<string, unknown>, instance!, path)) as object), image: tag }));
+  const fake = fakeContainer(IMAGE_MAP, async (path, body) => ({ ...said, ...((await agent(body as Record<string, unknown>, instance!, path)) as object), image: tag }), opts.container);
   // The container is attached before the run begins: its alarm takes the
   // first step at once.
   await runInDurableObject(stub, (run: Run, state) => {

@@ -64,12 +64,17 @@ export interface AgentStart {
 }
 
 // What the run records on starting (A's `Run` fields): the tag it ran on,
-// its prompt label, the seam spoken, the image's ADK.
+// its prompt label, the seam spoken, the image's ADK, and how long the
+// container took to start.
 export interface AgentStarted {
   tag: string;
   seam: SeamVersion;
   prompts: string;
   adk: string;
+  // Milliseconds from `container.start` to the image's first good /v1/info
+  // answer, timed here by the Worker: Cloudflare's container API reports no
+  // start or ready time (`start()` returns before the container is ready).
+  readyMs: number;
 }
 
 export class ImageNotInMap extends Error {
@@ -125,19 +130,30 @@ async function readyInfo(container: Container, timeoutMs: number, sleep: (ms: nu
 
 const pause = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-export async function startAgent(ctx: DurableObjectState, start: AgentStart, opts: { readyTimeoutMs?: number; sleep?: (ms: number) => Promise<void> } = {}): Promise<AgentStarted> {
+export async function startAgent(
+  ctx: DurableObjectState,
+  start: AgentStart,
+  opts: { readyTimeoutMs?: number; sleep?: (ms: number) => Promise<void>; now?: () => number; onAnswered?: (readyMs: number) => void } = {},
+): Promise<AgentStarted> {
   const image = agentImage(ctx, start.tag);
   const container = containerOf(ctx);
+  const now = opts.now ?? Date.now;
   // A container left from an earlier step is never reused: each step starts
   // clean, on the tag the run asks for.
   if (container.running) await container.destroy();
   for (const name of COS_NAMES) await container.interceptOutboundHttp(name, start.fetchers[name]);
+  const requested = now();
   container.start({ image, instance: start.size, enableInternet: false, labels: { run: start.props.run, tag: start.tag } });
   await container.setInactivityTimeout(IDLE_STOP_MS);
   try {
-    const info = decodeInfo(await readyInfo(container, opts.readyTimeoutMs ?? READY_TIMEOUT_MS, opts.sleep ?? pause));
+    const answered = await readyInfo(container, opts.readyTimeoutMs ?? READY_TIMEOUT_MS, opts.sleep ?? pause);
+    const readyMs = Math.max(0, now() - requested);
+    // Told before the checks below, so an image that answered and was then
+    // refused still has its time kept.
+    opts.onAnswered?.(readyMs);
+    const info = decodeInfo(answered);
     if (info.image !== start.tag) throw new SeamMismatch(`started tag ${start.tag}, but the image says it is ${info.image}`);
-    return { tag: start.tag, seam: info.seam, prompts: info.prompts, adk: info.adk };
+    return { tag: start.tag, seam: info.seam, prompts: info.prompts, adk: info.adk, readyMs };
   } catch (e) {
     await stopAgent(ctx);
     throw e;

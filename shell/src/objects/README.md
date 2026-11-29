@@ -70,6 +70,7 @@ The steps today:
 | `Run` | 1 `run record and ADK session` | `run` (the record), `sessions` and `events` (ADK 2.15's SqliteSessionService layout) |
 | `Run` | 2 `run moves` | `run_moves` (each change of the run's state, with its time) |
 | `Run` | 3 `waits, effects and steps` | `waits` (each waiting record, waits.ts), `effects` (effect keys), `run_steps` (each step in a container, with its tag and how it ended), and three `run` columns: `start_text`, `mail`, `wait_timeout_seconds` |
+| `Run` | 4 `step container size and start time` | three `run_steps` columns: `size` (the instance type the step's container started as), `ready_ms` (how long it took to answer, as the Worker timed it) and `refusal` (why an image that answered was then refused: the wrong tag, or an info the Worker could not read) |
 | `Owner` | none | |
 
 ## The run's record, and the seam with the agent image
@@ -194,7 +195,7 @@ is built, Cloudflare Email Routing to an address the app owns
 configured in M3. T117 decides how real job mail arrives, and it hands mail
 to the same point; the live email check is M6 step 10, by T117's route.
 
-## The reply control (M3 steps 1, 4 to 6 and 9)
+## The reply control (M3 steps 1, 4 to 7 and 9)
 
 Admin · Runs, at `/chief-of-staff/admin/runs` (`reply-control.ts`), behind
 the owner's sign-in: the signed-in user starts proof runs ("Asks you", the
@@ -205,6 +206,39 @@ check is M6 step 10), and reads each run's record: its
 waits, its steps with the image tag each ran on, its model calls from the
 usage ledger with the step each fell in, and its moves. A run's page
 refreshes itself while a step is under way.
+
+The Record card also shows the run object's storage version (M3 step 10),
+read only: "Storage step 4 of 4, the last applied at …", from the object's
+`_sql_schema_migrations` rows (`Run.storageSteps`) against the code's
+`RUN_STEPS`. Before a release that adds a step, a parked run's page shows
+"step 3 of 3"; after it, the page's own read wakes the object, which applies
+the new step first, so it shows "step 4 of 4" with that step's time, after
+the release.
+
+Each step's row also shows its container's start time and memory (M3 step
+7), in the "Container start" and "Memory" columns:
+
+- **Container start**: milliseconds from `container.start` to the image's
+  first good `/v1/info` answer, timed by the Worker in `startAgent`
+  (`src/agent/container.ts`) and kept on the step (`run_steps.ready_ms`).
+  Cloudflare's container API gives the Worker no start or ready time:
+  `start()` returns before the container is ready, and `inspect()` returns
+  only the image and labels (Durable Object Container API docs,
+  dateModified 2026-11-24). It is when the Worker's poll first got an
+  answer, so it can be up to one poll gap late (the gaps start at 100 ms
+  and double up to 2 s). An image that answered and was then refused (the
+  wrong tag, or an info the Worker could not read) keeps its time, with the
+  reason in `run_steps.refusal`: "answered in 3.0 s, then refused: …". "Never
+  answered" is the readiness timeout only.
+- **Memory**: the instance type the step asked for (`run_steps.size`),
+  at the size Cloudflare's instance-type table publishes for it
+  (`prices/cloudflare-containers.json`): `basic` is 1 GiB. It is the size
+  the app requested, not a figure Cloudflare reported for that container.
+  Cloudflare's account REST API lists each instance's allocated memory;
+  the app does not call it.
+
+A step recorded before this release, or one that started no container (a
+tag not in the image map), shows "–" for both.
 
 ## The run storage check (M3 step 10)
 
