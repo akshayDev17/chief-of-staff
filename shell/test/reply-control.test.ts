@@ -6,7 +6,8 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { EMAIL_START_TEXT, PROOF_TYPES } from "../src/objects/reply-control";
+import { containerMemory, containerStart, EMAIL_START_TEXT, PROOF_TYPES } from "../src/objects/reply-control";
+import type { RunStepRecord } from "../src/objects/run";
 import { ENV, generateKey, serveCerts, signToken, type TestKey } from "./access-fixture";
 import { addUser } from "./objects-fixture";
 import { finished, finishedWith, openWaitIn, parked, runWith, TAG, waiting, type Agent } from "./run-fixture";
@@ -214,6 +215,18 @@ describe("the reply control", () => {
     expect(await (await send(`${BASE}?run=${runId}`)).text()).not.toContain('http-equiv="refresh"');
   });
 
+  it("shows each step's container start time and memory, and says where they come from", async () => {
+    const { runId, stub } = await startedRun(asks);
+    await parked(stub);
+    // The start time is the Worker's own timing; set it to a known figure.
+    await runInDurableObject(stub, (_run, state) => state.storage.sql.exec("UPDATE run_steps SET ready_ms = 2400"));
+    const html = await (await send(`${BASE}?run=${runId}`)).text();
+    expect(html).toContain('<td data-l="Container start" class="nowrap">2.4 s</td><td data-l="Memory" class="nowrap">1 GiB <span class="muted">(basic)</span></td>');
+    expect(html).toContain("<th>Container start</th><th>Memory</th>");
+    expect(html).toContain("Container start: from the start request to the image's first answer, timed by the Worker.");
+    expect(html).toContain("Memory: the instance type the step asked for, at Cloudflare's published size. Cloudflare's container API reports neither to the Worker.");
+  });
+
   it("shows the run's model calls from the usage ledger, each with the step it fell in", async () => {
     const { runId, stub } = await startedRun(asks);
     await parked(stub);
@@ -241,5 +254,40 @@ describe("the reply control", () => {
     expect((await post({ action: "delete" })).status).toBe(400);
     expect((await send(BASE, {}, false)).status).toBe(403);
     expect((await send(BASE, { method: "PUT" })).status).toBe(405);
+  });
+});
+
+describe("a step's container figures", () => {
+  const step = (s: Partial<RunStepRecord>): RunStepRecord => ({
+    kind: "start",
+    callId: null,
+    imageTag: TAG,
+    prompts: null,
+    startedAt: "2026-11-29T10:00:00.000Z",
+    endedAt: "2026-11-29T10:00:05.000Z",
+    outcome: "finished",
+    detail: null,
+    size: "basic",
+    readyMs: 1234,
+    ...s,
+  });
+
+  it("gives the start time in seconds, or says the container is starting or never answered", () => {
+    expect(containerStart(step({}))).toBe("1.2 s");
+    expect(containerStart(step({ readyMs: 0 }))).toBe("0.0 s");
+    expect(containerStart(step({ readyMs: null, endedAt: null, outcome: null }))).toBe("starting");
+    expect(containerStart(step({ readyMs: null, outcome: "failed" }))).toBe("never answered");
+  });
+
+  it("gives the memory of the instance type the step asked for, from Cloudflare's published table", () => {
+    expect(containerMemory(step({}))).toBe('1 GiB <span class="muted">(basic)</span>');
+    expect(containerMemory(step({ size: "standard-1" }))).toBe('4 GiB <span class="muted">(standard-1)</span>');
+    expect(containerMemory(step({ size: "lite" }))).toBe('256 MiB <span class="muted">(lite)</span>');
+    expect(containerMemory(step({ size: "huge-9" }))).toBe("huge-9: not in Cloudflare's table");
+  });
+
+  it("shows neither for a step with no container, or one from before the run kept them", () => {
+    const none = step({ size: null, readyMs: null });
+    expect([containerStart(none), containerMemory(none)]).toEqual(["–", "–"]);
   });
 });

@@ -1,8 +1,8 @@
 // Admin · Runs: M3's reply control (T22; T15 puts it behind the owner's
 // sign-in). The signed-in user starts proof runs, answers what they ask, and
 // reads each run's record: its waits, its steps with the image tag each ran
-// on, its model calls from the usage ledger, and its moves. It serves M3's
-// steps 1, 4 to 6 and 9:
+// on and its container's start time and memory, its model calls from the
+// usage ledger, and its moves. It serves M3's steps 1, 4 to 7 and 9:
 //
 // - "Asks you": the proof run makes a real model call and asks its user
 //   (`ask_owner`); it parks, and its container stops. Answer it here: a new
@@ -28,6 +28,7 @@
 
 import { NoImageReleased, startAgentRun } from "../agent/start-run";
 import { readMailExpect } from "../mail/match";
+import { instanceType } from "../meter/prices";
 import { REPLY_CONTROL_PATH } from "../paths";
 import { CONTROLS_CSS, esc, PAGE_CSS } from "../prices/page";
 import type { Chief, RunListing } from "./chief";
@@ -214,6 +215,25 @@ const NEXT_STEPS: Record<string, string> = {
 };
 const nextStep = (step: string): string => esc(NEXT_STEPS[step] ?? step);
 
+// A step's container: how long it took to start (as the Worker timed it,
+// run.ts inContainer), and its memory, from the instance type it was started
+// as at Cloudflare's published size (prices/cloudflare-containers.json).
+// Cloudflare's container API reports neither figure to the Worker. "–": no
+// container started, or the step is from before the run kept them.
+export function containerStart(s: RunStepRecord): string {
+  if (s.readyMs !== null) return `${(s.readyMs / 1000).toFixed(1)} s`;
+  if (s.size === null) return "–";
+  return s.endedAt === null ? "starting" : "never answered";
+}
+
+export function containerMemory(s: RunStepRecord): string {
+  if (s.size === null) return "–";
+  const type = instanceType(s.size);
+  if (!type) return `${esc(s.size)}: not in Cloudflare's table`;
+  const memory = type.memoryGiB >= 1 ? `${type.memoryGiB} GiB` : `${type.memoryGiB * 1024} MiB`;
+  return `${memory} <span class="muted">(${esc(s.size)})</span>`;
+}
+
 function waitSummary(w: WaitRecord): string {
   if (w.name === "ask_owner") return `asks: “${esc(String(w.args.question ?? ""))}”`;
   if (w.name === "await_email" && w.mail) {
@@ -399,7 +419,7 @@ function renderRun(view: RunView, addresses: string[]): string {
   const stepRows = steps
     .map(
       (s, i) =>
-        `<tr><td data-l="Step">${i + 1}. ${s.kind === "start" ? "start" : `resume <span class="mono">${esc(s.callId ?? "")}</span>`}</td><td data-l="Image tag" class="mono nowrap">${esc(s.imageTag)}</td><td data-l="Prompts" class="mono nowrap">${esc(s.prompts ?? "–")}</td><td data-l="Started">${when(s.startedAt)}</td><td data-l="Ended">${when(s.endedAt)}</td><td data-l="Outcome">${esc(s.outcome ?? "in its container")}</td><td data-l="Detail">${esc(s.detail ?? "–")}</td></tr>`,
+        `<tr><td data-l="Step">${i + 1}. ${s.kind === "start" ? "start" : `resume <span class="mono">${esc(s.callId ?? "")}</span>`}</td><td data-l="Image tag" class="mono nowrap">${esc(s.imageTag)}</td><td data-l="Prompts" class="mono nowrap">${esc(s.prompts ?? "–")}</td><td data-l="Started">${when(s.startedAt)}</td><td data-l="Ended">${when(s.endedAt)}</td><td data-l="Container start" class="nowrap">${containerStart(s)}</td><td data-l="Memory" class="nowrap">${containerMemory(s)}</td><td data-l="Outcome">${esc(s.outcome ?? "in its container")}</td><td data-l="Detail">${esc(s.detail ?? "–")}</td></tr>`,
     )
     .join("");
   const stepOf = (at: string): string => {
@@ -419,7 +439,7 @@ function renderRun(view: RunView, addresses: string[]): string {
 ${status}${stuck}${asks}
 <section class="card"><h2>Record</h2><p class="small">Started on image tag <span class="mono">${esc(record.imageTag)}</span>, prompts <span class="mono">${esc(record.promptVersion ?? "not yet reported")}</span>, at ${when(record.createdAt)}. It resumes on this tag whatever tag new runs start on.</p>
 <h2>What it waited on</h2>${table(["Tool", "What", "Opened", "Gives up", "State", "Result"], waitRows, "Nothing yet.")}
-<h2>Its steps, each in its own container</h2>${table(["Step", "Image tag", "Prompts", "Started", "Ended", "Outcome", "Detail"], stepRows, "None yet.")}
+<h2>Its steps, each in its own container</h2><p class="small muted">Container start: from the start request to the image's first answer, timed by the Worker. Memory: the instance type the step asked for, at Cloudflare's published size. Cloudflare's container API reports neither to the Worker.</p>${table(["Step", "Image tag", "Prompts", "Started", "Ended", "Container start", "Memory", "Outcome", "Detail"], stepRows, "None yet.")}
 <h2>Its model calls</h2><p class="small muted">From the usage ledger. A resumed step replays the earlier calls from the run's record; it does not make them again.</p>${table(["At", "In step", "Task", "Model", "Status", "Input tokens", "Output tokens", "Cost"], callRows, "None yet.")}
 <h2>Its moves</h2><p class="small mono">${moves.map((m) => `${when(m.at)}: ${esc(m.from ?? "–")} → ${esc(m.to)}`).join("<br>")}</p>
 <details class="more"><summary>The whole record</summary><pre>${esc(JSON.stringify(view, null, 2))}</pre></details></section>`;

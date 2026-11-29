@@ -45,7 +45,9 @@ describe("a run's first step", () => {
     await begin();
     const { record, steps } = await finished(stub);
     expect(record).toMatchObject({ state: "finished", imageTag: TAG, promptVersion: "prompts-v1" });
-    expect(steps).toMatchObject([{ kind: "start", imageTag: TAG, prompts: "prompts-v1", outcome: "finished", detail: "Used SQL daily for 4 years" }]);
+    expect(steps).toMatchObject([{ kind: "start", imageTag: TAG, prompts: "prompts-v1", outcome: "finished", detail: "Used SQL daily for 4 years", size: "basic" }]);
+    // How long its container took to answer, as the Worker timed it.
+    expect(steps[0]!.readyMs).toBeGreaterThanOrEqual(0);
     expect(fake.calls.find((c) => c[0] === "start")![1]).toMatchObject({ image: IMAGE_MAP[TAG], instance: "basic", enableInternet: false });
     expect(posts(fake)[0]).toMatchObject({ seam: 1, start: { text: "Which fact?" } });
     expect(fake.isRunning()).toBe(false);
@@ -66,6 +68,8 @@ describe("a run's first step", () => {
     await begin();
     const { record, steps } = await finished(stub);
     expect(steps[0]!.detail).toContain("not in this Worker version's image map");
+    // No container started, so it has no size or start time.
+    expect(steps[0]).toMatchObject({ size: null, readyMs: null });
     expect(fake.calls).toEqual([]);
     expect(record.promptVersion).toBeNull();
   });
@@ -119,6 +123,11 @@ describe("a run that waits", () => {
       ["resume", "agent-v0.1.0-2", "finished"],
     ]);
     expect(steps[1]).toMatchObject({ callId: "adk-call-1", detail: "one month" });
+    // Each step's own container has its own size and start time.
+    expect(steps.map((s) => [s.size, typeof s.readyMs])).toEqual([
+      ["basic", "number"],
+      ["basic", "number"],
+    ]);
     expect(starts(fake)).toEqual([IMAGE_MAP["agent-v0.1.0-2"], IMAGE_MAP["agent-v0.1.0-2"]]);
     expect(posts(fake)[1]).toMatchObject({ resume: { invocation_id: "e-1", call_id: "adk-call-1", name: "ask_owner", response: { status: "answered", answer: "one month" } } });
     expect((await stub.waits())[0]).toMatchObject({ deliveredBy: "resume", deliveredAt: expect.any(String) });

@@ -18,7 +18,7 @@ describe("starting the agent", () => {
   it("starts the tag's image from the map, with the five names routed first and the internet off", async () => {
     const { ctx, calls } = fakeContainer(MAP, () => ({}));
     const started = await startAgent(ctx, start("agent-v0.1.0-1"), fast);
-    expect(started).toEqual({ tag: "agent-v0.1.0-1", seam: 1, prompts: "prompts-v1", adk: "2.15.0" });
+    expect(started).toEqual({ tag: "agent-v0.1.0-1", seam: 1, prompts: "prompts-v1", adk: "2.15.0", readyMs: expect.any(Number) });
     const startAt = calls.findIndex((c) => c[0] === "start");
     expect(calls.slice(0, startAt).map((c) => c[1])).toEqual([...COS_NAMES]);
     expect(calls.slice(0, startAt).map((c) => c[2])).toEqual(COS_NAMES.map((n) => fetchers[n]));
@@ -35,6 +35,17 @@ describe("starting the agent", () => {
     const { ctx, calls } = fakeContainer(MAP, () => ({}));
     await expect(startAgent(ctx, start("agent-v0.0.9-1"), fast)).rejects.toThrow(ImageNotInMap);
     expect(calls).toEqual([]);
+  });
+
+  it("times the start from the start request to the image's first good answer, its unanswered probes included", async () => {
+    // The clock moves 1 s with each read, and 700 ms with each wait between
+    // the image's three unanswered probes and its answer.
+    let clock = 10_000;
+    const now = () => (clock += 1000);
+    const slow = fakeContainer(MAP, () => ({}), { notReadyFor: 3 });
+    const started = await startAgent(slow.ctx, start("agent-v0.1.0-1"), { readyTimeoutMs: 1000, now, sleep: async () => void (clock += 700) });
+    // Read at the request (11 000) and at the answer (11 000 + 3 × 700 + 1000).
+    expect(started.readyMs).toBe(3 * 700 + 1000);
   });
 
   it("waits for the image to answer, and stops one that says it is another tag", async () => {
