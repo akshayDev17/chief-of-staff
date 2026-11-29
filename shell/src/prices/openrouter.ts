@@ -109,7 +109,7 @@ export interface OpenRouterModel {
 // stored under older rules (with no version before 2) stays in use by every
 // screen until OpenRouter's list is read again: by the daily refresh, Refresh
 // model list, or the every-minute run, which replaces it within minutes of a
-// release that raises this (src/prices/refresh.ts refreshOlderRulesSnapshot). 2: free by isTrulyFreeTextModel, and a model that
+// release that raises this (src/prices/refresh.ts runPriceWork). 2: free by isTrulyFreeTextModel, and a model that
 // also gives audio, images or video is blocked (2026-11-27). 3: `~` aliases,
 // `:batch` variants and routers no cap can bound dropped, a router OpenRouter
 // publishes that takes request parameters listed as a router, and the
@@ -117,7 +117,7 @@ export interface OpenRouterModel {
 // kept (`contextLength`, 2026-11-29), released with each host's most output
 // on its figures (`model_price_figures.max_output`), so a snapshot whose
 // list is older lacks both, and is replaced (src/prices/refresh.ts
-// refreshOlderRulesSnapshot).
+// runPriceWork).
 export const CATALOG_VERSION = 4;
 
 // The stored model list follows parseModels' current rules.

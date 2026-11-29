@@ -38,8 +38,10 @@
 // CATALOG_VERSION: a release changed what a snapshot holds) keeps none of
 // its figures in the next Refresh, and the every-minute run replaces it as
 // Refresh does, so what the release added is there within minutes, not at the
-// next daily refresh (refreshOlderRulesSnapshot).
+// next daily refresh (runPriceWork).
 
+import { readWaitingHosts, type Batch } from "./host-reads";
+import { withPriceLease } from "./lease";
 import { CATALOG_VERSION, HOST_READS_AT_ONCE, isCurrentCatalog, readAllHosts, readOpenRouter } from "./openrouter";
 import { headlineFigure, headlineFigures, headlinePrices, linesOver, strengthKey, tieredModels } from "./strength";
 import { addAlert, currentSnapshot, readFigures, readHostReads, readLatestLines, readSnapshotRows, readStoredCatalog, writeSnapshot, type StoredFigure } from "./store";
@@ -237,16 +239,28 @@ export async function readOlderRulesSnapshot(db: D1Database, now: Date): Promise
   return { id: due.id, version: due.version };
 }
 
-// One run of the every-minute Cron Trigger (src/index.ts): when the current
-// snapshot was stored under older rules (readOlderRulesSnapshot), replace it
-// as Refresh model list does, which reads OpenRouter's list once and stores
-// it under this Worker's rules, its models' hosts left for the background
-// read (src/prices/host-reads.ts), since figures stored under older rules
-// are not kept (the owner, 2026-11-28: what a deploy adds to the price data
-// does not wait for someone pressing Refresh or for the next daily refresh).
-export async function refreshOlderRulesSnapshot(input: { db: D1Database; fetcher: typeof fetch; now: Date }): Promise<{ replaced: number; snapshotId: number } | undefined> {
-  const older = await readOlderRulesSnapshot(input.db, input.now);
-  if (!older) return undefined;
-  const { snapshotId } = await refreshPrices({ ...input, hostReadsNow: HOST_READS_NOW });
-  return { replaced: older.id, snapshotId };
+// One run of the every-minute Cron Trigger (src/index.ts), the price work:
+// when the current snapshot was stored under older rules
+// (readOlderRulesSnapshot), replace it as Refresh model list does, which reads
+// OpenRouter's list once and stores it under this Worker's rules, its models'
+// hosts left for the background read (src/prices/host-reads.ts), since figures
+// stored under older rules are not kept (the owner, 2026-11-28: what a deploy
+// adds to the price data does not wait for someone pressing Refresh or for the
+// next daily refresh); otherwise read a batch of any waiting hosts. The
+// replacement holds the price work's lease (src/prices/lease.ts) as a batch of
+// hosts does, so a run never starts while another refresh or batch is running,
+// and it reads the snapshot again once it holds it, so a run that waited on
+// the lease never stores the snapshot a second time.
+export async function runPriceWork(input: { db: D1Database; fetcher: typeof fetch; now: Date; hostRetryPauseMs?: number }): Promise<{ replaced?: { older: number; snapshotId: number }; hosts?: Batch }> {
+  if (!(await readOlderRulesSnapshot(input.db, input.now))) {
+    const hosts = await readWaitingHosts(input);
+    return hosts ? { hosts } : {};
+  }
+  const replaced = await withPriceLease(input.db, input.now, async () => {
+    const older = await readOlderRulesSnapshot(input.db, input.now);
+    if (!older) return undefined;
+    const { snapshotId } = await refreshPrices({ ...input, hostReadsNow: HOST_READS_NOW });
+    return { older: older.id, snapshotId };
+  });
+  return replaced ? { replaced } : {};
 }

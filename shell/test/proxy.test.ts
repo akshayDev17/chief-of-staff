@@ -242,7 +242,7 @@ describe("streamed answers (T118)", () => {
     const outcome = await callModel(env.DB, plugins(), call(), clock);
     expect(outcome).toMatchObject({ kind: "streaming", model: "test-mini", fallback: true, callId: "gen-f" });
     expect((outcome as Extract<typeof outcome, { kind: "streaming" }>).stream).toBe(answer);
-    expect(outcome.fellBackFrom).toMatchObject({ kind: "provider_error", model: "test-sonnet", status: 502, failure: { step: "call", status: 502, message: "Provider returned an empty response" } });
+    expect(outcome.fellBackFrom).toMatchObject({ kind: "provider_error", model: "test-sonnet", status: 502, failure: { step: "call", status: 502, errorName: "empty_stream", message: "Provider returned an empty response" } });
     expect(cancelled).toBe(true);
     expect(openrouter.calls.map((c) => c.model)).toEqual(["test-sonnet", "test-mini"]);
     end({ callId: "gen-f", usage: { ...usage, input: 40, output: 7, reportedCostUsd: 0.00001 } });

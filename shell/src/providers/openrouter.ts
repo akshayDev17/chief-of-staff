@@ -584,13 +584,6 @@ export function classify(failure: Failure, connection?: ConnectionFields): { rea
       links: [link("Privacy settings", SETTINGS_PRIVACY)],
     };
   }
-  // A reply with nothing in it: OpenRouter's own words for one ("Provider
-  // returned an empty response", as a mid-stream error), or a stream that
-  // ended before any output (EMPTY_STREAM). It says the model gave nothing,
-  // so it marks the model, where a busy provider would not.
-  if (failure.errorName === EMPTY_STREAM || /empty response/i.test(failure.message)) {
-    return { reason: "refused", fix: "The model sent back an empty reply. A task's calls go to its fallback model meanwhile; Try again to check it.", links: [] };
-  }
   if (failure.status === 404 && NO_FIT.test(failure.message)) {
     const guardrails = GUARDRAILS_URL.exec(failure.message)?.[0];
     return {
@@ -618,9 +611,14 @@ export function classify(failure: Failure, connection?: ConnectionFields): { rea
       return { reason: "no_permission", fix: "OpenRouter's own words say why. A guardrail or your privacy settings on OpenRouter can block a model.", links: [link("Privacy settings", SETTINGS_PRIVACY)] };
     case 404:
       return { reason: "no_such_model", fix: "OpenRouter may no longer offer it: Refresh model list.", links: [] };
+    case 502:
+      // A streamed call that failed or ended before any output (the core's
+      // EMPTY_STREAM): the model gave nothing, so it marks the model, where a
+      // busy provider's 502 does not.
+      if (failure.errorName === EMPTY_STREAM) return { reason: "refused", fix: "The model sent back an empty reply. A task's calls go to its fallback model meanwhile; Try again to check it.", links: [] };
+      return { reason: "busy", fix: "Try again later. A task's calls go to its fallback model meanwhile.", links: [] };
     case 408:
     case 429:
-    case 502:
     case 503:
       return { reason: "busy", fix: "Try again later. A task's calls go to its fallback model meanwhile.", links: [] };
     case 0:

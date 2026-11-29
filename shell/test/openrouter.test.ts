@@ -237,11 +237,17 @@ describe("the model list and plain reasons", () => {
     expect(classify({ step: "credential", status: 401, errorName: "no_key", message: "" }).reason).toBe("not_set_up");
   });
 
-  it("reads an empty reply as the model's failure, which marks it, where a busy 502 does not", () => {
-    const empty = classify({ step: "call", status: 502, errorName: "HTTP 502", message: "Provider returned an empty response" });
+  it("reads a streamed call that gave no output as the model's failure, which marks it, where a plain 502 does not", () => {
+    const empty = classify({ step: "call", status: 502, errorName: "empty_stream", message: "Provider returned an empty response" });
     expect(empty).toMatchObject({ reason: "refused", fix: expect.stringContaining("empty reply") });
     expect(classify({ step: "call", status: 502, errorName: "empty_stream", message: "the stream ended before any output" }).reason).toBe("refused");
+    // Whatever a plain 502 says, even OpenRouter's words for an empty reply, or nothing, it stays busy.
+    expect(classify({ step: "call", status: 502, errorName: "HTTP 502", message: "Provider returned an empty response" }).reason).toBe("busy");
     expect(classify({ step: "call", status: 502, errorName: "HTTP 502", message: "Provider disconnected unexpectedly" }).reason).toBe("busy");
+    expect(classify({ step: "call", status: 502, errorName: "", message: "" }).reason).toBe("busy");
+    // A call that failed before any output for another reason keeps that reason's own.
+    expect(classify({ step: "call", status: 402, errorName: "empty_stream", message: "Insufficient credits" }).reason).toBe("no_credits");
+    expect(classify({ step: "call", status: 429, errorName: "empty_stream", message: "Rate limited" }).reason).toBe("busy");
   });
 
   it("says a key's limit is OpenRouter's to raise or reset, with the key's own page", () => {

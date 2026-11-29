@@ -393,8 +393,8 @@ async function attempt(
     // The caller gets nothing of the stream until it carries its first
     // output (`begun`). One that fails, is cut or ends first never reaches
     // the caller: its row takes the end's usage and the failure's status
-    // (the provider's mid-stream error, else an empty reply as a 502), and it
-    // is returned as the provider failing the call, which hands it to the
+    // (the provider's mid-stream error, else an empty reply as a 502), named
+    // EMPTY_STREAM either way, and it is returned as the provider failing the call, which hands it to the
     // fallback (handOver). Once the stream is handed over, a later failure
     // (OpenRouter's mid-stream error chunk) is only the row's status: the
     // caller already has the 2xx and the stream's output.
@@ -405,7 +405,7 @@ async function attempt(
       const settled = rowOf({ status: error.status, usage: end.usage, unread: end.unread, callId: end.callId ?? callId, streamed: true });
       await updateStreamedRow(db, id, settled.row);
       await report(settled);
-      const failure: Failure = { step: "call", status: error.status, errorName: error.name, message: error.message };
+      const failure: Failure = { step: "call", status: error.status, errorName: EMPTY_STREAM, message: error.message };
       await recordIfRevoked(failure);
       return { kind: "provider_error", ...base, status: error.status, body: { error: { code: error.status, message: error.message } }, failure, durationMs: settled.row.durationMs };
     }
