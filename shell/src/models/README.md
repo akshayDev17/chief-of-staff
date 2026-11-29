@@ -81,9 +81,9 @@ or free tap writes a choice, and once after a task's call OpenRouter refused
 for the user's settings (`account-list.ts`; never on a timer, the owner,
 2026-11-29), "filtered by user provider preferences, privacy settings, and
 guardrails". A model the list includes again loses a settings refusal's
-mark (`latest-tests.ts` `forgetSettingsRefusals`). A model the account leaves out stays in the table
-in Needs a step, with one action on its row: a link to the account's
-settings on OpenRouter, then Check again.
+mark (`latest-tests.ts` `forgetSettingsRefusals`). A model the account
+leaves out stays in the table in Needs a step, with one action on its row:
+a link to the account's settings on OpenRouter, then Check again.
 
 **One table**, nothing to type but the search. Search matches any part of a
 model's name, maker or ID. The Maker filter has its own find box and chips.
@@ -180,7 +180,17 @@ Choosing sends nothing (`picker-script.ts`): the changed rows are counted in
 a bar with Undo and Save. Save sends them in one request (`POST
 /chief-of-staff/models/setup/tasks/change`, fields `task`, `main.<task>`,
 `fallback.<task>`), saved all or none (`changeTasks`), and the page's
-`<main>` comes back in place, the address and the scroll kept.
+`<main>` comes back in place, the address and the scroll kept. Without
+scripts the dropdowns are plain selects, each row has its own Save, and
+every form posts and redirects back with what it said in the address. One
+solid blue button at a time: Save while a row is changed, else **Accept all
+with one tap**, else the free tap, else the first row's fix for a task with
+no model; this last screen has no Next while the checklist's next item is
+not built. Accept all and the free tap, sent in place, carry the rows
+changed and not saved: those are saved as chosen in the same request, all
+or none, and the tap leaves them as chosen. Ask Admin for help saves
+nothing: in place, its answer shows in the banner only, and the changed
+rows stay as they are, still to save.
 
 **A model the user's OpenRouter settings block** (T119; the owner,
 2026-11-29). Opening the page reads the account's allowed list once, live and
@@ -188,7 +198,9 @@ server side, before it renders, as the credit figure is read; one that cannot
 be read keeps the last list. Save, Accept all and the free tap read it again
 right then: a choice naming a model it leaves out is not saved, even one a
 role already names, and the bar (or banner) says which model and why, with a
-link to the OpenRouter settings; a list that cannot be read saves nothing (503, "Couldn't check OpenRouter just now; nothing was saved", with Try again, which sends the same request again in place, or, without scripts, a form that posts it again).
+link to the OpenRouter settings; a list that cannot be read saves nothing
+(503, "Couldn't check OpenRouter just now; nothing was saved", with Try again, which sends the same request again in
+place, or, without scripts, a form that posts it again).
 Accept all sends back each proposal as its row showed it (`proposed.<task>`)
 and saves only those still proposed: one whose model is now blocked, or
 that changed, is not saved and is named, never swapped for another. The app
@@ -200,17 +212,7 @@ model that is not a router; a bare 403, such as moderation, is not one),
 reads Blocked, and its row says
 "<model> is blocked by your OpenRouter settings" with Choose another and the
 settings link; both of a task's models so: "Both models for <task> are
-blocked by your OpenRouter settings". Without
-scripts the dropdowns are plain selects, each row has its own Save, and
-every form posts and redirects back with what it said in the address. One
-solid blue button at a time: Save while a row is changed, else **Accept all
-with one tap**, else the free tap, else the first row's fix for a task with
-no model; this last screen has no Next while the checklist's next item is
-not built. Accept all and the free tap, sent in place, carry the rows
-changed and not saved: those are saved as chosen in the same request, all
-or none, and the tap leaves them as chosen. Ask Admin for help saves
-nothing: in place, its answer shows in the banner only, and the changed
-rows stay as they are, still to save.
+blocked by your OpenRouter settings".
 
 - a task uses only its saved choice. A task with no saved choice has no
   model; migration 0013 saved, as an accepted choice with no fallback, the one
