@@ -211,7 +211,7 @@ is served without the owner's sign-in.
 
 No GitHub variable and no client secret is needed: PKCE has no client
 secret, the callback is built from `APP_ORIGIN`, and the app's name is fixed
-in code. The one secret is stored with `npx wrangler secret put`, which a
+in code. `VAULT_KEY` is stored with `npx wrangler secret put`, which a
 release keeps.
 
 ## Release units (design-v3 1.4, ADR-017)
