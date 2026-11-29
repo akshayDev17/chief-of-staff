@@ -20,7 +20,9 @@
 // container never names a model, holds no key, and cannot steer routing:
 // `model`, `models`, `route`, `provider` and `plugins` are the shell's.
 // A streamed call (`stream: true`, as ADK's connector sends it when the run
-// streams) comes back as OpenRouter's event stream, byte for byte, while the
+// streams) comes back as OpenRouter's event stream, byte for byte, once it
+// carries its first output (one that fails or ends before any goes to the
+// task's fallback, so the container sees only the fallback's reply), while the
 // proxy reads its usage from the stream's last chunk; its ledger row is
 // written as the stream begins, at the call's upper bound, and updated in
 // place when the stream ends, or when the container closes it, which also

@@ -99,9 +99,19 @@ no key in the vault) records the connection as revoked, for T49's alert
    OpenRouter gives neither figure is the output what the reply carried: the
    row is then an estimate, flagged as not bounded (`output_unbounded`) on
    Models › Usage.
-   Nothing falls back once a stream has begun.
+   The caller gets a stream only once it carries its first output (text,
+   reasoning or a tool call): the plug-in reads ahead and holds what it read
+   until then (`begun`, `passStream` in `src/providers/openrouter.ts`). A
+   stream that fails (OpenRouter's mid-stream error chunk), is cut or ends
+   before any output never reaches the caller: its row takes the end's usage
+   and the failure's status (an empty reply is a 502, `empty_stream`), and
+   the call is the provider failing it, so it falls back (6). Nothing falls
+   back once output has reached the caller: the fallback is decided before
+   the caller is handed the stream at all.
 6. Falls back once, to the task's fallback, another model, when the provider
-   refuses or fails the main call (any refusal of the call, or no reply): a
+   refuses or fails the main call (any refusal of the call, no reply, or a
+   stream that failed or ended before any output, within the same call, so
+   the agent sees one reply, the fallback's): a
    free fallback answers where a paid main model needs credit, and another
    model where the account's settings refuse this one. The fallback passes
    every check above, and its ledger row carries `fallback` 1 and the reason;
