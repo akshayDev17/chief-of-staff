@@ -28,6 +28,7 @@
 import { routeTask, TASKS, taskById } from "../models/tasks";
 import type { Run } from "../objects/run";
 import { runObjectName } from "../objects/run";
+import { blockedNoticeHtml } from "../objects/reply-control";
 import type { Chief } from "../objects/chief";
 import { TASK_MODELS_PATH, USAGE_CHECK_PATH, USAGE_PATH } from "../paths";
 import { CONTROLS_CSS, esc, PAGE_CSS } from "../prices/page";
@@ -308,7 +309,7 @@ async function runPage(env: UsageCheckEnv, userId: string, runId: string): Promi
   if (!record || record.userId !== userId || record.type !== USAGE_CHECK_RUN) return `<div class="banner warn" role="alert">No usage check run of yours with that id.</div>`;
   const [report, rows, steps] = await Promise.all([readRunReport(env, userId, runId), readRunCalls(env.DB, userId, runId), stub.steps()]);
   const failed = steps.find((s) => s.outcome === "failed");
-  const notice = failed ? `<div class="banner warn" role="alert">The run failed: ${esc(failed.detail ?? "no reason given")}</div>` : "";
+  const notice = failed ? `<div class="banner warn" role="alert">${blockedNoticeHtml(failed.detail) ?? `The run failed: ${esc(failed.detail ?? "no reason given")}`}</div>` : "";
   const task = report ? taskById(report.task) : undefined;
   const head = `<p>Run <code>${esc(runId)}</code>, started ${esc(record.createdAt.slice(0, 16).replace("T", " "))} UTC on image <code>${esc(record.imageTag)}</code>: ${esc(record.state)}${task ? `, on ${esc(task.label)}` : ""}.</p>`;
   const note = `<p class="small muted">The run's step goes on in its container after Start, and its calls show here as it makes them. OpenRouter's record of each call is read about a minute after the call, then retried for some hours: reload to see it. The credit OpenRouter drew, against the app's count, is on <a href="${USAGE_PATH}">Models › Usage</a>.</p>`;

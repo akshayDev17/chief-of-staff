@@ -37,7 +37,13 @@
 // credit, else a link to Providers and models showing that strength's models.
 // The account line's credit figure is read live on every visit
 // (models/ready.ts readAccountLive), so credit added on the provider fills
-// the lists on the next visit, with no click.
+// the lists on the next visit, with no click; so is the account's allowed
+// list (models/account-list.ts readAllowedLive), read again before any tap
+// writes a choice, so a model the user's settings block is never saved: the
+// refusal names it, says why and links the settings. Accept all saves only
+// the proposals its rows showed. A saved model the settings block (left out
+// of the list, or its latest call refused for them) reads Blocked, and its
+// row says so with Choose another; no model is ever changed for the user.
 //
 // Choosing a model sends nothing (the owner, 2026-11-27: "upon changing a
 // model in the dropdwon, i believe some request is sent"): the changed rows
@@ -80,18 +86,22 @@ import { budgetText, money } from "../proxy/budget-bar";
 import { modelsSubtabs, nextAction, SETUP_TABS } from "./setup-tabs";
 import { tryTask, type TryFailure, type TryOutcome } from "./try-task";
 import { readModelNames, readToReady } from "./picker-data";
-import { readAccountLive } from "./ready";
+import { readAllowedLive } from "./account-list";
+import { readAccountLive, readBlockedByCalls } from "./ready";
 import { PROVIDERS } from "../prices/types";
 import { PICKER_SCRIPT } from "./picker-script";
 import { FREE_NOTE } from "./test-model";
 import {
   acceptProposals,
+  blockedSentence,
   changeTasks,
   type ChangeRefusal,
   freeRoutes,
   modelKey,
   offeredFor,
+  parseKey,
   readTaskRoutes,
+  routeKey,
   taskById,
   TASKS,
   useFreeModels,
@@ -101,6 +111,7 @@ import {
   type TaskChange,
   type TaskRoute,
   type NotUsable,
+  type Skipped,
 } from "./tasks";
 
 // Where a strength with no Ready model can get one: Add credits where its
@@ -135,7 +146,14 @@ export interface PickerPageInput {
   // Each model's hosts are still being read (prices/host-reads.ts): the
   // strengths, and so the lists, may still change.
   hostsReading?: boolean;
+  // The models whose latest call the provider refused because of the user's
+  // settings there (models/ready.ts readBlockedByCalls), by modelKey.
+  blockedByCalls?: ReadonlySet<string>;
   problem?: string;
+  // What a tap did not save, and why, beside what it did (`said`).
+  notSaved?: string;
+  // The page that fixes `problem` or `notSaved`: the provider's settings.
+  link?: Link;
   said?: string;
   // A Try it's result, shown under its task's row.
   tried?: TryOutcome;
@@ -166,7 +184,7 @@ function optionText(m: Offered | Ref, input: PickerPageInput, note = ""): string
 
 const WHY: Record<NotUsable, string> = {
   not_listed: "is no longer on the provider's list",
-  left_out: "is left out by your account settings",
+  left_out: "is blocked by your account settings",
   no_cap: "needs a price cap",
   no_tools: "lists no tool use",
   unknown: "is no longer offered",
@@ -175,7 +193,7 @@ const WHY: Record<NotUsable, string> = {
 const whyText = (why: NotUsable, provider: Provider, input: PickerPageInput): string => {
   const name = input.providerName(provider);
   if (why === "not_listed") return `is no longer on ${name}'s list`;
-  if (why === "left_out") return `is left out by your ${name} settings`;
+  if (why === "left_out") return `is blocked by your ${name} settings`;
   return WHY[why];
 };
 
@@ -184,15 +202,31 @@ const newTab = (l: Link, cls: string): string => `<a class="${cls}" href="${esc(
 // The one action that fixes a saved model the provider no longer offers.
 function fixFor(m: Ref, why: NotUsable, pickId: string, input: PickerPageInput, cls: string): string {
   switch (why) {
-    case "left_out": {
-      const settings = input.accountSettings?.(m.provider);
-      return settings ? newTab(settings, `${cls} ext`) : "";
-    }
+    case "left_out":
+      return chooseInstead(m, pickId, input, cls);
     case "no_cap":
       return `<a class="${cls}" href="${esc(`${PROVIDERS_PATH}?${viewQuery(m.provider, { cap: m.model })}#${rowAnchor(m.model)}`)}">Set its price cap</a>`;
     default:
       return `<a class="${cls}" href="#${pickId}" data-open="${pickId}">Choose another</a>`;
   }
+}
+
+// A model the user's settings on the provider block: Choose another, the
+// action, with the settings page beside it as a plain link.
+function chooseInstead(m: Ref, pickId: string, input: PickerPageInput, cls: string): string {
+  const settings = input.accountSettings?.(m.provider);
+  return `<a class="${cls}" href="#${pickId}" data-open="${pickId}">Choose another</a>${settings ? ` ${newTab(settings, "ext t-set")}` : ""}`;
+}
+
+// The task's saved models the user's settings on the provider block, by
+// role: left out of the allowed list, or refused on their latest call.
+function blockedOf(r: TaskRoute, input: PickerPageInput): { main?: Ref; fallback?: Ref; saved: number } {
+  const byCall = (m: Ref) => input.blockedByCalls?.has(modelKey(m)) ?? false;
+  const main = r.current?.main ?? r.stopped?.main;
+  const fallback = r.current?.fallback ?? r.stopped?.fallback ?? r.fallbackGone;
+  const mainBlocked = r.stopped ? r.stopped.why === "left_out" || byCall(r.stopped.main) : main ? byCall(main) : false;
+  const fallbackBlocked = r.fallbackGone ? r.fallbackGone.why === "left_out" || byCall(r.fallbackGone) : fallback ? byCall(fallback) : false;
+  return { ...(main && mainBlocked ? { main } : {}), ...(fallback && fallbackBlocked ? { fallback } : {}), saved: (main ? 1 : 0) + (fallback ? 1 : 0) };
 }
 
 // What makes a strength's models Ready: Add credits where its paid models
@@ -248,6 +282,24 @@ interface RowNeed {
 function rowNeed(r: TaskRoute, list: Offered[], shown: Shown, input: PickerPageInput): RowNeed {
   const tier = r.task.tier;
   const id = r.task.id;
+  // A saved model the user's settings block (the owner, 2026-11-29): the row
+  // says which, with Choose another. No model is changed for them.
+  const blocked = blockedOf(r, input);
+  const nameOf = (m: Ref) => esc(input.nameOf?.(m) ?? input.offered.find((o) => modelKey(o) === modelKey(m))?.name ?? m.model);
+  const isBlocked = (m: Ref) => `${nameOf(m)} is blocked by your ${esc(input.providerName(m.provider))} settings.`;
+  if (blocked.main && (blocked.fallback || blocked.saved === 1)) {
+    const m = blocked.main;
+    const text = blocked.fallback ? `${esc(blockedSentence(r.task, 2, input.providerName(m.provider)))}.` : isBlocked(m);
+    return { note: [{ text, about: "main" }], action: (cls) => chooseInstead(m, `main-${id}`, input, cls), blocked: true };
+  }
+  if (blocked.main) {
+    const m = blocked.main;
+    return { note: [{ text: `${isBlocked(m)} Runs on its fallback for now.`, about: "main" }], action: (cls) => chooseInstead(m, `main-${id}`, input, cls), blocked: false };
+  }
+  if (blocked.fallback && !r.stopped) {
+    const f = blocked.fallback;
+    return { note: [{ text: `Its fallback ${isBlocked(f)}`, about: "fallback" }], action: (cls) => chooseInstead(f, `fallback-${id}`, input, cls), blocked: false };
+  }
   if (r.stopped) {
     const m = r.stopped.main;
     const name = input.nameOf?.(m) ?? m.model;
@@ -303,7 +355,11 @@ function dropdown(r: TaskRoute, role: "main" | "fallback", list: Offered[], show
   const inList = now ? list.some((m) => modelKey(m) === value) : false;
   // The saved model where the list no longer has it, kept as it is.
   const state = now?.model?.state;
-  const keptTag = now && !inList
+  // Blocked by the user's settings: left out of their allowed list, or its latest call refused for them.
+  const blockedNow = Boolean(now && (now.why === "left_out" || input.blockedByCalls?.has(value)));
+  const keptTag = blockedNow
+    ? `<span class="pill bad">Blocked</span>`
+    : now && !inList
     ? now.why
       ? `<span class="pill bad">Not offered</span>`
       : state === "credit"
@@ -466,8 +522,13 @@ export function renderMain(input: PickerPageInput): string {
     return need.blocked && need.action?.("btn") ;
   });
   const rows = input.routes.map((r, i) => taskRow(r, input, i === fixAt)).join("\n");
+  // The tap sends back each proposal as its row shows it: only those are saved.
+  const proposed = input.routes
+    .filter((r) => r.pending && r.proposal)
+    .map((r) => `<input type="hidden" name="proposed.${esc(r.task.id)}" value="${esc(routeKey(r.proposal!))}">`)
+    .join("");
   const accept = pending
-    ? `<form method="post" action="${TASK_MODELS_PATH}/accept" data-fetch data-rows><button type="submit" class="btn primary">Accept all with one tap</button></form>`
+    ? `<form method="post" action="${TASK_MODELS_PATH}/accept" data-fetch data-rows>${proposed}<button type="submit" class="btn primary">Accept all with one tap</button></form>`
     : "";
   const terms = input.freeTerms && input.offered.some((m) => m.free && m.state === "ready")
     ? `<li>${esc(input.freeTerms.text)} ${input.freeTerms.links.map((l) => newTab(l, "ext")).join(" · ")}</li>`
@@ -476,7 +537,12 @@ export function renderMain(input: PickerPageInput): string {
     input.viewer === "friend"
       ? `<form method="post" action="${TASK_MODELS_PATH}/help" data-fetch><button type="submit" class="btn">Ask Admin for help</button></form>`
       : "";
-  const banner = `${input.problem ? `<div class="banner warn" role="alert" tabindex="-1">${esc(input.problem)}</div>` : ""}${input.said ? `<div class="banner ok" role="status" tabindex="-1">${esc(input.said)}</div>` : ""}`;
+  const fix = input.link ? ` ${newTab(input.link, "ext")}` : "";
+  const banner = [
+    input.problem ? `<div class="banner warn" role="alert" tabindex="-1">${esc(input.problem)}${fix}</div>` : "",
+    input.said ? `<div class="banner ok" role="status" tabindex="-1">${esc(input.said)}</div>` : "",
+    input.notSaved ? `<div class="banner warn" role="alert">${esc(input.notSaved)}${fix}</div>` : "",
+  ].join("");
   const primaryNext = !pending && !free && fixAt === -1;
   const next = `${help}${nextAction(TASK_MODELS_PATH, primaryNext ? "btn primary" : "btn")}`;
   return `<div class="title-row"><h1>Models</h1>${modelsSubtabs("setup")}</div>
@@ -537,6 +603,7 @@ const CSS = `
 .t-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .t-note [data-about][hidden] { display: none; }
 .t-says { margin: 0; }
+.t-act .t-set { margin-left: 10px; white-space: nowrap; }
 .t-pick { min-width: 0; }
 .pl { display: none; font-size: var(--fs-small); color: var(--muted); margin-bottom: 4px; }
 .t-note { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; font-size: var(--fs-small); color: var(--text); }
@@ -631,8 +698,8 @@ details.tr-reply p { margin: 0; color: inherit; font-size: 14px; }
   .pick-pop { width: 100%; }
   .pick-pop ul { max-height: 50vh; }
   .tasks-foot { padding: 14px 16px; }
-  .savebar { bottom: 12px; padding: 10px 12px; }
-  .savebar .sb-n { flex: 1 1 100%; }
+  .savebar { bottom: 12px; padding: 10px 12px; flex-wrap: wrap; }
+  .savebar .sb-n, .savebar .sb-err { flex: 1 1 100%; }
   .savebar .btn { flex: 1; }
 }
 `;
@@ -641,32 +708,77 @@ const ROUTE = new RegExp(`^${TASK_MODELS_PATH}(?:/(accept|change|use-free|help|t
 
 export const isTaskModelsPath = (pathname: string): boolean => ROUTE.test(pathname);
 
-function problemText(task: Task | undefined, problem: ChangeProblem): string {
+// The words for a model in a flash: its provider's name for it, else its ID.
+type NameOf = (m: Ref) => string;
+
+function problemText(task: Task | undefined, problem: ChangeProblem, model: Ref | undefined, nameOf: NameOf, providerName: (p: Provider) => string): string {
   const text: Record<ChangeProblem, string> = {
     no_such_task: "There is no such task.",
     no_main: "Choose a main model first.",
     not_your_model: "That model is not ready. Choose one from its list.",
     wrong_strength: `This task takes only ${task?.tier ?? "its strength's"} models. Choose one from its list.`,
     same_model: "The fallback must be another model than the main one.",
+    blocked: model ? `${nameOf(model)} is blocked by your ${providerName(model.provider)} settings, so nothing was saved. Choose another, or allow it there.` : "That model is blocked by your settings, so nothing was saved.",
   };
   return task ? `${task.label}: ${text[problem]}` : text[problem];
 }
 
-const PROBLEMS = new Set<string>(["no_such_task", "no_main", "not_your_model", "wrong_strength", "same_model"]);
+const PROBLEMS = new Set<string>(["no_such_task", "no_main", "not_your_model", "wrong_strength", "same_model", "blocked"]);
+
+// Why nothing was saved when an allowed list could not be read just before.
+const UNCHECKED = "Couldn't check your allowed models with the provider just now, so nothing was saved. Try again.";
 
 // What a page shows once, after a redirect, read from its address.
-function flashFrom(params: URLSearchParams): { said?: string; problem?: string } {
+function flashFrom(params: URLSearchParams, nameOf: NameOf, providerName: (p: Provider) => string): { said?: string; problem?: string; notSaved?: string; blockedAt?: Provider } {
   const problem = params.get("problem") ?? "";
-  if (PROBLEMS.has(problem)) return { problem: problemText(taskById(params.get("task") ?? ""), problem as ChangeProblem) };
+  if (problem === "unchecked") return { problem: UNCHECKED };
+  if (PROBLEMS.has(problem)) {
+    const model = parseKey(params.get("model") ?? "");
+    return { problem: problemText(taskById(params.get("task") ?? ""), problem as ChangeProblem, model, nameOf, providerName), ...(problem === "blocked" && model ? { blockedAt: model.provider } : {}) };
+  }
   const saved = (params.get("saved") ?? "").split(",").map((t) => taskById(t)).filter((t): t is Task => t !== undefined);
   const said = [saved.length ? `Saved: ${saved.length === 1 ? saved[0]!.label : `${saved.length} tasks`}.` : "", tapSaid(params)].filter(Boolean).join(" ");
-  return said ? { said } : {};
+  const skipped = skippedFrom(params.get("skipped") ?? "");
+  const notSaved = skippedText(skipped, nameOf, providerName);
+  const blockedAt = skipped.find((s) => s.model)?.model?.provider;
+  return { ...(said ? { said } : {}), ...(notSaved ? { notSaved } : {}), ...(blockedAt ? { blockedAt } : {}) };
+}
+
+// The proposals a tap skipped, as its address carries them: task~modelKey for
+// one blocked by the user's settings, task~ for one that changed.
+const skippedQuery = (skipped: Skipped[]): string => skipped.map((s) => `${s.task.id}~${s.model ? modelKey(s.model) : ""}`).join(",");
+
+function skippedFrom(text: string): Skipped[] {
+  return text
+    .split(",")
+    .filter(Boolean)
+    .flatMap((part): Skipped[] => {
+      const at = part.indexOf("~");
+      const task = taskById(at < 0 ? part : part.slice(0, at));
+      const model = at < 0 ? undefined : parseKey(part.slice(at + 1));
+      return task ? [model ? { task, why: "blocked", model } : { task, why: "changed" }] : [];
+    });
+}
+
+// Which proposals a tap did not save and why, in one line.
+function skippedText(skipped: Skipped[], nameOf: NameOf, providerName: (p: Provider) => string): string {
+  if (!skipped.length) return "";
+  const list = (labels: string[]) => (labels.length > 1 ? `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}` : labels[0]!);
+  // One clause per blocked model, naming every task it kept from being saved.
+  const byModel = new Map<string, { model: Ref; tasks: string[] }>();
+  for (const s of skipped) if (s.model) byModel.set(modelKey(s.model), { model: s.model, tasks: [...(byModel.get(modelKey(s.model))?.tasks ?? []), s.task.label] });
+  const changed = skipped.filter((s) => !s.model).map((s) => s.task.label);
+  const each = [
+    ...[...byModel.values()].map(({ model, tasks }) => `${nameOf(model)} is blocked by your ${providerName(model.provider)} settings (${list(tasks)})`),
+    ...(changed.length ? [`the proposal changed (${list(changed)})`] : []),
+  ];
+  return `Not saved: ${each.join("; ")}. ${skipped.length > 1 ? "Their rows show what they have" : "Its row shows what it has"} now.`;
 }
 
 // What a tap says it did, read from the address.
 function tapSaid(params: URLSearchParams): string {
   const n = (k: string) => Number.parseInt(params.get(k) ?? "", 10);
-  if (params.has("accepted")) return n("accepted") > 0 ? `Accepted: ${n("accepted")} ${n("accepted") === 1 ? "task uses its" : "tasks use their"} proposed models.` : "There was nothing to accept.";
+  if (params.has("accepted")) return n("accepted") > 0 ? `Accepted: ${n("accepted")} ${n("accepted") === 1 ? "task uses its" : "tasks use their"} proposed models.` : params.get("skipped") ? "" : "There was nothing to accept.";
   if (params.has("free")) return n("free") > 0 ? `${n("free")} ${n("free") === 1 ? "task now uses a free model" : "tasks now use your free models"}. Change any task below.` : "There was nothing to set.";
   if (params.get("asked") === "1") return "Sent to Admin: this item's name and its reason only.";
   return "";
@@ -681,32 +793,49 @@ export async function handleTaskModels(
   const url = new URL(request.url);
   const [, verb] = ROUTE.exec(url.pathname) ?? [];
   const wantsJson = (request.headers.get("accept") ?? "").includes("application/json");
-  const state = async (flash: { said?: string; problem?: string }): Promise<PickerPageInput> => {
+  const providerName = (p: Provider) => plugins[p]?.connect.guide.short ?? PROVIDER_NAMES[p];
+  type Flash = { said?: string; problem?: string; notSaved?: string; blockedAt?: Provider };
+  // The settings page that unblocks a model, beside the words that name it.
+  const linkFor = (f: Flash): Link | undefined => (f.blockedAt ? plugins[f.blockedAt]?.connect.guide.accountSettings : undefined);
+  const state = async ({ blockedAt, ...flash }: Flash): Promise<PickerPageInput> => {
     const { offered, routes } = await readTaskRoutes(db, plugins, userId);
-    const providerName = (p: Provider) => plugins[p]?.connect.guide.short ?? PROVIDER_NAMES[p];
     const noToolUse = (m: Ref) => plugins[m.provider]?.connect.noToolUse?.(m.model) !== undefined;
     const freeTerms = offered.filter((m) => m.free && m.state === "ready").map((m) => plugins[m.provider]?.connect.freeModelTerms).find(Boolean);
     const accountSettings = (p: Provider) => plugins[p]?.connect.guide.accountSettings;
     const credits = (p: Provider) => plugins[p]?.connect.guide.credits;
     // Only a strength with fewer than two Ready models links to what makes more Ready.
     const short = TASKS.some((t) => offeredFor(t, offered).length < 2);
-    const [nameOf, toReady, lines, hosts] = await Promise.all([readModelNames(db), short ? readToReady(db, plugins, userId) : undefined, readLinesInForce(db), readHostsWaiting(db)]);
-    return { viewer, offered, routes, providerName, noToolUse, freeTerms, accountSettings, credits, nameOf, toReady, ...(lines ? { lines } : {}), ...(hosts ? { hostsReading: true } : {}), ...flash };
+    const [nameOf, toReady, lines, hosts, blockedByCalls] = await Promise.all([
+      readModelNames(db),
+      short ? readToReady(db, plugins, userId) : undefined,
+      readLinesInForce(db),
+      readHostsWaiting(db),
+      readBlockedByCalls(db, plugins, userId),
+    ]);
+    const link = linkFor({ blockedAt });
+    return { viewer, offered, routes, providerName, noToolUse, freeTerms, accountSettings, credits, nameOf, toReady, blockedByCalls, ...(lines ? { lines } : {}), ...(hosts ? { hostsReading: true } : {}), ...(link ? { link } : {}), ...flash };
+  };
+  const names = async (): Promise<NameOf> => {
+    const nameOf = await readModelNames(db);
+    return (m) => nameOf(m) ?? m.model;
   };
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
   // After an action: in place, the page's <main> with what it said; without
   // the script, a redirect to the page with it in the address.
-  const done = async (flash: { said?: string; problem?: string }, query: Record<string, string>, status = 200): Promise<Response> => {
-    if (wantsJson) return flash.problem ? json({ problem: flash.problem }, status) : json({ main: renderMain(await state(flash)) });
+  const done = async (flash: Flash, query: Record<string, string>, status = 200): Promise<Response> => {
+    const link = linkFor(flash);
+    if (wantsJson) return flash.problem ? json({ problem: flash.problem, ...(link ? { link } : {}) }, status) : json({ main: renderMain(await state(flash)) });
     return new Response(null, { status: 303, headers: { location: `${url.origin}${TASK_MODELS_PATH}?${new URLSearchParams(query)}` } });
   };
 
   if (!verb) {
     if (request.method !== "GET") return new Response(null, { status: 405 });
-    // The account line's credit figure, live, before the lists are worked out.
+    // The account line's credit figure and the account's allowed models, each
+    // read live once, before the lists are worked out (the owner, 2026-11-29:
+    // no background job). A list that cannot be read stays as last read.
     const first = PROVIDERS.find((p) => plugins[p]);
-    if (first) await readAccountLive(db, plugins[first]!, userId);
-    return new Response(renderPickerPage(await state(flashFrom(url.searchParams))), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+    await Promise.all([first ? readAccountLive(db, plugins[first]!, userId) : undefined, readAllowedLive(db, plugins, userId, now)]);
+    return new Response(renderPickerPage(await state(flashFrom(url.searchParams, await names(), providerName))), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
   }
   if (request.method !== "POST") return new Response(null, { status: 405 });
   // A form posted from another site is refused.
@@ -721,12 +850,22 @@ export async function handleTaskModels(
   // The rows the user changed: /change's own, and those sent with a tap.
   const changes: TaskChange[] = [...new Set(form.getAll("task").filter((t): t is string => typeof t === "string"))].map((task) => ({ task, main: field(`main.${task}`), fallback: field(`fallback.${task}`) }));
   const saved: Record<string, string> = changes.length ? { saved: changes.map((c) => c.task).join(",") } : {};
-  const refuse = (r: ChangeRefusal) => done({ problem: problemText(taskById(r.task), r.problem) }, { problem: r.problem, task: r.task }, 400);
-  const said = (query: Record<string, string>) => done(flashFrom(new URLSearchParams(query)), query);
+  const refuse = async (r: ChangeRefusal) => {
+    const query = { problem: r.problem, task: r.task, ...(r.model ? { model: modelKey(r.model) } : {}) };
+    return done(flashFrom(new URLSearchParams(query), await names(), providerName), query, 400);
+  };
+  const said = async (query: Record<string, string>) => done(flashFrom(new URLSearchParams(query), await names(), providerName), query);
 
+  // What writes a choice reads the account's allowed models live first, so a
+  // model the user's settings block now is never saved (the owner, 2026-11-29).
+  if (verb === "accept" || verb === "use-free" || verb === "change") {
+    if (await readAllowedLive(db, plugins, userId, now)) return done({ problem: UNCHECKED }, { problem: "unchecked" }, 503);
+  }
   if (verb === "accept") {
-    const n = await acceptProposals(db, plugins, userId, now, changes);
-    return typeof n === "number" ? said({ ...saved, accepted: String(n) }) : refuse(n);
+    // Each proposal as its row showed it: only those are saved.
+    const shown = new Map(TASKS.map((t) => [t.id, field(`proposed.${t.id}`)] as const).filter(([, v]) => v));
+    const n = await acceptProposals(db, plugins, userId, now, shown, changes);
+    return "accepted" in n ? said({ ...saved, accepted: String(n.accepted), ...(n.skipped.length ? { skipped: skippedQuery(n.skipped) } : {}) }) : refuse(n);
   }
   if (verb === "use-free") {
     const set = await useFreeModels(db, plugins, userId, now, changes);
@@ -750,5 +889,5 @@ export async function handleTaskModels(
     .bind(userId, "Model for each task", "asked for help choosing a model for each task", now.toISOString())
     .run();
   const asked = { asked: "1" };
-  return wantsJson ? json({ said: flashFrom(new URLSearchParams(asked)).said }) : said(asked);
+  return wantsJson ? json({ said: flashFrom(new URLSearchParams(asked), await names(), providerName).said }) : said(asked);
 }

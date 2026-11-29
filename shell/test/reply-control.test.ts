@@ -202,6 +202,38 @@ describe("the reply control", () => {
     expect((await stub.waits())[0]!.nextDeliveryAt).toBeNull();
   });
 
+  // T119: models.cos's reply when every model the task has saved is blocked
+  // by the user's OpenRouter settings, as the image reports the step's failure.
+  const BLOCKED = "models_blocked: Both models for Matching questions are blocked by your OpenRouter settings. Choose another model for it on Models › Setup › Model for each task (/chief-of-staff/models/setup/tasks).";
+  const notice = `Both models for Matching questions are blocked by your OpenRouter settings. <a href="/chief-of-staff/models/setup/tasks#task-match">Choose another</a>`;
+
+  it("says a step failed because both of its task's models are blocked, with Choose another, and does not deliver it again by itself", async () => {
+    const { runId, stub } = await startedRun(async (body, run) => {
+      if (body.start) {
+        await openWaitIn(run, { callId: "adk-q", name: "ask_owner", args: { question: "Notice period?" } });
+        return waiting("adk-q");
+      }
+      return { outcome: "failed", error: { kind: "model_refused", message: BLOCKED } };
+    });
+    await parked(stub);
+    await post({ action: "answer", run: runId, call: "adk-q", answer: "one month" });
+    await parked(stub, 2);
+    // Failed at once: no delivery is due by itself, only Deliver again.
+    expect((await stub.waits())[0]).toMatchObject({ failedDeliveries: 1, nextDeliveryAt: null, deliveredAt: null });
+    const html = await (await send(`${BASE}?run=${runId}`)).text();
+    expect(html).toContain(`<div class="banner warn" role="alert">${notice}</div>`);
+    expect(html).not.toContain("result failed 1 times");
+    expect(html).toContain("Deliver again");
+  });
+
+  it("says a run's first step failed because both of its task's models are blocked, with Choose another", async () => {
+    const { runId, stub } = await startedRun(async () => ({ outcome: "failed", error: { kind: "model_refused", message: BLOCKED } }));
+    await finished(stub);
+    const html = await (await send(`${BASE}?run=${runId}`)).text();
+    expect(html).toContain(`<div class="banner warn" role="alert">${notice}</div>`);
+    expect(html).not.toContain("Finished, its last step failed");
+  });
+
   it("refreshes a run's page while a step is under way", async () => {
     let release_: () => void = () => undefined;
     const held = new Promise<void>((resolve) => (release_ = resolve));

@@ -5,7 +5,7 @@
 import { env } from "cloudflare:test";
 import { ConnectProblem, ProviderRefusal, type AccountInfo, type CallRecord, type ConnectionFields, type ProviderPlugin, type ProviderReply, type Usage } from "../src/proxy/plugin";
 import { vaultSecrets, type SecretStore } from "../src/providers/secrets";
-import { writeSnapshot } from "../src/prices/store";
+import { currentSnapshot, readSnapshotRows, readStoredCatalog, writeSnapshot } from "../src/prices/store";
 import { CATALOG_VERSION, type OpenRouterCatalog } from "../src/prices/openrouter";
 import type { Lines } from "../src/prices/tiers";
 import type { PriceRow, Provider } from "../src/prices/types";
@@ -24,6 +24,11 @@ export interface TestPlugin extends ProviderPlugin {
   records: Record<string, CallRecord | Error>;
   // The IDs readCallRecord was asked for, and with which credential.
   recordReads: Array<{ credential: unknown; callId: string }>;
+  // What the account's allowed list (readAccountModels) answers: these IDs,
+  // or an Error; unset, every model the price snapshot names.
+  allowed?: string[] | Error;
+  // How many times the allowed list was read.
+  accountReads: number;
 }
 
 // Made per run; no real key is ever in the repository.
@@ -61,8 +66,18 @@ export const testPlugin = (
         if (returned.get("code") !== `code-for-${verifier}`) throw new ConnectProblem("That authorization was refused.");
         return { fields: { method: "oauth_pkce", key_hash: "a".repeat(64) }, secret: `issued-key-${verifier}` };
       },
-      // The account's live list: the seeded models.
-      readAccountModels: async () => ["test-luna", "test-mini", "test-sonnet"],
+      // The account's live list (OpenRouter's /models/user): `allowed` where a
+      // test sets it, else every model the current price snapshot names, so
+      // nothing is left out; an Error is a list that cannot be read.
+      readAccountModels: async () => {
+        plugin.accountReads++;
+        if (plugin.allowed instanceof Error) throw plugin.allowed;
+        if (plugin.allowed) return plugin.allowed;
+        const snapshot = await currentSnapshot(env.DB);
+        if (!snapshot) return [];
+        const [catalog, rows] = await Promise.all([readStoredCatalog(env.DB, snapshot.id), readSnapshotRows(env.DB, snapshot.id)]);
+        return [...new Set([...(catalog?.models ?? []).map((m) => m.id), ...rows.map((r) => r.model)])];
+      },
       canCall: (m) => !opts.cannotCall?.includes(m),
       noToolUse: (m) => (opts.noToolUse?.includes(m) ? "lists no tool support for it" : undefined),
       ...(opts.account ? { readAccount: async () => plugin.account } : {}),
@@ -85,6 +100,7 @@ export const testPlugin = (
     minted: [],
     records: {},
     recordReads: [],
+    accountReads: 0,
     async readCallRecord(credential, callId) {
       plugin.recordReads.push({ credential, callId });
       const record = plugin.records[callId];

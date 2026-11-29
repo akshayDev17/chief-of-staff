@@ -37,7 +37,7 @@ import type { AccountInfo, PlainReason, PluginRegistry, ProviderPlugin } from ".
 import type { ProxyOutcome } from "../proxy/proxy";
 import type { Lines } from "../prices/tiers";
 import { PROVIDERS, type Provider } from "../prices/types";
-import { latestTestWrite, readLatestTests, type LatestTest } from "./latest-tests";
+import { blockedBySettings, latestTestWrite, readLatestTests, type LatestTest } from "./latest-tests";
 import { blockKind, listOffer, testRecord, type OfferRow, type Refused } from "./test-model";
 
 // A row's place in the strip: Ready, Needs credit, or Needs a step (the settings leave it out, a router needs its cap, it has no
@@ -125,6 +125,27 @@ const SAYS_NOTHING = new Set<PlainReason>(["busy", "no_reply", "not_set_up", "no
 
 // Whether a refusal for `reason` marks the model Failed when used.
 export const marksModel = (reason: PlainReason): boolean => !SAYS_NOTHING.has(reason);
+
+// The models whose latest call on the current key (a task's or a Test's) the
+// provider refused because of the user's settings, by modelKey: Model for
+// each task says so on the rows that use them until a later call answers.
+export async function readBlockedByCalls(db: D1Database, plugins: PluginRegistry, userId: string): Promise<Set<string>> {
+  const found = await Promise.all(
+    PROVIDERS.filter((p) => plugins[p]).map(async (p) =>
+      [...(await readLatestTests(db, userId, p)).values()]
+        .filter((t) => t.state === "failed" && !t.earlierKey && blockedBySettings(t.result.reason, plugins[p]!.connect.isRouter?.(t.model) === true))
+        .map((t) => `${p}|${t.model}`),
+    ),
+  );
+  return new Set(found.flat());
+}
+
+// Whether the provider refused this call because of the user's settings.
+export function refusedBySettings(plugins: PluginRegistry, outcome: ProxyOutcome, connection: Parameters<ProviderPlugin["connect"]["classify"]>[1]): boolean {
+  const plugin = plugins[outcome.provider];
+  if (outcome.kind !== "provider_error" || !outcome.failure || !plugin) return false;
+  return blockedBySettings(plugin.connect.classify(outcome.failure, connection).reason, plugin.connect.isRouter?.(outcome.model) === true);
+}
 
 // What a task's own call showed about its model: a refusal marks it Failed
 // when used, with the plain reason; an answer, streamed or not, takes back an

@@ -195,6 +195,17 @@ describe("the page", () => {
     expect(html).toContain("The run failed: model_refused: budget_spent: model budget reached");
   });
 
+  it("says a run failed because both of its task's models are blocked by the user's OpenRouter settings, with Choose another", async () => {
+    const message = "models_blocked: Both models for Matching questions are blocked by your OpenRouter settings. Choose another model for it on Models › Setup › Model for each task (/chief-of-staff/models/setup/tasks).";
+    const { runId, stub, begin } = await runWith(() => ({ outcome: "failed", error: { kind: "model_refused", message } }), { type: "usage_check", text: "match" }, { userId });
+    await begin();
+    await finished(stub);
+    const html = await (await get(`?run=${runId}`)).text();
+    expect(html).toContain(
+      `<div class="banner warn" role="alert">Both models for Matching questions are blocked by your OpenRouter settings. <a href="/chief-of-staff/models/setup/tasks#task-match">Choose another</a></div>`,
+    );
+  });
+
   it("refuses a run id that is not one of the user's usage check runs", async () => {
     const runId = crypto.randomUUID();
     await env.RUN.getByName(runObjectName(userId, runId)).begin({ userId, runId, type: "proof", imageTag: "agent-v0.2.0-1" }, NOW);

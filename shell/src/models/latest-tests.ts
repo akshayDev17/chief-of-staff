@@ -62,6 +62,26 @@ export function latestTestWrite(
     .bind(userId, provider, model, state, JSON.stringify(record), testedAt.toISOString());
 }
 
+// The refusals that say the user's own settings on the provider block the
+// model (its privacy settings, provider preferences or guardrails). A
+// router's `no_fit` may be its price cap instead, so it is not one.
+const BY_SETTINGS: ReadonlySet<string> = new Set<TestRefusal>(["no_permission", "no_fit"]);
+
+export const blockedBySettings = (reason: string | undefined, router: boolean): boolean => !router && reason !== undefined && BY_SETTINGS.has(reason);
+
+// `models`, which the account's allowed list includes again: a refusal of
+// theirs for the user's settings is taken back, since those settings now
+// allow them, so no row says they are blocked.
+export async function forgetSettingsRefusals(db: D1Database, userId: string, provider: string, models: readonly string[], isRouter: (model: string) => boolean): Promise<void> {
+  if (!models.length) return;
+  const latest = await readLatestTests(db, userId, provider);
+  const gone = models.filter((m) => {
+    const t = latest.get(m);
+    return t?.state === "failed" && blockedBySettings(t.result.reason, isRouter(m));
+  });
+  if (gone.length) await db.batch(gone.map((m) => db.prepare("DELETE FROM model_latest_tests WHERE user_id = ? AND provider = ? AND model = ? AND state = 'failed'").bind(userId, provider, m)));
+}
+
 interface LatestRecord {
   model: string;
   state: LatestTest["state"];

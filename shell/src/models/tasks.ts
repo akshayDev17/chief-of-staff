@@ -62,14 +62,22 @@
 // named in its ledger row. What each call showed marks its model
 // (models/ready.ts recordUse): a refusal, Failed when used on its Providers
 // row; an answer takes that back. An outcome the fallback gave carries the
-// main model's own as `fellBackFrom`, so the caller can say why.
+// main model's own as `fellBackFrom`, so the caller can say why. A refusal
+// for the user's settings at the provider re-reads their allowed list once
+// (models/account-list.ts); when every model the task has saved is blocked
+// so, the outcome carries `blocked`, the notice the step fails with at once
+// ("Both models for <task> are blocked by your OpenRouter settings"), and no
+// other model is tried. Nothing here writes a saved choice but the user's
+// own taps (changeTasks, acceptProposals, useFreeModels).
 
 import { TASK_MODELS_PATH } from "../paths";
 import { strengthChip, type Tier } from "../prices/tiers";
 import type { Provider } from "../prices/types";
 import type { ModelRequest, PluginRegistry } from "../proxy/plugin";
-import { callModel, type CallOutcome, type ModelChoice } from "../proxy/proxy";
-import { readAllRows, recordUse, type RowState, type TableRow } from "./ready";
+import { readConnection } from "../proxy/connections";
+import { callModel, PROVIDER_NAMES, type CallOutcome, type ModelChoice } from "../proxy/proxy";
+import { refreshAccountList } from "./account-list";
+import { readAllRows, recordUse, refusedBySettings, type RowState, type TableRow } from "./ready";
 import { blockKind } from "./test-model";
 
 export interface Task {
@@ -260,7 +268,11 @@ function savedRoute<M extends Offered>(r: ChoiceRecord, byKey: Map<string, M>): 
 }
 
 // `offered`: every model the provider offers the user, Ready or not.
-export async function readTaskRoutes(db: D1Database, plugins: PluginRegistry, userId: string): Promise<{ offered: Offered[]; routes: TaskRoute[] }> {
+export async function readTaskRoutes(
+  db: D1Database,
+  plugins: PluginRegistry,
+  userId: string,
+): Promise<{ offered: Offered[]; routes: TaskRoute[]; whyNot: (m: { provider: Provider; model: string }) => NotUsable }> {
   const { offered, whyNot } = await readOfferedModels(db, plugins, userId);
   const byKey = new Map(offered.map((m) => [modelKey(m), m]));
   const { results } = await db
@@ -289,7 +301,7 @@ export async function readTaskRoutes(db: D1Database, plugins: PluginRegistry, us
     const pending = r.set_how === "accepted" && proposal !== undefined && !sameRoute(route, proposal);
     return { task, proposal, current: { ...route, setHow: r.set_how }, pending, ...fallbackGone };
   });
-  return { offered, routes };
+  return { offered, routes, whyNot };
 }
 
 // The task's saved choice as stored, or null: no model is read or offered.
@@ -304,13 +316,39 @@ export const readChoice = (db: D1Database, userId: string, task: string): Promis
 export async function routeTask(db: D1Database, plugins: PluginRegistry, userId: string, task: string): Promise<Route | undefined> {
   const r = await readChoice(db, userId, task);
   if (!r) return undefined;
-  const { offered } = await readOfferedModels(db, plugins, userId);
+  return routeOf(r, (await readOfferedModels(db, plugins, userId)).offered);
+}
+
+function routeOf(r: ChoiceRecord, offered: Offered[]): Route | undefined {
   const route = savedRoute(r, new Map(offered.map((m) => [modelKey(m), m])));
   if (!("stopped" in route)) return route;
   return route.stopped.fallback ? { main: route.stopped.fallback } : undefined;
 }
 
 type ModelRef = { provider: Provider; model: string };
+
+// The models a saved choice names: its main model, then its fallback.
+const savedModels = (r: ChoiceRecord): ModelRef[] => [
+  { provider: r.main_provider, model: r.main_model },
+  ...(r.fallback_provider && r.fallback_model ? [{ provider: r.fallback_provider, model: r.fallback_model }] : []),
+];
+
+// The notice for a task whose every saved model the user's settings on the
+// provider block (`count`, one or two models): the step that needed it
+// stops at once with it, with no other model tried (the owner, 2026-11-29).
+export const blockedSentence = (task: Task, count: number, provider: string): string =>
+  count > 1 ? `Both models for ${task.label} are blocked by your ${provider} settings` : `The model for ${task.label} is blocked by your ${provider} settings`;
+
+const BLOCKED_SENTENCE = /(?:Both models for (.+?) are|The model for (.+?) is) blocked by your (\S+) settings/;
+
+// The notice in a failed step's words (the agent's message carries
+// models.cos's own), and the task it names.
+export function readBlockedNotice(text: string | null | undefined): { text: string; task: Task } | undefined {
+  const found = text ? BLOCKED_SENTENCE.exec(text) : null;
+  const label = found?.[1] ?? found?.[2];
+  const task = label ? TASKS.find((t) => t.label === label) : undefined;
+  return found && task ? { text: found[0], task } : undefined;
+}
 
 function prepareChoiceWrite(db: D1Database, userId: string, task: string, route: { main: ModelRef; fallback?: ModelRef }, setHow: "accepted" | "changed", now: Date): D1PreparedStatement {
   return db
@@ -323,19 +361,51 @@ function prepareChoiceWrite(db: D1Database, userId: string, task: string, route:
     .bind(userId, task, route.main.provider, route.main.model, route.fallback?.provider ?? null, route.fallback?.model ?? null, setHow, now.toISOString());
 }
 
-// The one tap: every pending task takes its proposal, all or none, with
-// `changes`, the user's own choices for other rows, saved as they chose them
-// in the same write (changeTasks): a task the user changed, now or before,
-// is kept. Returns how many took their proposal, or the refused change.
-export async function acceptProposals(db: D1Database, plugins: PluginRegistry, userId: string, now: Date, changes: TaskChange[] = []): Promise<number | ChangeRefusal> {
-  const { offered, routes } = await readTaskRoutes(db, plugins, userId);
-  const writes = await changeWrites(db, userId, offered, changes, now);
+// A route as the page shows it, to send back with the one tap: its main
+// model's key, then its fallback's, or "" for none.
+export const routeKey = (r: Route): string => `${modelKey(r.main)} ${r.fallback ? modelKey(r.fallback) : ""}`.trimEnd();
+
+// A proposal the one tap did not save: one of its models is now blocked by
+// the user's settings on the provider (`model`), or it changed since the page
+// showed it. Either way the task keeps what it had, and its row shows the
+// proposal now.
+export interface Skipped {
+  task: Task;
+  why: "blocked" | "changed";
+  model?: ModelRef;
+}
+
+// The one tap: every pending task takes the proposal its row showed
+// (`shown`, task -> routeKey), with `changes`, the user's own choices for
+// other rows, saved as they chose them in the same write (changeTasks): a
+// task the user changed, now or before, is kept. A proposal that is not
+// what its row showed (a model in it is blocked now, or it changed) is not
+// saved, so the tap never saves a choice the user did not see. Returns how
+// many took their proposal and the ones skipped, or the refused change, in
+// which case nothing is saved.
+export async function acceptProposals(
+  db: D1Database,
+  plugins: PluginRegistry,
+  userId: string,
+  now: Date,
+  shown: ReadonlyMap<string, string>,
+  changes: TaskChange[] = [],
+): Promise<{ accepted: number; skipped: Skipped[] } | ChangeRefusal> {
+  const { offered, routes, whyNot } = await readTaskRoutes(db, plugins, userId);
+  const writes = await changeWrites(db, userId, offered, whyNot, changes, now);
   if (!Array.isArray(writes)) return writes;
   const changed = new Set(changes.map((c) => c.task));
   const pending = routes.filter((r) => r.pending && !changed.has(r.task.id));
-  const all = [...writes, ...pending.map((r) => prepareChoiceWrite(db, userId, r.task.id, r.proposal!, "accepted", now))];
+  const take = pending.filter((r) => shown.get(r.task.id) === routeKey(r.proposal!));
+  // Every proposal a row showed that is not saved, including one whose task
+  // has no proposal now (its strength's last Ready model is blocked).
+  const skipped = TASKS.filter((t) => shown.has(t.id) && !changed.has(t.id) && !take.some((r) => r.task.id === t.id)).map((task): Skipped => {
+    const model = shown.get(task.id)!.split(" ").map(parseKey).find((m) => m && whyNot(m) === "left_out");
+    return model ? { task, why: "blocked", model } : { task, why: "changed" };
+  });
+  const all = [...writes, ...take.map((r) => prepareChoiceWrite(db, userId, r.task.id, r.proposal!, "accepted", now))];
   if (all.length) await db.batch(all);
-  return pending.length;
+  return { accepted: take.length, skipped };
 }
 
 // The one tap for free models: every task with no model and no proposal
@@ -343,8 +413,8 @@ export async function acceptProposals(db: D1Database, plugins: PluginRegistry, u
 // own choice (a later proposal never overwrites it), with `changes` saved as
 // acceptProposals saves them. Returns the tasks set, or the refused change.
 export async function useFreeModels(db: D1Database, plugins: PluginRegistry, userId: string, now: Date, changes: TaskChange[] = []): Promise<Array<{ task: Task; route: Route }> | ChangeRefusal> {
-  const { offered, routes } = await readTaskRoutes(db, plugins, userId);
-  const writes = await changeWrites(db, userId, offered, changes, now);
+  const { offered, routes, whyNot } = await readTaskRoutes(db, plugins, userId);
+  const writes = await changeWrites(db, userId, offered, whyNot, changes, now);
   if (!Array.isArray(writes)) return writes;
   const changed = new Set(changes.map((c) => c.task));
   const set = freeRoutes(offered, routes).filter((s) => !changed.has(s.task.id));
@@ -353,7 +423,9 @@ export async function useFreeModels(db: D1Database, plugins: PluginRegistry, use
   return set;
 }
 
-export type ChangeProblem = "no_such_task" | "no_main" | "not_your_model" | "wrong_strength" | "same_model";
+// `blocked`: the user's settings on the provider leave the model out of
+// their allowed list (read live just before), so it is never saved.
+export type ChangeProblem = "no_such_task" | "no_main" | "not_your_model" | "wrong_strength" | "same_model" | "blocked";
 
 // One task's choice as the user sent it: each model named by provider and
 // model (modelKey), the fallback "" for none.
@@ -363,7 +435,7 @@ export interface TaskChange {
   fallback: string;
 }
 
-const parseKey = (key: string): ModelRef | undefined => {
+export const parseKey = (key: string): ModelRef | undefined => {
   const at = key.indexOf("|");
   return at > 0 && at < key.length - 1 ? { provider: key.slice(0, at) as Provider, model: key.slice(at + 1) } : undefined;
 };
@@ -371,16 +443,26 @@ const parseKey = (key: string): ModelRef | undefined => {
 export interface ChangeRefusal {
   task: string;
   problem: ChangeProblem;
+  // The model it is about, for `blocked`.
+  model?: ModelRef;
 }
 
 // The writes that set each task to the models the user chose, among
 // `offered` (their Ready ones): each one of the task's strength, the
 // fallback another model or none. A model the task's saved choice already
-// names in that role may stay as it is, whatever it is now (one of another
-// strength saved before the rule, or one no longer Ready, which then still
-// reads as it does), so a change to one role never forces the other. Returns
-// the first refused change and why instead, so nothing is written.
-async function changeWrites(db: D1Database, userId: string, offered: Offered[], changes: TaskChange[], now: Date): Promise<D1PreparedStatement[] | ChangeRefusal> {
+// names in that role may stay as it is (one of another strength saved
+// before the rule, or one that needs credit, which then still reads as it
+// does), so a change to one role never forces the other, but never one the
+// user's settings block (`whyNot` left_out): a blocked model is never saved.
+// Returns the first refused change and why instead, so nothing is written.
+async function changeWrites(
+  db: D1Database,
+  userId: string,
+  offered: Offered[],
+  whyNot: (m: ModelRef) => NotUsable,
+  changes: TaskChange[],
+  now: Date,
+): Promise<D1PreparedStatement[] | ChangeRefusal> {
   const byKey = new Map(offered.map((m) => [modelKey(m), m]));
   const writes: D1PreparedStatement[] = [];
   for (const c of changes) {
@@ -393,16 +475,18 @@ async function changeWrites(db: D1Database, userId: string, offered: Offered[], 
       const model = saved?.[`${role}_model`];
       return provider && model ? modelKey({ provider, model }) : undefined;
     };
-    const pick = (key: string, role: "main" | "fallback"): ModelRef | ChangeProblem => {
-      if (key === kept(role)) return parseKey(key)!;
+    const pick = (key: string, role: "main" | "fallback"): ModelRef | ChangeRefusal => {
+      const ref = parseKey(key);
+      if (ref && !byKey.has(key) && whyNot(ref) === "left_out") return { task: c.task, problem: "blocked", model: ref };
+      if (key === kept(role)) return ref!;
       const m = byKey.get(key);
-      if (!m || m.state !== "ready") return "not_your_model";
-      return ofStrength(task, m) ? m : "wrong_strength";
+      if (!m || m.state !== "ready") return { task: c.task, problem: "not_your_model" };
+      return ofStrength(task, m) ? m : { task: c.task, problem: "wrong_strength" };
     };
     const main = pick(c.main, "main");
-    if (typeof main === "string") return { task: c.task, problem: main };
+    if ("problem" in main) return main;
     const fallback = c.fallback ? pick(c.fallback, "fallback") : undefined;
-    if (typeof fallback === "string") return { task: c.task, problem: fallback };
+    if (fallback && "problem" in fallback) return fallback;
     if (fallback && modelKey(fallback) === modelKey(main)) return { task: c.task, problem: "same_model" };
     writes.push(prepareChoiceWrite(db, userId, c.task, { main, fallback }, "changed", now));
   }
@@ -412,7 +496,8 @@ async function changeWrites(db: D1Database, userId: string, offered: Offered[], 
 // Sets each task to the models the user chose, all or none (changeWrites).
 // Returns the first refused change and why, or undefined once all are saved.
 export async function changeTasks(db: D1Database, plugins: PluginRegistry, userId: string, changes: TaskChange[], now: Date): Promise<ChangeRefusal | undefined> {
-  const writes = await changeWrites(db, userId, await readOffered(db, plugins, userId), changes, now);
+  const { offered, whyNot } = await readOfferedModels(db, plugins, userId);
+  const writes = await changeWrites(db, userId, offered, whyNot, changes, now);
   if (!Array.isArray(writes)) return writes;
   if (writes.length) await db.batch(writes);
   return undefined;
@@ -433,6 +518,8 @@ export interface NoModel {
   kind: "no_model";
   task: string;
   detail: string;
+  // Every model the task has saved is left out of the user's allowed list.
+  blocked?: string;
 }
 
 const choiceOf = (m: Offered, call: TaskCall): ModelChoice => ({
@@ -442,32 +529,48 @@ const choiceOf = (m: Offered, call: TaskCall): ModelChoice => ({
   request: call.request(m),
 });
 
-export async function callTask(
-  db: D1Database,
-  plugins: PluginRegistry,
-  call: TaskCall,
-  now: () => Date = () => new Date(),
-): Promise<CallOutcome | NoModel> {
-  const route = await routeTask(db, plugins, call.userId, call.task);
+// `blocked`: every model the task has saved is blocked by the user's
+// settings on the provider, by its allowed list or by this call's refusals,
+// so nothing answered; blockedSentence says it.
+export type TaskOutcome = (CallOutcome & { blocked?: string }) | NoModel;
+
+const CHOOSE_ANOTHER = `choose another on Models › Setup › Model for each task (${TASK_MODELS_PATH})`;
+
+export async function callTask(db: D1Database, plugins: PluginRegistry, call: TaskCall, now: () => Date = () => new Date()): Promise<TaskOutcome> {
+  const choice = await readChoice(db, call.userId, call.task);
+  if (!choice) return { kind: "no_model", task: call.task, detail: `no model chosen for this task: choose one for it on Models › Setup › Model for each task (${TASK_MODELS_PATH})` };
+  const { offered, whyNot } = await readOfferedModels(db, plugins, call.userId);
+  const saved = savedModels(choice);
+  const providerName = plugins[choice.main_provider]?.connect.guide.short ?? PROVIDER_NAMES[choice.main_provider];
+  const task = taskById(call.task);
+  const route = routeOf(choice, offered);
   if (!route) {
-    const choice = await readChoice(db, call.userId, call.task);
+    const blocked = task && saved.every((m) => whyNot(m) === "left_out") ? blockedSentence(task, saved.length, providerName) : undefined;
     return {
       kind: "no_model",
       task: call.task,
-      detail: !choice
-        ? `no model chosen for this task: choose one for it on Models › Setup › Model for each task (${TASK_MODELS_PATH})`
-        : `no model for this task: the provider no longer offers its model; choose another on Models › Setup › Model for each task (${TASK_MODELS_PATH})`,
+      detail: blocked ? `${blocked}: ${CHOOSE_ANOTHER}` : `no model for this task: the provider no longer offers its model; ${CHOOSE_ANOTHER}`,
+      ...(blocked ? { blocked } : {}),
     };
   }
-  const { userId, task, site, company, runId } = call;
+  const { userId, site, company, runId } = call;
   const outcome = await callModel(
     db,
     plugins,
-    { userId, task, site, company, runId, main: choiceOf(route.main, call), fallback: route.fallback && choiceOf(route.fallback, call) },
+    { userId, task: call.task, site, company, runId, main: choiceOf(route.main, call), fallback: route.fallback && choiceOf(route.fallback, call) },
     now,
   );
   const { fellBackFrom, ...answer } = outcome;
   if (fellBackFrom) await recordUse(db, plugins, userId, fellBackFrom, now());
   await recordUse(db, plugins, userId, answer, now());
-  return outcome;
+  // A refusal for the user's settings: their allowed list is read again, once,
+  // so the task's row and Ready say so (no model choice is changed).
+  const refused = await Promise.all(
+    [fellBackFrom, answer].filter((o): o is NonNullable<typeof o> => o !== undefined).map(async (o) => ({ o, bySettings: refusedBySettings(plugins, o, await readConnection(db, userId, o.provider)) })),
+  );
+  const bySettings = refused.filter((r) => r.bySettings).map((r) => r.o);
+  for (const provider of new Set(bySettings.map((o) => o.provider))) await refreshAccountList(db, plugins, userId, provider, now());
+  if (answer.kind === "answered" || answer.kind === "streaming" || !task || !bySettings.includes(answer)) return outcome;
+  const blockedNow = (m: ModelRef) => whyNot(m) === "left_out" || bySettings.some((o) => modelKey(o) === modelKey(m));
+  return saved.every(blockedNow) ? { ...outcome, blocked: blockedSentence(task, saved.length, providerName) } : outcome;
 }

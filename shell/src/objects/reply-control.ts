@@ -29,7 +29,8 @@
 import { NoImageReleased, startAgentRun } from "../agent/start-run";
 import { readMailExpect } from "../mail/match";
 import { instanceType } from "../meter/prices";
-import { REPLY_CONTROL_PATH } from "../paths";
+import { readBlockedNotice } from "../models/tasks";
+import { REPLY_CONTROL_PATH, TASK_MODELS_PATH } from "../paths";
 import { CONTROLS_CSS, esc, PAGE_CSS } from "../prices/page";
 import type { Chief, RunListing } from "./chief";
 import { MIN_WAIT_TIMEOUT_SECONDS, RUN_STEPS, runObjectName, type Run, type RunMove, type RunRecord, type RunStepRecord } from "./run";
@@ -308,6 +309,14 @@ const html = (text: string, status = 200) => new Response(text, { status, header
 
 const banner = (text: string, kind: "ok" | "warn", role = "status") => `<div class="banner ${kind}" role="${role}">${text}</div>`;
 
+// A step that failed because every model its task has saved is blocked by the
+// user's settings at the provider (models/tasks.ts readBlockedNotice): the
+// notice, with Choose another on the task's row. Undefined for any other words.
+export function blockedNoticeHtml(detail: string | null | undefined): string | undefined {
+  const notice = readBlockedNotice(detail);
+  return notice ? `${esc(notice.text)}. <a href="${TASK_MODELS_PATH}#task-${esc(notice.task.id)}">Choose another</a>` : undefined;
+}
+
 const SAID: Record<string, string> = {
   started: "Started. Its first step runs in a container now; this page refreshes until it parks or finishes.",
   answered: "Answered. The run takes it in a new container on its own image tag; this page refreshes until it does.",
@@ -400,8 +409,11 @@ function renderRun(view: RunView, addresses: string[]): string {
   const runId = record.runId;
   const open = waits.filter((w) => w.state === "open");
   const lastStep = steps.at(-1);
+  const blocked = lastStep?.outcome === "failed" ? blockedNoticeHtml(lastStep.detail) : undefined;
   const status =
-    record.state === "finished"
+    blocked
+      ? banner(blocked, "warn", "alert")
+      : record.state === "finished"
       ? banner(`Finished${lastStep?.outcome === "failed" ? `, its last step failed: ${esc(lastStep.detail ?? "")}` : lastStep?.detail ? `, saying: “${esc(lastStep.detail)}”` : ""}.`, lastStep?.outcome === "failed" ? "warn" : "ok")
       : record.state === "running"
         ? banner(steps.length ? "In a step, in its container." : "Starting: its first step is queued.", "ok")
@@ -423,7 +435,7 @@ function renderRun(view: RunView, addresses: string[]): string {
     .filter((w) => record.state !== "finished" && w.state !== "open" && w.state !== "ended" && !w.deliveredAt && !w.nextDeliveryAt)
     .map(
       (w) =>
-        `${banner(`Delivering ${esc(w.name)}'s result failed ${w.failedDeliveries} times: ${esc(w.lastError ?? "")}`, "warn", "alert")}<form method="post"><input type="hidden" name="action" value="deliver-again"><input type="hidden" name="run" value="${esc(runId)}"><input type="hidden" name="call" value="${esc(w.callId)}"><button type="submit" class="btn">Deliver again</button></form>`,
+        `${blocked ? "" : banner(`Delivering ${esc(w.name)}'s result failed ${w.failedDeliveries} times: ${esc(w.lastError ?? "")}`, "warn", "alert")}<form method="post"><input type="hidden" name="action" value="deliver-again"><input type="hidden" name="run" value="${esc(runId)}"><input type="hidden" name="call" value="${esc(w.callId)}"><button type="submit" class="btn">Deliver again</button></form>`,
     )
     .join("");
   const result = (r: WaitRecord["result"]) =>
