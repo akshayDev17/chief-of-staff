@@ -10,9 +10,9 @@
 //   browserStateKey(userId, runId)                         -> a run's saved browser state (files.cos)
 //
 // A key outside the user's own prefix is refused, so code serving one user
-// cannot name another's file. The bucket binding arrives with the first
-// code that stores a file (`files.cos`, T21 part B, or the ticket that needs
-// it first); nothing writes to R2 yet.
+// cannot name another's file. The bucket is the optional binding FILES,
+// which the account does not have yet; files.cos, the first code that
+// stores a file, refuses until one is bound (src/agent/cos.ts).
 
 import { openUserFile, sealUserFile } from "./vault";
 
