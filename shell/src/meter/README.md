@@ -70,10 +70,18 @@ T50, T53 and T61.
 
 ## What it costs to run
 
-Two D1 writes per container a step starts (the row and its close), one
-indexed read of the open rows a minute, a Durable Object request a minute
-for each container running then, and one read of the month's rows per page
-view: within Workers Paid's included D1 and Durable Object amounts, $0. The
+- **Idle**: the sweep rides the Worker's existing every-minute Cron Trigger
+  (no trigger of its own) and, with no open row, costs one D1 read on the
+  open rows' partial index (migration 0019), which reads no row however
+  many closed rows there are, and no write: 43,200 reads a month
+  (`test/meter.test.ts` holds it to that one SELECT).
+- **Running**: two D1 writes per container a step starts (the row and its
+  close); while a container runs, the sweep adds one Durable Object request
+  a minute for it, and still no write.
+- **Reading**: one read of the month's rows per readout page view.
+
+All within Workers Paid's included D1 (25 billion rows read, 50 million
+written a month) and Durable Object (1 million requests) amounts: $0. The
 meter itself starts no container.
 
 ## What it does not prove

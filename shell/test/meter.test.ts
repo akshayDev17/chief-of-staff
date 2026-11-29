@@ -26,6 +26,20 @@ import { userFor } from "./test-plugin";
 const TAG = "agent-v0.1.0-1";
 const HOUR = 3_600_000;
 
+// The database, with every statement it is sent recorded (as test/host-reads.test.ts).
+function watched(db: D1Database): { db: D1Database; sent: string[] } {
+  const sent: string[] = [];
+  const proxy = new Proxy(db, {
+    get(target, prop) {
+      if (prop === "prepare") return (sql: string) => (sent.push(sql.trim()), target.prepare(sql));
+      if (prop === "batch" || prop === "exec") return (...args: unknown[]) => (sent.push(`<${String(prop)}>`), (target[prop] as (...a: unknown[]) => unknown)(...args));
+      const value = Reflect.get(target, prop);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { db: proxy, sent };
+}
+
 const open = () => env.DB.prepare("SELECT * FROM container_runs WHERE ended_at IS NULL ORDER BY id").all<Record<string, unknown>>().then((r) => r.results);
 const allRows = () =>
   env.DB.prepare("SELECT id, user_id, run_id, size, site, started_at, ended_at FROM container_runs ORDER BY id").all<{ id: number; user_id: string; run_id: string; size: string; site: string; started_at: string; ended_at: string | null }>().then((r) => r.results);
@@ -214,10 +228,32 @@ describe("the sweep of rows a step left open", () => {
     userId = (await userFor("sweep-sub")).id;
   });
 
-  it("does nothing, after one read, when no row is open", async () => {
+  it("costs one read on the open rows' index and no write when no row is open, however many closed rows there are", async () => {
     const endInRun = vi.fn();
-    expect(await endStrandedContainerRuns(env.DB, endInRun)).toBeUndefined();
+    const idle = watched(env.DB);
+    expect(await endStrandedContainerRuns(idle.db, endInRun)).toBeUndefined();
+    // Closed rows (finished steps) change nothing: still the one read.
+    await env.DB.batch(
+      Array.from({ length: 5 }, () =>
+        env.DB.prepare("INSERT INTO container_runs (user_id, run_id, size, started_at, ended_at) VALUES (?, ?, 'basic', '2026-11-20T10:00:00Z', '2026-11-20T10:00:30Z')").bind(userId, crypto.randomUUID()),
+      ),
+    );
+    expect(await endStrandedContainerRuns(idle.db, endInRun)).toBeUndefined();
     expect(endInRun).not.toHaveBeenCalled();
+    expect(idle.sent).toHaveLength(2);
+    expect(idle.sent.every((s) => /^SELECT\b/i.test(s) && s === idle.sent[0])).toBe(true);
+    // That read touches only open rows: SQLite plans it on migration 0019's partial index.
+    const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${idle.sent[0]}`).all<{ detail: string }>();
+    expect(plan.results.map((r) => r.detail).join(" ")).toContain("container_runs_open");
+  });
+
+  it("adds that one read, and no write, to the idle every-minute tick", async () => {
+    const tick = { cron: HOST_READ_CRON, scheduledTime: Date.parse("2026-11-20T10:05:00Z"), noRetry: () => {} } as ScheduledController;
+    const idle = watched(env.DB);
+    await worker.scheduled(tick, { DB: idle.db, RUN: env.RUN } as never);
+    const ours = idle.sent.filter((s) => /container_runs/.test(s));
+    expect(ours).toHaveLength(1);
+    expect(ours[0]).toMatch(/^SELECT\b/i);
   });
 
   it("closes a row whose run has no step in its container, stopping a container left running for no step", async () => {
@@ -251,11 +287,15 @@ describe("the sweep of rows a step left open", () => {
       const step = run.step({ start: { text: "x" } });
       await inStep;
       const [row] = await open();
-      const swept = await endStrandedContainerRuns(env.DB, (o) => run.endStrandedContainerRun(o.id));
+      const sweepDb = watched(env.DB);
+      const swept = await endStrandedContainerRuns(sweepDb.db, (o) => run.endStrandedContainerRun(o.id));
       release();
-      return { id: row!.id as number, swept, reply: await step };
+      return { id: row!.id as number, swept, sent: sweepDb.sent, reply: await step };
     });
     expect(seen.swept).toEqual({ ended: [], stepping: [seen.id], failed: [] });
+    // A live step's row costs the sweep its one read and no write.
+    expect(seen.sent).toHaveLength(1);
+    expect(seen.sent[0]).toMatch(/^SELECT\b/i);
     expect(seen.reply).toMatchObject({ outcome: "finished" });
     expect(await open()).toEqual([]);
   });
