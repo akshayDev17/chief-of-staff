@@ -15,6 +15,7 @@ import { currentSnapshot, readFigures, readLatestLines, readSnapshotRows, writeS
 import {
   blend,
   capFigure,
+  FIGURE_RULES,
   figureOf,
   ladderStep,
   linesOf,
@@ -61,8 +62,8 @@ describe("a model's figure", () => {
   it("takes any standard tool host when none is up, else the headline price", () => {
     expect(figureOf([host(0.2, 1, { up: false })], { input: 9, output: 9 }, AT)).toMatchObject({ basis: "any_host", hosts: 1 });
     const none = figureOf([host(0.2, 1, { tools: false }), host(0.2, 1, { standard: false })], { input: 0.3, output: 1.2 }, AT);
-    expect(none).toEqual({ usd: blend(0.3, 1.2), basis: "no_host", hosts: 0, readAt: AT });
-    expect(figureOf(undefined, { input: 0.3, output: 1.2 }, AT)).toEqual({ usd: blend(0.3, 1.2), basis: "unread", hosts: 0, readAt: AT });
+    expect(none).toEqual({ rules: FIGURE_RULES, usd: blend(0.3, 1.2), basis: "no_host", hosts: 0, readAt: AT });
+    expect(figureOf(undefined, { input: 0.3, output: 1.2 }, AT)).toEqual({ rules: FIGURE_RULES, usd: blend(0.3, 1.2), basis: "unread", hosts: 0, readAt: AT });
   });
 
   it("reads each host's price by the app's standard-price rule, its speed, tools and status", () => {
@@ -322,7 +323,7 @@ describe("a snapshot with no figures", () => {
 // say $1.20, Middle. Test Mini's ($0.25/$1, $0.32) says Middle; its stored
 // figure, $0.20, Smallest. Every reader must show the stored strength.
 const LINES: Lines = { lower: 0.3, upper: 5, lowerRaw: 0.2955, upperRaw: 4.816, models: 3, month: "2026-11", computedAt: AT };
-const stored = (model: string, usd: number, extra: Partial<StoredFigure> = {}): StoredFigure => ({ provider: "openrouter", model, usd, basis: "hosts", hosts: 1, free: false, readAt: AT, ...extra });
+const stored = (model: string, usd: number, extra: Partial<StoredFigure> = {}): StoredFigure => ({ rules: FIGURE_RULES, provider: "openrouter", model, usd, basis: "hosts", hosts: 1, free: false, readAt: AT, ...extra });
 
 async function seedStored() {
   await writeSnapshot(env.DB, {

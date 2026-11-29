@@ -12,6 +12,7 @@
 import { SOURCES } from "./sources";
 import type { Snapshot } from "./store";
 import type { HostsWaiting } from "./host-reads";
+import { NO_BOUND_REASONS, type NoBoundReason, type OutputBounds } from "./output-bounds";
 import { strengthTier, type Strength } from "./strength";
 import { strengthSentence } from "./tiers";
 import type { PriceRow, Provider } from "./types";
@@ -161,6 +162,30 @@ export interface PageInput {
   // Hosts its figures still wait for (host-reads.ts): those models'
   // strengths are from their headline price until they land.
   hosts?: HostsWaiting;
+  // How many of its figures bound a model's output, and why the others do
+  // not (output-bounds.ts).
+  outputBounds?: OutputBounds;
+}
+
+function hostsBanner(hosts: HostsWaiting | undefined): string {
+  if (!hosts) return "";
+  if (hosts.refreshing) return `<div class="banner" role="status">A refresh is reading OpenRouter's list now. Reload when it is done.</div>`;
+  return `<div class="banner" role="status">Reading each model's hosts on OpenRouter${hosts.started && hosts.waiting ? ` (${hosts.done} of ${hosts.waiting})` : ""}. Strengths may change.</div>`;
+}
+
+// The read-only check of T118's bound: each current figure's most output.
+function outputBoundsCard(b: OutputBounds | undefined): string {
+  if (!b) return "";
+  const byReason = new Map<NoBoundReason, string[]>();
+  for (const w of b.without) byReason.set(w.reason, [...(byReason.get(w.reason) ?? []), w.model]);
+  const reasons = [...byReason]
+    .map(
+      ([reason, models]) =>
+        `<li data-reason="${reason}"><span class="num">${models.length}</span>: ${esc(NO_BOUND_REASONS[reason])}<details class="more"><summary>Models</summary><p class="small">${models.map(esc).join(", ")}</p></details></li>`,
+    )
+    .join("");
+  return `<section class="card" id="output-bounds"><h2>Most output, for a call whose reply carried no usage</h2>
+<p><strong data-bound="${b.bound}" data-total="${b.total}">${b.bound} of ${b.total}</strong> figures in the current snapshot give their model's most output.</p>${reasons ? `<ul>${reasons}</ul>` : ""}</section>`;
 }
 
 function refreshBanner(snapshot: Snapshot | undefined): string {
@@ -218,7 +243,7 @@ export function renderPriceTablePage(input: PageInput): string {
 <main class="screen">
 <h1>Admin</h1>
 <h2>Price table</h2>
-${refreshBanner(input.snapshot)}${input.hosts ? `<div class="banner" role="status">Reading each model's hosts on OpenRouter${input.hosts.started && input.hosts.waiting ? ` (${input.hosts.done} of ${input.hosts.waiting})` : ""}. Strengths may change.</div>` : ""}
+${refreshBanner(input.snapshot)}${hostsBanner(input.hosts)}
 <form class="sort-by" method="get">
 <label class="small" for="price-sort">Sort by</label>
 <select id="price-sort" name="sort">${options}</select>
@@ -239,6 +264,7 @@ ${header("Output / M", "output", input.sort)}
 ${body || `<tr><td colspan="8">No prices yet.</td></tr>`}
 </tbody></table></div>
 <p class="small muted">Prices are OpenRouter's list prices in USD per million tokens, from its models API. OpenRouter routes each call itself, so every row is global. Where OpenRouter prices a model higher above a prompt length or at some times of day, the long-prompt column and the standard columns show the dearest of those prices: a call is costed from this table only when OpenRouter's reply reports no cost, and then never below what OpenRouter can charge. ${esc(strengthSentence(input.strength.lines, "OpenRouter"))}</p>
+${outputBoundsCard(input.outputBounds)}
 ${alerts}
 <section class="card"><h2>Rate limits, beside the table</h2>
 <p class="small">${esc(RATE_LIMITS.limits)} <a href="${esc(RATE_LIMITS.page)}">${esc(new URL(RATE_LIMITS.page).hostname)}</a>, read ${esc(RATE_LIMITS.read)}.</p></section>

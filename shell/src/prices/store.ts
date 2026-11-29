@@ -51,20 +51,22 @@ export interface StoredFigure extends Figure {
 
 // The statements that store figures and lines beside a snapshot: `snapshotId`,
 // or with null the newest one, written in the same batch (writeSnapshot). A
-// figure already stored for a model is kept.
+// figure already stored for a model is kept. Each keeps the rules it was
+// worked out under (tiers.ts FIGURE_RULES).
 export function figureInserts(db: D1Database, figures: readonly StoredFigure[], snapshotId: number | null): D1PreparedStatement[] {
   const insert = db.prepare(
     `INSERT INTO model_price_figures (snapshot_id, provider, model, usd_per_mtok, basis, free, hosts, input_min, input_max,
-       output_min, output_max, read_at, max_output)
+       output_min, output_max, read_at, max_output, rules)
      SELECT coalesce(?2, (SELECT max(id) FROM price_snapshots)), j.value ->> 0, j.value ->> 1, j.value ->> 2, j.value ->> 3,
-       j.value ->> 4, j.value ->> 5, j.value ->> 6, j.value ->> 7, j.value ->> 8, j.value ->> 9, j.value ->> 10, j.value ->> 11
+       j.value ->> 4, j.value ->> 5, j.value ->> 6, j.value ->> 7, j.value ->> 8, j.value ->> 9, j.value ->> 10, j.value ->> 11,
+       j.value ->> 12
      FROM json_each(?1) AS j WHERE true ON CONFLICT DO NOTHING`,
   );
   const out: D1PreparedStatement[] = [];
   for (let i = 0; i < figures.length; i += ROWS_PER_INSERT) {
     const chunk = figures.slice(i, i + ROWS_PER_INSERT).map((f) => [
       f.provider, f.model, f.usd, f.basis, f.free ? 1 : 0, f.hosts, f.input?.min ?? null, f.input?.max ?? null,
-      f.output?.min ?? null, f.output?.max ?? null, f.readAt, f.maxOutput ?? null,
+      f.output?.min ?? null, f.output?.max ?? null, f.readAt, f.maxOutput ?? null, f.rules,
     ]);
     out.push(insert.bind(JSON.stringify(chunk), snapshotId));
   }
@@ -76,9 +78,9 @@ export const figureUpdate = (db: D1Database, snapshotId: number, f: StoredFigure
   db
     .prepare(
       `UPDATE model_price_figures SET usd_per_mtok = ?3, basis = ?4, hosts = ?5, input_min = ?6, input_max = ?7, output_min = ?8,
-         output_max = ?9, read_at = ?10, max_output = ?12 WHERE snapshot_id = ?1 AND provider = ?2 AND model = ?11`,
+         output_max = ?9, read_at = ?10, max_output = ?12, rules = ?13 WHERE snapshot_id = ?1 AND provider = ?2 AND model = ?11`,
     )
-    .bind(snapshotId, f.provider, f.usd, f.basis, f.hosts, f.input?.min ?? null, f.input?.max ?? null, f.output?.min ?? null, f.output?.max ?? null, f.readAt, f.model, f.maxOutput ?? null);
+    .bind(snapshotId, f.provider, f.usd, f.basis, f.hosts, f.input?.min ?? null, f.input?.max ?? null, f.output?.min ?? null, f.output?.max ?? null, f.readAt, f.model, f.maxOutput ?? null, f.rules);
 
 // A month's lines; a month that has them keeps them.
 export const linesInsert = (db: D1Database, l: Lines, snapshotId: number | null): D1PreparedStatement =>
@@ -177,10 +179,10 @@ const toRow = (r: RowRecord): PriceRow => ({
 type FigureRecord = {
   provider: Provider; model: string; usd_per_mtok: number; basis: Basis; free: number; hosts: number;
   input_min: number | null; input_max: number | null; output_min: number | null; output_max: number | null; read_at: string;
-  max_output?: number | null;
+  max_output?: number | null; rules: number;
 };
 const toFigure = (r: FigureRecord): StoredFigure => ({
-  provider: r.provider, model: r.model, usd: r.usd_per_mtok, basis: r.basis, free: r.free === 1, hosts: r.hosts,
+  rules: r.rules, provider: r.provider, model: r.model, usd: r.usd_per_mtok, basis: r.basis, free: r.free === 1, hosts: r.hosts,
   ...(r.input_min !== null && r.input_max !== null ? { input: { min: r.input_min, max: r.input_max } } : {}),
   ...(r.output_min !== null && r.output_max !== null ? { output: { min: r.output_min, max: r.output_max } } : {}),
   readAt: r.read_at,

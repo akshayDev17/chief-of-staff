@@ -34,11 +34,25 @@
 // read; a refresh before any month has lines works them out then, unless
 // hosts are left waiting (the lines are drawn from host figures, and the
 // background read draws them), and none ever replaces a month's.
+//
+// A figure is carried forward only when it was worked out under the current
+// figure rules (tiers.ts FIGURE_RULES). One under older rules (after a
+// release that changes them, every figure the previous Worker stored, none
+// with its most output) is never carried: like a new model's, it is read now
+// or, with more than HOST_READS_NOW to read, stands at its headline price,
+// marked unread, until the background read reads it. The every-minute run
+// takes that fresh snapshot by itself at its first tick after such a release
+// (host-reads.ts), so no figure waits for Refresh or the daily refresh.
+//
+// Every refresh, whoever calls it, holds the one refresh lease (migration
+// 0023) while it reads and writes: a refresh that finds it held reads and
+// writes nothing and says so (`busy`), so two never overlap and no two write
+// a snapshot from the same read.
 
 import { HOST_READS_AT_ONCE, readAllHosts, readOpenRouter } from "./openrouter";
 import { headlineFigure, headlineFigures, headlinePrices, linesOver, strengthKey, tieredModels } from "./strength";
 import { addAlert, currentSnapshot, readFigures, readHostReads, readLatestLines, readSnapshotRows, readStoredCatalog, writeSnapshot, type StoredFigure } from "./store";
-import { figureOf, type Lines } from "./tiers";
+import { figureOf, underCurrentRules, type Lines } from "./tiers";
 import { rowKey, type PriceRow, type SourceId, type SourceResult } from "./types";
 
 export function mergeRows(rows: PriceRow[]): { rows: PriceRow[]; disagreements: string[] } {
@@ -97,12 +111,14 @@ async function figuresFor(
 ): Promise<{ figures: StoredFigure[]; waiting: number }> {
   const readAt = input.now.toISOString();
   const targets = tieredModels(rows, catalog);
+  // A figure carried forward: read, under the current rules, at the same
+  // headline price. One under older rules is read again like a new model's.
   const kept = (t: (typeof targets)[number]): StoredFigure | undefined => {
     if (input.daily) return undefined;
     const p = previous.get(strengthKey(t));
     const b = before.get(strengthKey(t));
     const holds = b !== undefined && b.input === t.headline.input && b.output === t.headline.output;
-    return p && p.basis !== "unread" && holds ? p : undefined;
+    return p && underCurrentRules(p) && p.basis !== "unread" && holds ? p : undefined;
   };
   const needed = targets.filter((t) => !t.free && !kept(t));
   const waiting = input.hostReadsNow !== undefined && needed.length > input.hostReadsNow ? needed.length : 0;
@@ -121,7 +137,66 @@ async function figuresFor(
 // Figures with the paid ones still at the headline counted as waiting.
 const withWaiting = (figures: StoredFigure[]): { figures: StoredFigure[]; waiting: number } => ({ figures, waiting: figures.filter((f) => !f.free && f.basis === "unread").length });
 
-export async function refreshPrices(input: RefreshInput): Promise<{ snapshotId: number; results: SourceResult[] }> {
+// When OpenRouter's list cannot be read, the last snapshot's figures, but
+// each one under older rules at its headline price from the kept `rows`, so
+// it waits for its hosts like a new model's; then every paid figure at the
+// headline waits. Otherwise, whatever of them waited still waits
+// (`lastWaits`).
+function figuresKept(
+  previous: StoredFigure[],
+  rows: PriceRow[],
+  catalog: Parameters<typeof tieredModels>[1],
+  readAt: string,
+  lastWaits: boolean,
+): { figures: StoredFigure[]; waiting: number } {
+  if (previous.every(underCurrentRules)) return lastWaits ? withWaiting(previous) : { figures: previous, waiting: 0 };
+  const headline = new Map(headlineFigures(rows, catalog, readAt).map((f) => [strengthKey(f), f]));
+  return withWaiting(previous.flatMap((f) => (underCurrentRules(f) ? [f] : headline.has(strengthKey(f)) ? [headline.get(strengthKey(f))!] : [])));
+}
+
+// How long a refresh holds the lease: a Cron Trigger's longest run, so a
+// refresh that stopped without letting go is taken over only once it cannot
+// be still running.
+export const REFRESH_LEASE_MS = 15 * 60_000;
+
+// What a refresh did: the snapshot it stored, each source's result and how
+// many models' hosts it left for the background read; or `busy`, when
+// another refresh held the lease, and it read and wrote nothing.
+export type RefreshOutcome = { busy: false; snapshotId: number; results: SourceResult[]; hostsWaiting: number } | { busy: true };
+
+// Takes the one lease every refresh holds while it runs (migration 0023),
+// unless another refresh holds it: true when taken.
+async function takeRefreshLease(db: D1Database, holder: string, now: Date): Promise<boolean> {
+  const { meta } = await db
+    .prepare(
+      `INSERT INTO price_refresh_lease (id, holder, taken_at) VALUES (1, ?1, ?2)
+       ON CONFLICT (id) DO UPDATE SET holder = excluded.holder, taken_at = excluded.taken_at WHERE price_refresh_lease.taken_at < ?3`,
+    )
+    .bind(holder, now.toISOString(), new Date(now.getTime() - REFRESH_LEASE_MS).toISOString())
+    .run();
+  return meta.changes > 0;
+}
+
+// Every refresh, from whichever caller (the daily Cron Trigger, Refresh
+// model list, the every-minute run after a release that changes the figure
+// rules), runs inside the one lease: two never overlap, and no two write a
+// snapshot from the same read.
+export async function refreshPrices(input: RefreshInput): Promise<RefreshOutcome> {
+  const holder = crypto.randomUUID();
+  if (!(await takeRefreshLease(input.db, holder, input.now))) return { busy: true };
+  try {
+    return { busy: false, ...(await refreshUnderLease(input)) };
+  } finally {
+    // A lease not let go is over in REFRESH_LEASE_MS all the same.
+    await input.db
+      .prepare("DELETE FROM price_refresh_lease WHERE holder = ?")
+      .bind(holder)
+      .run()
+      .catch((error: unknown) => console.warn(`price refresh: could not let go of the lease: ${error instanceof Error ? error.message : String(error)}`));
+  }
+}
+
+async function refreshUnderLease(input: RefreshInput): Promise<{ snapshotId: number; results: SourceResult[]; hostsWaiting: number }> {
   const { db, fetcher, now } = input;
   const { read, catalog: catalogRead } = await readOpenRouter(fetcher, now);
   const reads = [read];
@@ -158,15 +233,16 @@ export async function refreshPrices(input: RefreshInput): Promise<{ snapshotId: 
   const catalog = catalogRead ?? (last ? await readStoredCatalog(db, last.id) : undefined);
   // A failed read keeps the last snapshot's figures with its rows.
   const previous = last ? await readFigures(db, last.id) : [];
-  // A failed read keeps whatever of them still waited for its hosts waiting;
-  // with no figures to keep (a snapshot the previous Worker wrote), every
-  // paid model's hosts wait.
+  // A failed read keeps whatever of them still waited for its hosts waiting,
+  // and sends those under older rules back to wait (figuresKept); with no
+  // figures to keep (a snapshot the previous Worker wrote), every paid
+  // model's hosts wait.
   const lastReads = last && !read.ok ? await readHostReads(db, last.id) : undefined;
   const lastWaits = lastReads !== undefined && lastReads.finishedAt === undefined;
   const { figures, waiting } = read.ok
     ? await figuresFor(input, merged.rows, catalog, new Map(previous.map((f) => [strengthKey(f), f])), headlinePrices(lastRows))
     : previous.length
-      ? lastWaits ? withWaiting(previous) : { figures: previous, waiting: 0 }
+      ? figuresKept(previous, merged.rows, catalog, now.toISOString(), lastWaits)
       : withWaiting(headlineFigures(merged.rows, catalog, now.toISOString()));
   const latestLines = await readLatestLines(db);
   const lines: Lines | undefined =
@@ -201,5 +277,5 @@ export async function refreshPrices(input: RefreshInput): Promise<{ snapshotId: 
     console.warn(`price sources disagree: ${detail}`);
     await addAlert(db, now, "sources_disagree", detail);
   }
-  return { snapshotId, results };
+  return { snapshotId, results, hostsWaiting: waiting };
 }
