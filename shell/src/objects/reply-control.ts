@@ -435,7 +435,7 @@ function renderRun(view: RunView, addresses: string[]): string {
     .filter((w) => record.state !== "finished" && w.state !== "open" && w.state !== "ended" && !w.deliveredAt && !w.nextDeliveryAt)
     .map(
       (w) =>
-        `${blocked ? "" : banner(`Delivering ${esc(w.name)}'s result failed ${w.failedDeliveries} times: ${esc(w.lastError ?? "")}`, "warn", "alert")}<form method="post"><input type="hidden" name="action" value="deliver-again"><input type="hidden" name="run" value="${esc(runId)}"><input type="hidden" name="call" value="${esc(w.callId)}"><button type="submit" class="btn">Deliver again</button></form>`,
+        `${blocked && blockedNoticeHtml(w.lastError) ? "" : banner(`Delivering ${esc(w.name)}'s result failed ${w.failedDeliveries} times: ${esc(w.lastError ?? "")}`, "warn", "alert")}<form method="post"><input type="hidden" name="action" value="deliver-again"><input type="hidden" name="run" value="${esc(runId)}"><input type="hidden" name="call" value="${esc(w.callId)}"><button type="submit" class="btn">Deliver again</button></form>`,
     )
     .join("");
   const result = (r: WaitRecord["result"]) =>

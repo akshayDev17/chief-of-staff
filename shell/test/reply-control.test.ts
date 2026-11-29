@@ -226,6 +226,29 @@ describe("the reply control", () => {
     expect(html).toContain("Deliver again");
   });
 
+  it("keeps another wait's own delivery failure shown beside a blocked step's notice", async () => {
+    const { runId, stub } = await startedRun(async (body, run) => {
+      if (body.start) {
+        await openWaitIn(run, { callId: "adk-q", name: "ask_owner", args: { question: "Notice period?" } });
+        await openWaitIn(run, { callId: "adk-q2", name: "ask_owner", args: { question: "Start date?" } });
+        return waiting("adk-q");
+      }
+      return { outcome: "failed", error: { kind: "model_refused", message: BLOCKED } };
+    });
+    await parked(stub);
+    await post({ action: "answer", run: runId, call: "adk-q", answer: "one month" });
+    await parked(stub, 2);
+    await runInDurableObject(env.RUN.getByName(`${userId}/${runId}`), async (run, state) => {
+      await run.answer("adk-q2", { status: "answered", answer: "Monday" }, "reply");
+      state.storage.sql.exec("UPDATE waits SET failed_deliveries = 3, last_error = 'agent_error: the reply was lost', next_delivery_at = NULL, delivered_at = NULL WHERE call_id = 'adk-q2'");
+    });
+    const html = await (await send(`${BASE}?run=${runId}`)).text();
+    expect(html).toContain(`<div class="banner warn" role="alert">${notice}</div>`);
+    expect(html).toContain("Delivering ask_owner's result failed 3 times: agent_error: the reply was lost");
+    expect(html).not.toContain("result failed 1 times");
+    expect(html.match(/Deliver again/g)).toHaveLength(2);
+  });
+
   it("says a run's first step failed because both of its task's models are blocked, with Choose another", async () => {
     const { runId, stub } = await startedRun(async () => ({ outcome: "failed", error: { kind: "model_refused", message: BLOCKED } }));
     await finished(stub);
