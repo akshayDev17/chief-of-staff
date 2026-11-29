@@ -518,8 +518,6 @@ export interface NoModel {
   kind: "no_model";
   task: string;
   detail: string;
-  // Every model the task has saved is left out of the user's allowed list.
-  blocked?: string;
 }
 
 const choiceOf = (m: Offered, call: TaskCall): ModelChoice => ({
@@ -550,7 +548,6 @@ export async function callTask(db: D1Database, plugins: PluginRegistry, call: Ta
       kind: "no_model",
       task: call.task,
       detail: blocked ? `${blocked}: ${CHOOSE_ANOTHER}` : `no model for this task: the provider no longer offers its model; ${CHOOSE_ANOTHER}`,
-      ...(blocked ? { blocked } : {}),
     };
   }
   const { userId, site, company, runId } = call;
