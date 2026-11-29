@@ -33,6 +33,10 @@ let fetcher: ReturnType<typeof fakeFetch>;
 let blocked: Set<string>;
 // The models whose calls OpenRouter refuses for those settings.
 let refusing: Set<string>;
+// The models whose calls OpenRouter refuses with a bare 403 (a moderation
+// refusal of the request, no setting of the user's), and with a 403 that names a guardrail.
+let flagged: Set<string>;
+let guarded: Set<string>;
 let smallest: [Offered, Offered, Offered];
 
 const plugins = async () => providerPlugins(ENV, vaultSecrets(env.DB, ENV), await readCurrentCatalog(env.DB), fetcher);
@@ -70,10 +74,14 @@ const ask = async (task = "match") =>
 beforeEach(async () => {
   blocked = new Set();
   refusing = new Set();
+  flagged = new Set();
+  guarded = new Set();
   fetcher = fakeFetch({
     userModels: () => json({ data: MODELS.data.filter((m) => !blocked.has(m.id)) }),
     chat: (s: Sent) => {
       const model = (s.body as { model: string }).model;
+      if (flagged.has(model)) return json({ error: { code: 403, message: "Your input was flagged by moderation" } }, 403);
+      if (guarded.has(model)) return json({ error: { code: 403, message: "This request is blocked by a guardrail in your workspace" } }, 403);
       return refusing.has(model) ? json({ error: { code: 404, message: DATA_POLICY } }, 404) : chatReply({ model, id: `gen-${model}` });
     },
   });
@@ -153,8 +161,27 @@ describe("Save", () => {
   it("saves nothing when the allowed models cannot be read just then", async () => {
     fetcher = fakeFetch({ userModels: () => json({ error: { code: 503, message: "busy" } }, 503) });
     const res = await post("change", [["task", "match"], ["main.match", modelKey(smallest[0])], ["fallback.match", ""]]);
-    expect([res.status, await res.json()]).toEqual([503, { problem: "Couldn't check your allowed models with the provider just now, so nothing was saved. Try again." }]);
+    expect([res.status, await res.json()]).toEqual([503, { problem: "Couldn't check OpenRouter just now; nothing was saved", retry: true }]);
     expect(await saved()).toEqual([]);
+  });
+
+  it("without scripts, answers 503 with the same words and a form that posts the same request again", async () => {
+    const fields: Array<[string, string]> = [["task", "match"], ["main.match", modelKey(smallest[0])], ["fallback.match", modelKey(smallest[1])]];
+    const down = fakeFetch({ userModels: () => json({ error: { code: 503, message: "busy" } }, 503) });
+    fetcher = down;
+    const res = await post("change", fields, false);
+    expect(res.status).toBe(503);
+    const html = await res.text();
+    expect(html).toContain("Couldn&#39;t check OpenRouter just now; nothing was saved");
+    const form = html.match(/<form method="post" action="([^"]*)" class="retry">([\s\S]*?)<button type="submit" class="btn small">Try again<\/button><\/form>/)!;
+    expect(form[1]).toBe(`${TASK_MODELS_PATH}/change`);
+    const again = [...form[2]!.matchAll(/<input type="hidden" name="([^"]*)" value="([^"]*)">/g)].map((m): [string, string] => [m[1]!, m[2]!.replaceAll("&#124;", "|")]);
+    expect(again).toEqual(fields);
+    expect(await saved()).toEqual([]);
+    // OpenRouter answers again: the form's post saves what was asked.
+    fetcher = fakeFetch({ userModels: () => json({ data: MODELS.data }) });
+    expect((await post("change", again, false)).status).toBe(303);
+    expect(await saved()).toEqual([{ task: "match", main_model: smallest[0].model, fallback_model: smallest[1].model, set_how: "changed" }]);
   });
 });
 
@@ -276,6 +303,26 @@ describe("a task's call refused for the user's settings", () => {
     expect(rowOf(await open(), "match")).not.toContain("blocked by your OpenRouter settings");
     expect((await ask()).status).toBe(200);
     expect(chatSent().at(-1)).toBe(smallest[0].model);
+  });
+
+  it("a bare 403 on both models (moderation) is not the settings: no models_blocked, no re-read, no notice", async () => {
+    flagged.add(smallest[0].model).add(smallest[1].model);
+    const res = await ask();
+    expect(chatSent()).toEqual([smallest[0].model, smallest[1].model]);
+    expect(((await res.json()) as { error: { type: string } }).error.type).not.toBe("models_blocked");
+    expect(listReads()).toBe(0);
+    const html = await open();
+    expect(rowOf(html, "match")).not.toContain("blocked by your OpenRouter settings");
+    expect(rowOf(html, "match")).not.toContain("data-blocked");
+    expect(await saved()).toEqual([{ task: "match", main_model: smallest[0].model, fallback_model: smallest[1].model, set_how: "changed" }]);
+  });
+
+  it("a 403 that names a guardrail on both models is the settings: the step fails at once as blocked", async () => {
+    guarded.add(smallest[0].model).add(smallest[1].model);
+    const res = await ask();
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: { type: string } }).error.type).toBe("models_blocked");
+    expect(chatSent()).toEqual([smallest[0].model, smallest[1].model]);
   });
 
   it("both left out of the allowed list: refused at once with the reason, with no call", async () => {

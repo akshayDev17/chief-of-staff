@@ -11,7 +11,7 @@
 //
 //   readAccountList(db, userId, provider) -> AccountList | undefined
 //   refreshAccountList(db, plugins, userId, provider, now) -> AccountList | { problem }
-//   readAllowedLive(db, plugins, userId, now) -> why a list was not read | undefined
+//   readAllowedLive(db, plugins, userId, now) -> the provider whose list was not read | undefined
 //   saveAccountList(db, userId, provider, ids, now)   what a read returned
 //   deleteAccountList(db, userId, provider)   on Disconnect
 
@@ -54,22 +54,22 @@ export async function refreshAccountList(
   const before = await readAccountList(db, userId, provider);
   const list = await saveAccountList(db, userId, provider, ids, now);
   // A model the settings allow again is no longer marked blocked by them.
-  if (before) await forgetSettingsRefusals(db, userId, provider, ids.filter((id) => !before.models.has(id)), (m) => plugin.connect.isRouter?.(m) === true);
+  if (before) await forgetSettingsRefusals(db, userId, plugin, ids.filter((id) => !before.models.has(id)));
   return list;
 }
 
 // The allowed lists of every provider the user is connected to, read live
 // now: once when Model for each task opens, and once before its Save, Accept
 // all or free tap writes a choice, never on a timer (the owner, 2026-11-29).
-// Returns why one could not be read, where one could not; that list stays as
-// it was last read.
-export async function readAllowedLive(db: D1Database, plugins: PluginRegistry, userId: string, now: Date): Promise<string | undefined> {
+// Returns the first provider whose list could not be read, where one could
+// not; that list stays as it was last read.
+export async function readAllowedLive(db: D1Database, plugins: PluginRegistry, userId: string, now: Date): Promise<Provider | undefined> {
   const connected = await Promise.all(
     PROVIDERS.filter((p) => plugins[p]).map(async (p) => ((await readConnection(db, userId, p)) ? p : undefined)),
   );
-  const reads = await Promise.all(connected.filter((p): p is Provider => p !== undefined).map((p) => refreshAccountList(db, plugins, userId, p, now)));
-  const failed = reads.find((r): r is { problem: string; details?: string } => "problem" in r);
-  return failed?.details;
+  const providers = connected.filter((p): p is Provider => p !== undefined);
+  const reads = await Promise.all(providers.map((p) => refreshAccountList(db, plugins, userId, p, now)));
+  return providers.find((_, i) => "problem" in reads[i]!);
 }
 
 export async function saveAccountList(db: D1Database, userId: string, provider: Provider, ids: readonly string[], now: Date): Promise<AccountList> {

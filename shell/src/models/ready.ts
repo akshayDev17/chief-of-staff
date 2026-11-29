@@ -133,7 +133,7 @@ export async function readBlockedByCalls(db: D1Database, plugins: PluginRegistry
   const found = await Promise.all(
     PROVIDERS.filter((p) => plugins[p]).map(async (p) =>
       [...(await readLatestTests(db, userId, p)).values()]
-        .filter((t) => t.state === "failed" && !t.earlierKey && blockedBySettings(t.result.reason, plugins[p]!.connect.isRouter?.(t.model) === true))
+        .filter((t) => t.state === "failed" && !t.earlierKey && blockedBySettings(plugins[p]!, t.model, t.result.reason, t.result.reply?.message))
         .map((t) => `${p}|${t.model}`),
     ),
   );
@@ -144,7 +144,7 @@ export async function readBlockedByCalls(db: D1Database, plugins: PluginRegistry
 export function refusedBySettings(plugins: PluginRegistry, outcome: ProxyOutcome, connection: Parameters<ProviderPlugin["connect"]["classify"]>[1]): boolean {
   const plugin = plugins[outcome.provider];
   if (outcome.kind !== "provider_error" || !outcome.failure || !plugin) return false;
-  return blockedBySettings(plugin.connect.classify(outcome.failure, connection).reason, plugin.connect.isRouter?.(outcome.model) === true);
+  return blockedBySettings(plugin, outcome.model, plugin.connect.classify(outcome.failure, connection).reason, outcome.failure.message);
 }
 
 // What a task's own call showed about its model: a refusal marks it Failed

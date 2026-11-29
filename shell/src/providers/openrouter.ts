@@ -571,6 +571,9 @@ const NO_FIT = /\ballowed by your guardrails\b|\brequest.{0,2}s provider prefere
 // The guardrails page the answer names, only on openrouter.ai.
 const GUARDRAILS_URL = /https:\/\/openrouter\.ai\/[\w\-/]*guardrails\b/;
 
+// The words of OpenRouter's refusals that come from the user's own settings.
+const NAMES_SETTINGS = /\bprivacy settings\b|\bdata policy\b|\bguardrails?\b/i;
+
 export function classify(failure: Failure, connection?: ConnectionFields): { reason: PlainReason; fix: string; links: Link[] } {
   const again = "Tap Connect OpenRouter again to authorize a new key.";
   if (failure.step === "credential") return { reason: "not_set_up", fix: `The app holds no OpenRouter key for you. ${again}`, links: [] };
@@ -824,6 +827,7 @@ export function openrouterPlugin(
       canCall: callable,
       notCallableReason: (model) => byId.get(model)?.blocked ?? "OpenRouter no longer lists it",
       isRouter: (model) => byId.get(model)?.router === true,
+      namesSettings: (message) => NAMES_SETTINGS.test(message),
       searchFee: (model) => byId.get(model)?.searchFeeUsd,
       noToolUse: (model) => (callable(model) && !byId.get(model)!.tools ? "OpenRouter lists no tool support for it" : undefined),
       modelNotes: (model) => {

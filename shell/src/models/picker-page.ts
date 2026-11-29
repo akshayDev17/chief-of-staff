@@ -150,6 +150,8 @@ export interface PickerPageInput {
   // settings there (models/ready.ts readBlockedByCalls), by modelKey.
   blockedByCalls?: ReadonlySet<string>;
   problem?: string;
+  // The request `problem` refused, to post again as it was (a form without scripts).
+  retry?: { verb: string; fields: Array<[string, string]> };
   // What a tap did not save, and why, beside what it did (`said`).
   notSaved?: string;
   // The page that fixes `problem` or `notSaved`: the provider's settings.
@@ -539,7 +541,7 @@ export function renderMain(input: PickerPageInput): string {
       : "";
   const fix = input.link ? ` ${newTab(input.link, "ext")}` : "";
   const banner = [
-    input.problem ? `<div class="banner warn" role="alert" tabindex="-1">${esc(input.problem)}${fix}</div>` : "",
+    input.problem ? `<div class="banner warn" role="alert" tabindex="-1">${esc(input.problem)}${fix}${input.retry ? retryForm(input.retry) : ""}</div>` : "",
     input.said ? `<div class="banner ok" role="status" tabindex="-1">${esc(input.said)}</div>` : "",
     input.notSaved ? `<div class="banner warn" role="alert">${esc(input.notSaved)}${fix}</div>` : "",
   ].join("");
@@ -570,6 +572,10 @@ ${terms}
 </section>
 ${next ? `<div class="next-row">${next}</div>` : ""}`;
 }
+
+// A form that posts a refused request again as it was.
+const retryForm = (r: NonNullable<PickerPageInput["retry"]>): string =>
+  ` <form method="post" action="${TASK_MODELS_PATH}/${esc(r.verb)}" class="retry">${r.fields.map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`).join("")}<button type="submit" class="btn small">Try again</button></form>`;
 
 export function renderPickerPage(input: PickerPageInput): string {
   return `<!doctype html>
@@ -682,6 +688,7 @@ details.tr-reply p { margin: 0; color: inherit; font-size: 14px; }
 .block-head .head-act { margin-left: auto; align-self: center; }
 .block-head .head-act form { display: block; }
 .banner[tabindex]:focus { outline: none; }
+.banner form.retry { display: inline; margin: 0; }
 @media (max-width: 860px) {
   .tasks-head { display: none; }
   .task-f { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding: 14px 16px; }
@@ -725,13 +732,9 @@ function problemText(task: Task | undefined, problem: ChangeProblem, model: Ref 
 
 const PROBLEMS = new Set<string>(["no_such_task", "no_main", "not_your_model", "wrong_strength", "same_model", "blocked"]);
 
-// Why nothing was saved when an allowed list could not be read just before.
-const UNCHECKED = "Couldn't check your allowed models with the provider just now, so nothing was saved. Try again.";
-
 // What a page shows once, after a redirect, read from its address.
 function flashFrom(params: URLSearchParams, nameOf: NameOf, providerName: (p: Provider) => string): { said?: string; problem?: string; notSaved?: string; blockedAt?: Provider } {
   const problem = params.get("problem") ?? "";
-  if (problem === "unchecked") return { problem: UNCHECKED };
   if (PROBLEMS.has(problem)) {
     const model = parseKey(params.get("model") ?? "");
     return { problem: problemText(taskById(params.get("task") ?? ""), problem as ChangeProblem, model, nameOf, providerName), ...(problem === "blocked" && model ? { blockedAt: model.provider } : {}) };
@@ -859,7 +862,13 @@ export async function handleTaskModels(
   // What writes a choice reads the account's allowed models live first, so a
   // model the user's settings block now is never saved (the owner, 2026-11-29).
   if (verb === "accept" || verb === "use-free" || verb === "change") {
-    if (await readAllowedLive(db, plugins, userId, now)) return done({ problem: UNCHECKED }, { problem: "unchecked" }, 503);
+    const unread = await readAllowedLive(db, plugins, userId, now);
+    if (unread) {
+      const problem = `Couldn't check ${providerName(unread)} just now; nothing was saved`;
+      if (wantsJson) return json({ problem, retry: true }, 503);
+      const fields = [...form.entries()].filter((e): e is [string, string] => typeof e[1] === "string");
+      return new Response(renderPickerPage({ ...(await state({ problem })), retry: { verb, fields } }), { status: 503, headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+    }
   }
   if (verb === "accept") {
     // Each proposal as its row showed it: only those are saved.

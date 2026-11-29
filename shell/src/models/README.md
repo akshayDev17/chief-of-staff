@@ -188,14 +188,16 @@ server side, before it renders, as the credit figure is read; one that cannot
 be read keeps the last list. Save, Accept all and the free tap read it again
 right then: a choice naming a model it leaves out is not saved, even one a
 role already names, and the bar (or banner) says which model and why, with a
-link to the OpenRouter settings; a list that cannot be read saves nothing.
+link to the OpenRouter settings; a list that cannot be read saves nothing (503, "Couldn't check OpenRouter just now; nothing was saved", with Try again, which sends the same request again in place, or, without scripts, a form that posts it again).
 Accept all sends back each proposal as its row showed it (`proposed.<task>`)
 and saves only those still proposed: one whose model is now blocked, or
 that changed, is not saved and is named, never swapped for another. The app
 never writes a user's saved models by itself (a test checks that only these
 three taps write `task_routes`). A saved model left out of the list, or whose
-latest call OpenRouter refused for the user's settings (`no_permission`, or
-`no_fit` on a model that is not a router), reads Blocked, and its row says
+latest call OpenRouter refused for the user's settings (`no_permission` whose
+words name privacy settings, a data policy or a guardrail, or `no_fit` on a
+model that is not a router; a bare 403, such as moderation, is not one),
+reads Blocked, and its row says
 "<model> is blocked by your OpenRouter settings" with Choose another and the
 settings link; both of a task's models so: "Both models for <task> are
 blocked by your OpenRouter settings". Without

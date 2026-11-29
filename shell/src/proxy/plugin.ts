@@ -254,6 +254,11 @@ export interface ConnectMethod {
   // model has no price of its own and is called only under the user's price
   // cap (models/price-caps.ts), which `call` passes on as `maxPrice`.
   isRouter?(model: string): boolean;
+  // Whether the provider's own words in a refusal name the user's settings on
+  // it (privacy settings, a data policy, a guardrail), which the user can
+  // change. A refusal that does not (moderation of the request) is not theirs
+  // to fix. Undefined: none is known to.
+  namesSettings?(message: string): boolean;
   // The fee per search, in USD, for a model that searches the web on its own,
   // which a call pays on top of its tokens (the upper bound on a call whose
   // reply carried no usage adds it, proxy.ts boundCost). Undefined: none known.
