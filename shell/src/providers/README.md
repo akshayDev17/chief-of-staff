@@ -92,8 +92,11 @@ https://openrouter.ai/docs/api-reference/overview; read 2026-11-27):
 - uncached input: `prompt_tokens` less `prompt_tokens_details.cached_tokens`
   and `cache_write_tokens` (OpenAI's convention, which OpenRouter's caching
   example follows; the docs do not say it in words);
-- cached input: `cached_tokens`; cache writes: `cache_write_tokens`, counted
-  as 1-hour writes, the dearer kind, since OpenRouter does not split them;
+- cached input: `cached_tokens`; cache writes: `cache_write_tokens`. OpenRouter
+  does not split 5-minute from 1-hour writes, so the kind comes from the
+  request (`cacheWriteKind`): 5-minute writes when every `cache_control`
+  breakpoint in it is a 5-minute one, otherwise (a `"ttl": "1h"` breakpoint,
+  or none) 1-hour writes, the dearer kind;
 - output: `completion_tokens`, reasoning included;
 - cost: `usage.cost` (US dollars: "the base currency is US dollars",
   https://openrouter.ai/docs/faq), plus `cost_details.upstream_inference_cost`
