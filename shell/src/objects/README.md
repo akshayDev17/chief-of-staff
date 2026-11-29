@@ -90,7 +90,7 @@ part B; this side records what that side passes it:
   starts its container on the tag the record holds, so a parked run resumes
   on the tag it started on whatever tag new runs start on by then (T22).
   `begin` also writes the run and its tag to D1's `agent_runs` (migration
-  0021) and `finish` marks it finished there, so the agent image's pipeline
+  0021) and `finish` or `fail` marks it ended there, so the agent image's pipeline
   retires a tag only once no unfinished run uses it (`node scripts/agent-images.mjs
   retire`, README "Releasing the agent image").
 - The **prompt version label** is recorded at `begin` when the caller knows
@@ -175,8 +175,8 @@ blob per run under the user's own R2 prefix, sealed with the user's key
 (`users/<user>/browser-state/<run>`, `src/files.ts`), in the bucket bound as
 FILES; until the account has one, files.cos refuses with a plain reason.
 The saved state lives only as long as its run: whenever the run ends
-(finished, failed, given up after a timeout, or lost), `Run.finish`, the path
-that frees its tag, deletes it, and only that run's own blob under its own
+(finished, failed, given up after a timeout, or lost), `Run.finish` or
+`Run.fail`, the path that frees its tag, deletes it, and only that run's own blob under its own
 user's prefix. With no bucket bound, ending a run deletes nothing and still
 ends it.
 Reopening the form, restoring that state in Chrome and refilling it from the
