@@ -341,6 +341,7 @@ function headPart(input: ModelsTableInput): string {
 function readingNote(input: ModelsTableInput): string {
   const h = input.hosts;
   if (!h) return "";
+  if (h.refreshing) return `<div class="reading" role="status" data-reading><span class="spin" aria-hidden="true"></span><p>Reading ${esc(input.plugin.connect.guide.short)}'s model list and prices. This list redraws when that is done.</p></div>`;
   const count = h.started && h.waiting ? `: <span class="num">${h.done}</span> of <span class="num">${h.waiting}</span>` : "";
   return `<div class="reading" role="status" data-reading><span class="spin" aria-hidden="true"></span><p>Reading each model's hosts on ${esc(input.plugin.connect.guide.short)}${count}. Strengths may change.</p></div>`;
 }

@@ -1,5 +1,6 @@
 import { parseSort, renderPriceTablePage } from "./prices/page";
 import { readHostsWaiting, readWaitingHosts } from "./prices/host-reads";
+import { readOutputBounds } from "./prices/output-bounds";
 import { refreshPrices } from "./prices/refresh";
 import { readStrength } from "./prices/strength";
 import { currentSnapshot, readSnapshotRows, readStoredCatalog, recentAlerts } from "./prices/store";
@@ -183,6 +184,7 @@ export default {
         sort: parseSort(url.searchParams),
         strength: await readStrength(env.DB, snapshot, { rows, ...(catalog ? { catalog } : {}) }),
         hosts: await readHostsWaiting(env.DB),
+        outputBounds: await readOutputBounds(env.DB),
       });
       return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
     }
@@ -191,8 +193,9 @@ export default {
 
   // Two Cron Triggers (wrangler.jsonc): the daily refresh, and every minute
   // one batch of any hosts the current snapshot's figures still wait for
-  // (src/prices/host-reads.ts), which reads once and does nothing when none
-  // wait; the oldest live image check a pipeline asked for
+  // (src/prices/host-reads.ts), or, the first minute after a release that
+  // changes the figure rules, a fresh snapshot with those figures left
+  // waiting, which reads once and does nothing when none wait; the oldest live image check a pipeline asked for
   // (src/agent/image-checks.ts), which also does nothing when none waits;
   // the meter's sweep of container runs a step left open
   // (src/meter/container-runs.ts), one read of the open rows and nothing
@@ -217,8 +220,10 @@ export default {
       if (failed) throw failed.reason;
       return;
     }
-    const { results } = await refreshPrices({ db: env.DB, fetcher: fetch, now, daily: true });
-    console.log(`price refresh: ${JSON.stringify(results)}`);
+    // Another refresh holding the lease (Refresh model list, or the
+    // every-minute run's after a release) is reading the list already.
+    const refreshed = await refreshPrices({ db: env.DB, fetcher: fetch, now, daily: true });
+    console.log(refreshed.busy ? "price refresh: another refresh is running, so this one read nothing" : `price refresh: ${JSON.stringify(refreshed.results)}`);
   },
 
   // Mail sent to an address the app owns, which Cloudflare Email Routing

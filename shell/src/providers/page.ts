@@ -259,7 +259,7 @@ export async function readPageState(
   if (connection && connected) {
     // The live read first: its credit figure is the one the rows' Ready rule takes.
     if (!state.keepCard) state.account = (await readAccountLive(db, plugin, userId)) ?? "unread";
-    const [{ rows, lines }, catalog, hosts] = await Promise.all([readTable(db, plugins, userId, provider), readCurrentCatalog(db), readHostsWaiting(db)]);
+    const [{ rows, lines }, catalog, hosts] = await Promise.all([readTable(db, plugins, userId, provider), readCurrentCatalog(db), readHostsWaiting(db, now)]);
     state.ready = rows.filter((r) => r.state === "ready").length;
     // A failed result under a row names the tasks that fall to their fallback.
     const failed = (view.results ?? []).filter((res) => rows.find((r) => r.model === res.model)?.latest?.state === "failed");
@@ -372,14 +372,17 @@ export async function handleProviders(
   // The price table and the provider's model list, read now when there is
   // none yet or it is over a minute old. Only a few models' hosts are read
   // while the user waits; more are left to the background read
-  // (prices/refresh.ts HOST_READS_NOW, prices/host-reads.ts).
+  // (prices/refresh.ts HOST_READS_NOW, prices/host-reads.ts). When another
+  // refresh holds the lease (the daily one, or the every-minute run's), this
+  // one reads nothing, and the page, which says a refresh is running,
+  // redraws in place when it is done.
   const refreshCatalog = async (force: boolean): Promise<void> => {
     const snapshot = await currentSnapshot(db);
     const catalog = await readCurrentCatalog(db);
     if (!force && catalog) return;
     if (snapshot && catalog && now.getTime() - Date.parse(snapshot.takenAt) < REFRESH_GAP_MS) return;
-    await refreshPrices({ db, fetcher: input.fetcher ?? fetch, now, hostReadsNow: HOST_READS_NOW });
-    plugins = await input.readPlugins();
+    const outcome = await refreshPrices({ db, fetcher: input.fetcher ?? fetch, now, hostReadsNow: HOST_READS_NOW });
+    if (!outcome.busy) plugins = await input.readPlugins();
   };
 
   if (!verb) {
@@ -462,6 +465,8 @@ export async function handleProviders(
         const from = new Date(Math.max(Date.parse(account!.readAt), Date.parse(snapshot!.takenAt)) + REFRESH_GAP_MS).toISOString();
         return done(provider, {}, { flash: { problem: `The model list was read less than a minute ago. Refresh it again from ${hhmm(from)}.` }, keepCard: true });
       }
+      // While another refresh reads the list, the page answered says so
+      // (models-table.ts readingNote) and redraws when it is done.
       await refreshCatalog(true);
       const read = await refreshAccountList(db, plugins, userId, provider, now);
       return done(provider, {}, { ...("problem" in read ? { flash: { problem: read.problem, details: read.details } } : {}), keepCard: true });

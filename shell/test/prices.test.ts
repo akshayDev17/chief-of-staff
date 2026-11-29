@@ -130,10 +130,17 @@ describe("OpenRouter's model list as the price table", () => {
   });
 });
 
+// A refresh that ran: none of these tests holds the lease.
+async function ran(input: Parameters<typeof refreshPrices>[0]) {
+  const outcome = await refreshPrices(input);
+  if (outcome.busy) throw new Error("the refresh lease was held");
+  return outcome;
+}
+
 describe("the daily refresh", () => {
   it("stores a snapshot with OpenRouter's rows and model list, and nothing else", async () => {
     const fetcher = fakeFetch();
-    const { snapshotId, results } = await refreshPrices({ db: env.DB, fetcher, now: NOW });
+    const { snapshotId, results } = await ran({ db: env.DB, fetcher, now: NOW });
     // The models list, then the endpoints list of each priced model with tool
     // use that is neither free nor a router, for its strength.
     expect(fetcher.sent[0]!.url).toBe("https://openrouter.ai/api/v1/models");
@@ -148,7 +155,7 @@ describe("the daily refresh", () => {
 
   it("keeps the last good rows, marked stale, and the last model list when OpenRouter fails, with an alert", async () => {
     await refreshPrices({ db: env.DB, fetcher: fakeFetch(), now: NOW });
-    const { snapshotId, results } = await refreshPrices({ db: env.DB, fetcher: fakeFetch({ models: () => new Response("down", { status: 503 }) }), now: LATER });
+    const { snapshotId, results } = await ran({ db: env.DB, fetcher: fakeFetch({ models: () => new Response("down", { status: 503 }) }), now: LATER });
     expect(results[0]).toMatchObject({ ok: false, error: "HTTP 503" });
     const rows = await readSnapshotRows(env.DB, snapshotId);
     expect(rows.length).toBeGreaterThan(0);
@@ -158,7 +165,7 @@ describe("the daily refresh", () => {
   });
 
   it("refuses a reply with no list, rather than emptying the table", async () => {
-    const { results } = await refreshPrices({ db: env.DB, fetcher: fakeFetch({ models: () => Response.json({ nothing: true }) }), now: NOW });
+    const { results } = await ran({ db: env.DB, fetcher: fakeFetch({ models: () => Response.json({ nothing: true }) }), now: NOW });
     expect(results[0]!.ok).toBe(false);
   });
 

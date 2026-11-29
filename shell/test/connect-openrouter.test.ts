@@ -518,6 +518,37 @@ describe("Connect OpenRouter", () => {
     expect(sent.some((s) => s === "reload" || s.startsWith("replace") || s.startsWith("assign"))).toBe(false);
   });
 
+  it("says so when Refresh finds another refresh reading the list, reads nothing itself, and redraws in place when that one is done", async () => {
+    await connect();
+    // The daily refresh, say, holds the one refresh lease.
+    await env.DB.prepare("INSERT INTO price_refresh_lease (id, holder, taken_at) VALUES (1, 'daily', ?)").bind("2026-11-27T10:04:30.000Z").run();
+    const real = globalThis.setTimeout;
+    const polls: Array<() => void> = [];
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => (ms === POLL_MS ? (polls.push(fn), 0) : real(fn, ms))) as typeof setTimeout);
+    const { doc, sent, settle } = await inPlace(new Date("2026-11-27T10:05:00Z"));
+    const stamp = () => doc.querySelector('[data-part="head"] .src')!.textContent;
+    const note = () => doc.querySelector('[data-part="err"] [data-reading]');
+    polls.length = 0;
+    fetcher = fakeFetch();
+    doc.fire("submit", doc.querySelector('[data-part="head"] form')!);
+    await settle();
+    expect(sent).toEqual([`fetch ${PATH}/openrouter/refresh`]);
+    // It read the account's own list, and not OpenRouter's: the other refresh is reading that.
+    expect(fetcher.sent.map((s) => new URL(s.url).pathname).filter((p) => p.startsWith("/api/v1/models"))).toEqual(["/api/v1/models/user"]);
+    expect(note()!.textContent).toBe("Reading OpenRouter's model list and prices. This list redraws when that is done.");
+    expect(stamp()).toContain("06:00 UTC");
+    expect(polls).toHaveLength(1);
+    // The other refresh finishes and lets go.
+    await env.DB.prepare("DELETE FROM price_refresh_lease").run();
+    await refreshPrices({ db: env.DB, fetcher: fakeFetch(), now: new Date("2026-11-27T10:04:50Z"), daily: true, hostRetryPauseMs: 0 });
+    polls.shift()!();
+    await settle();
+    expect(note()).toBeNull();
+    expect(stamp()).toContain("10:04 UTC");
+    expect(polls).toEqual([]);
+    expect(sent.some((s) => s === "reload" || s.startsWith("replace") || s.startsWith("assign"))).toBe(false);
+  });
+
   it("says so on Model for each task too while the hosts are read", async () => {
     await connect();
     await refreshPrices({ db: env.DB, fetcher: fakeFetch(), now: new Date("2026-11-27T10:00:00Z"), hostReadsNow: 0 });

@@ -63,7 +63,21 @@ export interface Range {
 // read (`unread`).
 export type Basis = "hosts" | "any_host" | "no_host" | "unread";
 
+// The rules figureOf works a figure out under, raised whenever what it
+// stores changes, so a refresh reads again every figure worked out under
+// other rules instead of carrying it forward (src/prices/refresh.ts,
+// src/prices/host-reads.ts). 1: the typical price at the median standard tool
+// host (2026-11-28). 2: each figure's most output over its hosts
+// (`maxOutput`, T118, 2026-11-29).
+export const FIGURE_RULES = 2;
+
+// A figure a refresh may carry forward: worked out under the current rules
+// (older or, after a rollback of the code, newer ones are read again).
+export const underCurrentRules = (f: { rules: number }): boolean => f.rules === FIGURE_RULES;
+
 export interface Figure {
+  // The FIGURE_RULES it was worked out under.
+  rules: number;
   usd: number;
   basis: Basis;
   // The hosts the median was taken over, and their input and output prices'
@@ -123,9 +137,10 @@ export function figureOf(hosts: readonly Host[] | undefined, headline: { input: 
   const counted = up.length ? up : tools;
   const maxOutput = maxOutputOver(hosts);
   const most = maxOutput !== undefined ? { maxOutput } : {};
-  if (!counted.length) return { usd: blend(headline.input, headline.output), basis: hosts ? "no_host" : "unread", hosts: 0, readAt, ...most };
+  if (!counted.length) return { rules: FIGURE_RULES, usd: blend(headline.input, headline.output), basis: hosts ? "no_host" : "unread", hosts: 0, readAt, ...most };
   const range = (xs: number[]): Range => ({ min: Math.min(...xs), max: Math.max(...xs) });
   return {
+    rules: FIGURE_RULES,
     usd: median(counted.map((h) => blend(h.input, h.output))),
     basis: up.length ? "hosts" : "any_host",
     hosts: counted.length,

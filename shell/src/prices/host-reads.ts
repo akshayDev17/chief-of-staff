@@ -28,8 +28,18 @@
 // waiting, and another takes it once the lease is over. While hosts wait, a
 // page that shows strength says so (models-table.ts, models/picker-page.ts,
 // prices/page.ts), and Providers redraws in place as they land.
+//
+// After a release that changes the figure rules (tiers.ts FIGURE_RULES), the
+// current snapshot holds figures worked out under other rules, which no
+// refresh carries forward (refresh.ts). The first run after it, with no
+// gate, takes a fresh snapshot itself, through refreshPrices and so inside
+// its one lease, reading no hosts: each of those figures then waits at its
+// headline price like a new model's, and the next runs read them in their
+// usual batches. While any refresh holds that lease, a run reads nothing:
+// the refresh writes the next snapshot, whose hosts it then reads.
 
 import { readAllHosts } from "./openrouter";
+import { REFRESH_LEASE_MS, refreshPrices } from "./refresh";
 import { headlineFigures, headlinePrices, linesOver, strengthKey } from "./strength";
 import {
   figureInserts,
@@ -42,7 +52,7 @@ import {
   readStoredCatalog,
   type StoredFigure,
 } from "./store";
-import { figureOf } from "./tiers";
+import { FIGURE_RULES, figureOf } from "./tiers";
 
 // The endpoints lists one run reads: ten rounds of six.
 export const HOST_READS_PER_RUN = 60;
@@ -53,17 +63,24 @@ export const HOST_READ_LEASE_MS = 15 * 60_000;
 
 // What a page says while hosts wait: how many models' hosts are waiting and
 // how many of them have been tried; `started`: a run has begun on them.
+// `refreshing`: a refresh is reading OpenRouter's list now, and the page
+// redraws when it is done. Before the first run after a release that changes
+// the figure rules takes its fresh snapshot, hosts wait with no count yet.
 export interface HostsWaiting {
   waiting: number;
   done: number;
   started: boolean;
+  refreshing?: true;
 }
 
 // One run's work: the snapshot, the lists it tried and how many still wait.
+// `refreshed`: the run took a fresh snapshot, its figures under older rules
+// left waiting, and read no list.
 export interface Batch {
   snapshotId: number;
   tried: number;
   left: number;
+  refreshed?: true;
 }
 
 type Due = {
@@ -75,18 +92,31 @@ type Due = {
   started_at: string | null;
   finished_at: string | null;
   has_figures: number;
+  // Some figure was worked out under other rules than FIGURE_RULES.
+  other_rules: number;
+  // When the refresh lease was taken, while a row holds it (refresh.ts).
+  refresh_taken_at: string | null;
 };
 
-// The current snapshot, its waiting hosts and whether it has figures, in one read.
+// The current snapshot, its waiting hosts, whether it has figures and any
+// under other rules, and the refresh lease, in one read (the rules through
+// the index of migration 0023, reading no figure).
 const readDue = (db: D1Database): Promise<Due | null> =>
   db
     .prepare(
       `SELECT s.id, s.taken_at, h.waiting, h.done, h.queued_at, h.started_at, h.finished_at,
-         EXISTS (SELECT 1 FROM model_price_figures f WHERE f.snapshot_id = s.id) AS has_figures
+         EXISTS (SELECT 1 FROM model_price_figures f WHERE f.snapshot_id = s.id) AS has_figures,
+         EXISTS (SELECT 1 FROM model_price_figures f WHERE f.snapshot_id = s.id AND (f.rules < ?1 OR f.rules > ?1)) AS other_rules,
+         (SELECT l.taken_at FROM price_refresh_lease l WHERE l.id = 1) AS refresh_taken_at
        FROM price_snapshots s LEFT JOIN price_host_reads h ON h.snapshot_id = s.id
        WHERE s.status != 'rolled_back' ORDER BY s.id DESC LIMIT 1`,
     )
+    .bind(FIGURE_RULES)
     .first<Due>();
+
+// A refresh holds the lease now: taken, and not yet over.
+const refreshRunning = (due: Due, now: Date): boolean =>
+  due.refresh_taken_at !== null && due.refresh_taken_at >= new Date(now.getTime() - REFRESH_LEASE_MS).toISOString();
 
 // A snapshot with no figures: each tiered model at its headline price.
 async function headlineFiguresOf(db: D1Database, due: Due): Promise<StoredFigure[]> {
@@ -96,23 +126,35 @@ async function headlineFiguresOf(db: D1Database, due: Due): Promise<StoredFigure
 
 const paid = (figures: readonly StoredFigure[]): number => figures.filter((f) => !f.free).length;
 
-// The current snapshot's waiting hosts, if any wait.
-export async function readHostsWaiting(db: D1Database): Promise<HostsWaiting | undefined> {
+// The current snapshot's waiting hosts, if any wait, or a refresh running.
+export async function readHostsWaiting(db: D1Database, now = new Date()): Promise<HostsWaiting | undefined> {
   const due = await readDue(db);
   if (!due) return undefined;
-  if (due.waiting !== null) return due.finished_at === null ? { waiting: due.waiting, done: due.done ?? 0, started: (due.done ?? 0) > 0 || due.started_at !== null } : undefined;
-  if (due.has_figures) return undefined;
+  const hosts = await hostsWaitingOf(db, due);
+  return refreshRunning(due, now) ? { ...(hosts ?? { waiting: 0, done: 0, started: false }), refreshing: true } : hosts;
+}
+
+async function hostsWaitingOf(db: D1Database, due: Due): Promise<HostsWaiting | undefined> {
+  if (due.waiting !== null && due.finished_at === null) return { waiting: due.waiting, done: due.done ?? 0, started: (due.done ?? 0) > 0 || due.started_at !== null };
+  if (due.has_figures) return due.other_rules ? { waiting: 0, done: 0, started: false } : undefined;
+  if (due.waiting !== null) return undefined;
   const waiting = paid(await headlineFiguresOf(db, due));
   return waiting ? { waiting, done: 0, started: false } : undefined;
 }
 
-// One run: when the current snapshot's hosts wait and no other run holds
-// them, read a batch of them and store their figures. Undefined when nothing
-// waited or another run holds them: then it read once and wrote nothing.
+// One run: while a refresh runs, nothing; when the current snapshot holds
+// figures under other rules, a fresh snapshot with them waiting; else, when
+// its hosts wait and no other run holds them, a batch of them read and their
+// figures stored. Undefined when nothing waited, a refresh ran or another
+// run holds them: then it read once and wrote nothing.
 export async function readWaitingHosts(input: { db: D1Database; fetcher: typeof fetch; now: Date; hostRetryPauseMs?: number }): Promise<Batch | undefined> {
   const { db, now } = input;
   const due = await readDue(db);
-  if (!due) return undefined;
+  if (!due || refreshRunning(due, now)) return undefined;
+  if (due.has_figures && due.other_rules) {
+    const fresh = await refreshPrices({ db, fetcher: input.fetcher, now, hostReadsNow: 0, ...(input.hostRetryPauseMs !== undefined ? { hostRetryPauseMs: input.hostRetryPauseMs } : {}) });
+    return fresh.busy ? undefined : { snapshotId: fresh.snapshotId, tried: 0, left: fresh.hostsWaiting, refreshed: true };
+  }
   let queuedAt: string;
   if (!due.has_figures) {
     // Each model at its headline price first, all of them waiting.
