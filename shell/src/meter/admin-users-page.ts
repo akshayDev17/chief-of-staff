@@ -30,6 +30,7 @@ import {
   USAGE_FAILURE_TEXT,
   type CloudflareUsage,
   type UsageRead,
+  type UsageReadDeps,
 } from "./cloudflare-usage";
 import { readContainerRuns, readImageCheckRuns } from "./container-runs";
 import { addLines, meterDay, sumMeter, type ContainerRunRow, type Meter, type MeterLine, type MeterWindow } from "./meter";
@@ -160,20 +161,11 @@ ${howItCounts()}
 </html>`;
 }
 
-// How Admin · Users reads Cloudflare's figures: the read-only Analytics
-// token (the secret CF_ANALYTICS_TOKEN) and the account id (CF_ACCOUNT_ID),
-// both undefined when not set, and the fetch it reads them with.
-export interface CloudflareReadDeps {
-  token: string | undefined;
-  accountId: string | undefined;
-  fetcher: typeof fetch;
-}
-
 export interface AdminUsersDeps {
   db: D1Database;
   viewerId: string;
   now: Date;
-  cloudflare: CloudflareReadDeps;
+  cloudflare: Omit<UsageReadDeps, "now">;
 }
 
 export async function readAdminUsersInput({ db, viewerId, now, cloudflare }: AdminUsersDeps): Promise<AdminUsersInput> {
