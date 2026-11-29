@@ -92,6 +92,11 @@ export interface OpenRouterModel {
   expires?: string;
   // The smallest prompt length at which a higher price applies, when any.
   longPromptFrom?: number;
+  // Its context window (`context_length`), when OpenRouter lists it, which
+  // no call's output at any host can pass: the bound on a call whose reply
+  // carried no usage and whose request set no cap, where the model's hosts
+  // give no most output of their own (providers/openrouter.ts unreadBound).
+  contextLength?: number;
   // Free by isTrulyFreeTextModel.
   free?: true;
   // The fee per web search, in USD, for a model that searches on its own
@@ -107,8 +112,9 @@ export interface OpenRouterModel {
 // also gives audio, images or video is blocked (2026-11-27). 3: `~` aliases,
 // `:batch` variants and routers no cap can bound dropped, a router OpenRouter
 // publishes that takes request parameters listed as a router, and the
-// fee-charging models listed (2026-11-28).
-export const CATALOG_VERSION = 3;
+// fee-charging models listed (2026-11-28). 4: each model's context window
+// kept (`contextLength`, 2026-11-29).
+export const CATALOG_VERSION = 4;
 
 // The stored model list follows parseModels' current rules.
 export const isCurrentCatalog = (catalog: OpenRouterCatalog | undefined): boolean => catalog?.version === CATALOG_VERSION;
@@ -131,7 +137,10 @@ export interface Listed {
   pricing?: Record<string, unknown>;
   supported_parameters?: unknown;
   expiration_date?: unknown;
+  context_length?: unknown;
 }
+
+const positive = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 1 ? Math.floor(v) : undefined);
 
 const PRICE_FIELDS: ReadonlyArray<readonly [string, TokenKind]> = [
   ["prompt", "input"],
@@ -297,9 +306,10 @@ export function parseModels(body: unknown, now: Date): { rows: PriceRow[]; catal
       dropped.unusable++;
       continue;
     }
+    const contextLength = positive(m.context_length);
     if (isRouter(m)) {
       leftOut++;
-      models.push({ id, name, router: true, tools });
+      models.push({ id, name, router: true, tools, ...(contextLength ? { contextLength } : {}) });
       continue;
     }
     const { standard, long, longPromptFrom } = modelPrices(m.pricing ?? {});
@@ -319,6 +329,7 @@ export function parseModels(body: unknown, now: Date): { rows: PriceRow[]; catal
       ...(isTrulyFreeTextModel(m) ? { free: true as const } : {}),
       ...(expires ? { expires } : {}),
       ...(longPromptFrom ? { longPromptFrom } : {}),
+      ...(contextLength ? { contextLength } : {}),
       ...(searchesOnItsOwn ? { searchFeeUsd: searchFee } : {}),
     });
   }
@@ -342,8 +353,9 @@ export async function readOpenRouter(fetcher: typeof fetch, now: Date): Promise<
 // /api/v1/models/<id>/endpoints`, no key): `data.endpoints`, each host with
 // its own `pricing` (the models API's fields, priced by the same standard
 // rule, modelPrices), `service_tier` (null at standard speed; `flex`,
-// `priority` and `ultrafast` otherwise), `supported_parameters` and `status`
-// (0 when up; -2 and -5 seen). All 412 tool-use text models answered it on
+// `priority` and `ultrafast` otherwise), `supported_parameters`, `status`
+// (0 when up; -2 and -5 seen) and `max_completion_tokens`, the most output
+// one call there can give. All 412 tool-use text models answered it on
 // 2026-11-28 (data/cos-models-tier-ranges/report.md). A host with no input or
 // output price is left out.
 export function parseHosts(body: unknown): Host[] {
@@ -351,16 +363,18 @@ export function parseHosts(body: unknown): Host[] {
   if (!Array.isArray(list)) throw new Error("the endpoints API answered without an `endpoints` list");
   return list.flatMap((e): Host[] => {
     if (!e || typeof e !== "object") return [];
-    const h = e as { pricing?: unknown; service_tier?: unknown; supported_parameters?: unknown; status?: unknown };
+    const h = e as { pricing?: unknown; service_tier?: unknown; supported_parameters?: unknown; status?: unknown; max_completion_tokens?: unknown };
     const pricing = h.pricing && typeof h.pricing === "object" ? (h.pricing as Record<string, unknown>) : {};
     const { standard } = modelPrices(pricing);
     if (standard.input === undefined || standard.output === undefined) return [];
+    const maxOutput = positive(h.max_completion_tokens);
     return [{
       input: standard.input,
       output: standard.output,
       standard: h.service_tier === null || h.service_tier === undefined || h.service_tier === "",
       tools: Array.isArray(h.supported_parameters) && h.supported_parameters.includes("tools"),
       up: h.status === undefined || h.status === 0,
+      ...(maxOutput ? { maxOutput } : {}),
     }];
   });
 }

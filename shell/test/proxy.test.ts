@@ -2,9 +2,10 @@ import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setBudget } from "../src/proxy/budgets";
 import { writeConnection } from "../src/proxy/connections";
-import { monthSpend } from "../src/proxy/ledger";
+import { FIRST_CHECK_AFTER_MS, monthSpend, OPEN_STREAM_CHECK_AFTER_MS } from "../src/proxy/ledger";
 import { recentAlerts } from "../src/prices/store";
-import { callModel, costOf, type ModelCall } from "../src/proxy/proxy";
+import type { StreamEnd } from "../src/proxy/plugin";
+import { callModel, costOf, unstreamed, type ModelCall } from "../src/proxy/proxy";
 import { dumpEveryTable, ok, refused, seedPrices, testPlugin, userFor, type TestPlugin } from "./test-plugin";
 
 const NOW = new Date("2026-11-27T10:00:00Z");
@@ -185,6 +186,88 @@ describe("one fallback: another model on the same provider", () => {
     openrouter.replies.push(refused(429), refused(429));
     expect(await callModel(env.DB, plugins(), call(), clock)).toMatchObject({ kind: "provider_error", status: 429, model: "test-mini", fallback: true });
     expect(openrouter.calls).toHaveLength(2);
+  });
+});
+
+describe("streamed answers (T118)", () => {
+  // What the plug-in bounds a stream at until it ends: the request alone.
+  const OPEN = { why: "the stream has not ended", bound: { input: 2000, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 1000, longPrompt: false }, outputBounded: true };
+  const checks = async () => (await env.DB.prepare("SELECT * FROM model_call_checks ORDER BY call_id").all<Record<string, unknown>>()).results;
+
+  it("never fall back once the stream has begun, write the row at its bound as it begins, and update that same row from its last chunk", async () => {
+    let end!: (e: StreamEnd) => void;
+    const ended = new Promise<StreamEnd>((resolve) => (end = resolve));
+    const stream = new ReadableStream<Uint8Array>();
+    openrouter.replies.push({ status: 200, body: undefined, stream, ended, unread: OPEN, callId: "gen-s" });
+    const outcome = await callModel(env.DB, plugins(), call(), clock);
+    expect(outcome).toMatchObject({ kind: "streaming", model: "test-sonnet", fallback: false, status: 200, callId: "gen-s" });
+    expect(openrouter.calls).toHaveLength(1);
+    // test-sonnet's dearest input-side rate is $7.50, its dearest output $22.50.
+    const bound = (2000 * 7.5 + 1000 * 22.5) / 1e6;
+    const [open] = await ledger();
+    expect(open).toMatchObject({ streamed: 1, usage_source: "none", cost_source: "list_price", input_tokens: 2000, output_tokens: 1000, provider_call_id: "gen-s" });
+    expect(open!.cost_usd).toBeCloseTo(bound, 12);
+    expect(await monthSpend(env.DB, userId, "openrouter", NOW)).toBeCloseTo(bound, 12);
+    // Its check waits past any stream.
+    expect(await checks()).toEqual([expect.objectContaining({ call_id: open!.id, state: "pending", next_at: new Date(NOW.getTime() + OPEN_STREAM_CHECK_AFTER_MS).toISOString() })]);
+
+    end({ callId: "gen-s", usage: { input: 10, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 4, reasoning: 2, longPrompt: false, reportedCostUsd: 0.00021 } });
+    await (outcome as Extract<typeof outcome, { kind: "streaming" }>).ledgered;
+    expect(await ledger()).toEqual([expect.objectContaining({ id: open!.id, streamed: 1, usage_source: "reply", cost_source: "reported", input_tokens: 10, output_tokens: 4, reasoning_tokens: 2, cost_usd: 0.00021, provider_call_id: "gen-s" })]);
+    expect(await monthSpend(env.DB, userId, "openrouter", NOW)).toBe(0.00021);
+    const [check] = await checks();
+    expect(check).toMatchObject({ state: "pending" });
+    expect(new Date(check!.next_at as string).getTime() - NOW.getTime()).toBeLessThan(FIRST_CHECK_AFTER_MS + 5_000);
+  });
+
+  it("write the check at the end when only the stream carried the call's ID", async () => {
+    openrouter.replies.push({ status: 200, body: undefined, stream: new ReadableStream(), unread: OPEN, ended: Promise.resolve({ callId: "gen-late", unread: { ...OPEN, why: "the stream was cut before its last chunk" }, error: { status: 502, name: "HTTP 502", message: "Provider disconnected" } }) });
+    const outcome = await callModel(env.DB, plugins(), call(), clock);
+    await (outcome as Extract<typeof outcome, { kind: "streaming" }>).ledgered;
+    const rows = await ledger();
+    expect(rows).toEqual([expect.objectContaining({ status: 502, usage_source: "none", provider_call_id: "gen-late" })]);
+    expect(await checks()).toEqual([expect.objectContaining({ call_id: rows[0]!.id, state: "pending" })]);
+  });
+
+  it("are refused by a caller whose request asked for no stream, with the row still written", async () => {
+    openrouter.replies.push({ status: 200, body: undefined, stream: new ReadableStream(), unread: OPEN, ended: Promise.resolve({ callId: "gen-x", unread: { why: "the stream was cut before its last chunk", bound: { input: 100, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 0, longPrompt: false }, outputBounded: true } }) });
+    await expect(unstreamed(await callModel(env.DB, plugins(), call(), clock))).rejects.toThrow("answered with one");
+    expect(await ledger()).toEqual([expect.objectContaining({ usage_source: "none", input_tokens: 100, provider_call_id: "gen-x" })]);
+  });
+});
+
+describe("a reply with no readable usage (T118)", () => {
+  it("is costed at list price as an upper bound, never $0, and flagged on its row", async () => {
+    const bound = { input: 2000, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 100, longPrompt: false };
+    openrouter.replies.push({ status: 200, body: {}, unread: { why: "the reply carried no usage", bound, outputBounded: true }, callId: "gen-u" });
+    const outcome = await callModel(env.DB, plugins(), call({ main: mini, fallback: undefined }), clock);
+    // test-mini: $0.25 input, $1 output, no cache rows.
+    expect(outcome).toMatchObject({ kind: "answered", costUsd: (2000 * 0.25 + 100 * 1) / 1e6 });
+    expect(await ledger()).toEqual([expect.objectContaining({ usage_source: "none", cost_source: "list_price", input_tokens: 2000, output_tokens: 100, cost_usd: (2000 * 0.25 + 100 * 1) / 1e6 })]);
+  });
+
+  it("is costed at its bound when the generation failed after it began, then falls back; a refusal before any generation stays $0", async () => {
+    const bound = { input: 2000, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 100, longPrompt: false };
+    openrouter.replies.push(
+      { status: 502, body: { error: { code: 502 } }, error: { name: "HTTP 502", message: "Provider returned error" }, unread: { why: "the generation failed after it began, and the reply carried no usage", bound, outputBounded: true }, callId: "gen-f" },
+      refused(429),
+    );
+    expect(await callModel(env.DB, plugins(), call({ main: mini, fallback: sonnet }), clock)).toMatchObject({ kind: "provider_error", status: 429, fallback: true });
+    const [failed, refusal] = await ledger();
+    expect(failed).toMatchObject({ status: 502, usage_source: "none", cost_source: "list_price", cost_usd: (2000 * 0.25 + 100 * 1) / 1e6, provider_call_id: "gen-f" });
+    expect(refusal).toMatchObject({ status: 429, usage_source: "reply", cost_usd: 0, provider_call_id: null });
+  });
+
+  it("adds the fee per search of a model that searches the web on its own", async () => {
+    openrouter = testPlugin("openrouter", { searchFees: { "test-mini": 0.01 } });
+    const bound = { input: 2000, cachedInput: 0, cacheWrite: 0, cacheWrite1h: 0, output: 100, longPrompt: false };
+    openrouter.replies.push({ status: 200, body: {}, unread: { why: "the reply carried no usage", bound, outputBounded: true }, callId: "gen-w" });
+    const outcome = await callModel(env.DB, plugins(), call({ main: mini, fallback: undefined }), clock);
+    const usd = (2000 * 0.25 + 100 * 1) / 1e6 + 0.01;
+    expect(outcome).toMatchObject({ kind: "answered" });
+    expect((outcome as { costUsd: number }).costUsd).toBeCloseTo(usd, 12);
+    expect(await ledger()).toEqual([expect.objectContaining({ usage_source: "none", cost_source: "list_price", provider_call_id: "gen-w" })]);
+    expect((await ledger())[0]!.cost_usd).toBeCloseTo(usd, 12);
   });
 });
 

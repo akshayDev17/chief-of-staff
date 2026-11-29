@@ -36,6 +36,21 @@ class MadeUpModel(BaseHTTPRequestHandler):
             "choices": [{"index": 0, "message": {"role": "assistant", "content": None, "tool_calls": [call]}, "finish_reason": "tool_calls"}],
             "usage": {"prompt_tokens": 30, "completion_tokens": 8, "total_tokens": 38},
         }
+        if body.get("stream"):
+            # Every run's calls stream (runs.py RUN_CONFIG): the tool call in
+            # one chunk, then the chunk with its usage, then [DONE].
+            chunks = [
+                {**reply, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {"role": "assistant", "content": None, "tool_calls": [{"index": 0, **call}]}, "finish_reason": None}], "usage": None},
+                {**reply, "object": "chat.completion.chunk", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+            ]
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.end_headers()
+            for chunk in chunks:
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.close_connection = True
+            return
         data = json.dumps(reply).encode()
         self.send_response(200)
         self.send_header("content-type", "application/json")
@@ -65,5 +80,5 @@ def test_a_call_with_the_agents_tools_goes_through_litellm_and_the_run_parks_on_
     assert reply.outcome == "waiting", reply
     assert (reply.waiting.name, reply.waiting.args) == ("ask_owner", {"question": "Notice period?"})
     assert len(ASKED) == 1
-    assert ASKED[0]["model"] == "match"
+    assert ASKED[0]["model"] == "match" and ASKED[0]["stream"] is True
     assert [t["function"]["name"] for t in ASKED[0]["tools"]] == ["ask_owner"]

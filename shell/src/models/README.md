@@ -331,6 +331,21 @@ OpenRouter's figure cannot be read while OpenRouter is connected and no
 budget is set, the line says so, and why, instead; with a budget set, the
 bar's own source line says it.
 
+Under the month's figure, "Checked against OpenRouter" (`usage-checks.ts`,
+T118; `src/proxy/README.md`, "How token honesty is checked") compares the
+credit OpenRouter drew for the current key since it was made with the app's
+count since then, and this month's calls with OpenRouter's record of each:
+how many agree, differ, were corrected up to OpenRouter's cost (which the
+budget then counts), wait, have no record or could not be checked; the
+replies that gave no usage, still an upper bound at list price (flagged as
+not bounded, an estimate that may be low, when neither the request's cap nor
+the most any of the model's hosts can give nor its context window bounds the
+output) or since filled from OpenRouter's
+record; and the calls made before checks began. The
+newest calls that need a look are listed, each with what differs as the
+app's figure and OpenRouter's. Every figure there is exact, to seven decimal
+places of a dollar. It shows once this month has a call.
+
 With nothing to show yet, the page highlights one next action, the first
 missing: Connect OpenRouter, then Set a budget, then Test a model. After a
 Disconnect the month's figures stay, and the page says they are from before

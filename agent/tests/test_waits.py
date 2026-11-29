@@ -181,8 +181,8 @@ def test_the_four_tools_are_long_running_with_flat_arguments_the_model_fills():
     assert all("Do not call this tool again" in d.description for d in declared.values())
 
 
-def test_the_image_serves_the_three_proof_runs():
-    assert set(RUN_TYPES) == {"proof", "proof_hot", "proof_email"}
+def test_the_image_serves_the_three_proof_runs_and_the_usage_check():
+    assert set(RUN_TYPES) == {"proof", "proof_hot", "proof_email", "usage_check"}
 
 
 def test_an_effect_is_acted_on_once_and_a_claim_with_no_outcome_reads_unconfirmed():
