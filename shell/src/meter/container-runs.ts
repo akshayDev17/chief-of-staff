@@ -76,7 +76,7 @@ export async function readContainerRuns(db: D1Database, window: MeterWindow, use
 // finished check is a basic container from its start to its end, an
 // over-count, since the time around the container is included. A check that
 // has not finished (still running, or its Worker ended mid-check) has no end
-// to count to, so it is only counted in `unfinished`.
+// to count to, so it is only counted in `unfinished`, in the month it started.
 export interface ImageCheckRuns {
   rows: ContainerRunRow[];
   unfinished: number;
@@ -84,7 +84,7 @@ export interface ImageCheckRuns {
 
 export async function readImageCheckRuns(db: D1Database, window: MeterWindow, size: string): Promise<ImageCheckRuns> {
   const { results } = await db
-    .prepare("SELECT started_at AS startedAt, done_at AS doneAt FROM agent_image_checks WHERE started_at IS NOT NULL AND started_at < ?1 AND (done_at IS NULL OR done_at > ?2) ORDER BY id")
+    .prepare("SELECT started_at AS startedAt, done_at AS doneAt FROM agent_image_checks WHERE started_at IS NOT NULL AND started_at < ?1 AND (done_at > ?2 OR (done_at IS NULL AND started_at >= ?2)) ORDER BY id")
     .bind(window.to.toISOString(), window.from.toISOString())
     .all<{ startedAt: string; doneAt: string | null }>();
   const finished = results.filter((r) => r.doneAt !== null);

@@ -377,6 +377,14 @@ describe("the readouts", () => {
     const total = containerUse("basic", HOUR + 60_000)!.usd + containerUse("standard-1", 30 * 60_000)!.usd + containerUse("basic", 60_000)!.usd;
     expect(html).toContain(`<span class="big">${meterMoney(total)}</span>`);
     expect(html).toContain("One image check this month has not finished, either still running or stopped mid-check");
+  });
+
+  it("Admin · Users does not report a check left unfinished last month as this month's", async () => {
+    await env.DB.prepare("INSERT INTO agent_image_checks (tag, requested_at, requested_by, started_at) VALUES ('t', '2026-10-15T00:00:00Z', 'x', '2026-10-15T00:00:00Z')").run();
+    const html = await (await handleAdminUsers({ db: env.DB, viewerId: owner, now: NOW })).text();
+    expect(html).toContain("Image checks");
+    expect(html).not.toContain("this month has not finished");
+    expect(html).not.toContain("this month have not finished");
     expect(html).toContain("Cloudflare's CPU will be lower");
   });
 });
