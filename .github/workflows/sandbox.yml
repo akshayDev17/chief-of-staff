@@ -220,6 +220,11 @@ jobs:
         env:
           TAG: ${{ steps.tags.outputs.image }}
           WORKER_TAG: ${{ steps.tags.outputs.worker }}
+          # Twenty minutes, not the script's five: the every-minute cron
+          # answers the check, and Cloudflare can take up to 15 minutes to
+          # start a new or changed Cron Trigger, as on the sandbox Worker's
+          # first deploy (about ten minutes on 2026-11-30).
+          CHECK_TIMEOUT_S: 1200
         run: |
           by="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           node scripts/agent-images.mjs check "$TAG" "$by" "$WORKER_TAG"

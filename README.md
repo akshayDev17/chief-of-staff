@@ -327,13 +327,10 @@ the Worker's every-minute cron takes it and, in a `Run` object of its own
 with no user, starts a container on the tag, asks it which of the five names
 answer and whether anything outside them does, stops it, and writes the
 result with the Worker version id and tag that ran it
-(`shell/src/agent/image-checks.ts`). The pipeline waits up to twenty minutes
-for the answer and fails unless it passed and, given the Worker version tag
-a release just deployed, unless that version ran it. An answer comes within
-about a minute, except after a deploy that makes or changes the Worker's
-Cron Triggers, as a Worker's first deploy does: they "may take several
-minutes (up to 15 minutes) to propagate"
-(developers.cloudflare.com/workers/configuration/cron-triggers/).
+(`shell/src/agent/image-checks.ts`). The pipeline waits up to five minutes
+for the answer (`CHECK_TIMEOUT_S`; the sandbox's pipeline waits twenty, "The
+sandbox" below) and fails unless it passed and, given the Worker version tag
+a release just deployed, unless that version ran it.
 
 **Rolling the image back** is pointing new runs at the previous tag, the
 release before the current tag in release order, rollbacks left out
@@ -471,9 +468,14 @@ and agent container from it.
    application and registry repository, and sets its own `VAULT_KEY`. When
    the Worker has none, 32 fresh random bytes go up with that version
    (`wrangler deploy --secrets-file`), never printed and never the real
-   app's. Its live check is answered late, once Cloudflare starts the new
-   Worker's Cron Triggers ("A live check" above): about ten minutes on the
-   first deploy of 2026-11-30.
+   app's. Its live check ("A live check" above) is answered late, once
+   Cloudflare starts the new Worker's Cron Triggers: they "may take several
+   minutes (up to 15 minutes) to propagate"
+   (developers.cloudflare.com/workers/configuration/cron-triggers/), and
+   took about ten on the first deploy of 2026-11-30. So the sandbox's
+   pipeline waits up to twenty minutes for a live check
+   (`CHECK_TIMEOUT_S: 1200` in `sandbox.yml`), where the real app's
+   pipelines wait five.
 
 **Deploying a branch.** Run "Deploy to the sandbox" on the branch
 (`.github/workflows/sandbox.yml`; Actions, Run workflow, or
