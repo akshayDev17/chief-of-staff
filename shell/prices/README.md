@@ -116,6 +116,11 @@ contract release, once no Worker that reads them can run.
 
 ## Cloudflare's container prices (T23, design-v3 11.5, 12.1)
 
+`nodemaven.json` holds NodeMaven's published price per GB, with its source
+and the date it was read, which the Admin · NodeMaven card costs each user's
+proxy data at (`src/nodemaven/cost.ts`): NodeMaven's API reports the account's
+plan name but no price for it.
+
 `cloudflare-containers.json` holds Cloudflare's published Containers rates
 (per GiB-second of memory, per vCPU-second, per GB-second of disk, the 10 ms
 billing tick and the monthly included amounts) and its instance types (each
