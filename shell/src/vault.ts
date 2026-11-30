@@ -10,12 +10,16 @@
 // What goes in: the key a model provider issued the app when the user
 // authorized it at the provider (OpenRouter's OAuth PKCE; never a key the
 // user pasted, which the app never asks for) and its PKCE verifier while the
-// user is on the provider's page (src/providers/secrets.ts), and later the
-// portal passwords, the Gmail token and the owner's NodeMaven details.
-// Nothing in it is shown again after entry: openItem is for the code that
-// uses the secret, never for a screen.
+// user is on the provider's page (src/providers/secrets.ts); in the owner's
+// vault, the app's own NodeMaven key, minted with the owner's NodeMaven key,
+// which is used once and never kept, the chosen state, and each user's
+// NodeMaven sub-user (src/nodemaven/store.ts); and later the portal
+// passwords and the Gmail token. Nothing in it is shown again after entry:
+// openItem is for the code that uses the secret, never for a screen.
 //
 // The vault key is the Worker secret VAULT_KEY (README "Releasing the shell").
+
+import { AppNotConfigured } from "./app-config";
 
 const AES = { name: "AES-GCM", length: 256 } as const;
 const IV_BYTES = 12;
@@ -128,4 +132,27 @@ export async function openUserFile(db: D1Database, vaultKey: CryptoKey, userId: 
 // Removes one item; nothing to do when there is none.
 export async function deleteItem(db: D1Database, userId: string, name: string): Promise<void> {
   await db.prepare("DELETE FROM vault_items WHERE user_id = ? AND name = ?").bind(userId, name).run();
+}
+
+// Items by name, the vault key read from the Worker secret VAULT_KEY at the
+// first use. Without it nothing can be sealed or opened (AppNotConfigured);
+// removing needs no key, since the sealed row just goes.
+export interface VaultItems {
+  put(userId: string, name: string, value: string, now: Date): Promise<void>;
+  read(userId: string, name: string): Promise<string | undefined>;
+  remove(userId: string, name: string): Promise<void>;
+}
+
+export function vaultItems(db: D1Database, env: { VAULT_KEY?: string }): VaultItems {
+  let key: Promise<CryptoKey> | undefined;
+  const vaultKey = (): Promise<CryptoKey> => {
+    if (!env.VAULT_KEY?.trim()) return Promise.reject(new AppNotConfigured(["VAULT_KEY"]));
+    key ??= importVaultKey(env.VAULT_KEY);
+    return key;
+  };
+  return {
+    put: async (userId, name, value, now) => storeItem(db, await vaultKey(), userId, name, value, now),
+    read: async (userId, name) => openItem(db, await vaultKey(), userId, name),
+    remove: (userId, name) => deleteItem(db, userId, name),
+  };
 }

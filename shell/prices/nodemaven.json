@@ -1,0 +1,13 @@
+{
+  "about": "NodeMaven's published price per GB of Residential traffic, read by hand from NodeMaven's own pricing page. NodeMaven's API reports the account's plan name but no price for it (GET /account/ subscription: status, plan_name, enabled, valid_until), so the Admin · NodeMaven card costs each user's data at this figure and says so. A change on NodeMaven's page is a change to this file, in a release.",
+  "read": "2026-11-24",
+  "source": "https://nodemaven.com/pricing",
+  "plan": "pay as you go, 2 GB",
+  "usdPerGB": 5.0,
+  "bytesPerGB": 1000000000,
+  "bytesPerGBNote": "NodeMaven's docs give both decimal (1000^3) and binary (1024^3) byte figures for a GB and do not say which a price is quoted in; the decimal figure is used, so a GB counts fewer bytes and the cost is never under-counted.",
+  "quotes": [
+    "Pay-as-you-go is $5/GB at 2 GB and never expires.",
+    "Try our premium proxies for $3.50 and get 750MB of bandwidth"
+  ]
+}

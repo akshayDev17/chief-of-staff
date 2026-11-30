@@ -52,6 +52,8 @@ beforeEach(async () => {
     env.DB.prepare("DELETE FROM agent_images"),
     env.DB.prepare("DELETE FROM agent_runs"),
     env.DB.prepare("DELETE FROM app_mail_addresses"),
+    env.DB.prepare("DELETE FROM nodemaven_sub_users"),
+    env.DB.prepare("DELETE FROM nodemaven_connection"),
     env.DB.prepare("DELETE FROM users"),
     env.DB.prepare("DELETE FROM sqlite_sequence"),
   ]);

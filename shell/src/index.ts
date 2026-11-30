@@ -27,6 +27,8 @@ import { handlePlatformUsage, isPlatformUsagePath } from "./meter/platform-usage
 import { handleAdminUsers, isAdminUsersPath } from "./meter/admin-users-page";
 import { checkDueCalls } from "./proxy/checks";
 import { handleUsageCheck, isUsageCheckPath } from "./agent/usage-check";
+import { handleNodeMaven, isNodeMavenPath } from "./nodemaven/page";
+import { vaultItems } from "./vault";
 
 // The Durable Object classes, declared in wrangler.jsonc's `exports` map.
 export { Chief } from "./objects/chief";
@@ -152,6 +154,15 @@ export default {
       const user = await userFromAccess(env.DB, claims, now);
       if (!user) return accessDenied();
       return handleAdminUsers({ db: env.DB, viewerId: user.id, now, cloudflare: { token: env.CF_ANALYTICS_TOKEN, accountId: env.CF_ACCOUNT_ID, fetcher: fetch } });
+    }
+    // Owner only, behind the Access check above: Admin · NodeMaven (T28),
+    // the owner's NodeMaven connection, its state, traffic and proxy cost,
+    // the app's own NodeMaven key in the signed-in owner's vault.
+    if (isNodeMavenPath(url.pathname)) {
+      const now = new Date();
+      const user = await userFromAccess(env.DB, claims, now);
+      if (!user) return accessDenied();
+      return handleNodeMaven(request, { db: env.DB, vault: vaultItems(env.DB, env), userId: user.id, now });
     }
     // Owner only, behind the Access check above: M3 step 10 on the deployed
     // Worker, on a made-up test user's own Run object (T21).

@@ -9,8 +9,7 @@
 // Without it nothing can be sealed or opened, and Connect says the app's own
 // side is not set up.
 
-import { AppNotConfigured } from "../app-config";
-import { deleteItem, importVaultKey, openItem, storeItem } from "../vault";
+import { vaultItems } from "../vault";
 
 export interface VaultEnv {
   VAULT_KEY?: string;
@@ -27,16 +26,10 @@ export interface SecretStore {
 const itemName = (provider: string, kind: SecretKind): string => `provider-${kind}:${provider}`;
 
 export function vaultSecrets(db: D1Database, env: VaultEnv): SecretStore {
-  let key: Promise<CryptoKey> | undefined;
-  const vaultKey = (): Promise<CryptoKey> => {
-    if (!env.VAULT_KEY?.trim()) return Promise.reject(new AppNotConfigured(["VAULT_KEY"]));
-    key ??= importVaultKey(env.VAULT_KEY);
-    return key;
-  };
+  const items = vaultItems(db, env);
   return {
-    put: async (userId, provider, kind, value, now) => storeItem(db, await vaultKey(), userId, itemName(provider, kind), value, now),
-    read: async (userId, provider, kind) => openItem(db, await vaultKey(), userId, itemName(provider, kind)),
-    // Removing needs no key: the sealed row just goes.
-    remove: (userId, provider, kind) => deleteItem(db, userId, itemName(provider, kind)),
+    put: (userId, provider, kind, value, now) => items.put(userId, itemName(provider, kind), value, now),
+    read: (userId, provider, kind) => items.read(userId, itemName(provider, kind)),
+    remove: (userId, provider, kind) => items.remove(userId, itemName(provider, kind)),
   };
 }

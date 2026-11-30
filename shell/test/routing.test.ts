@@ -76,6 +76,16 @@ describe("under /chief-of-staff", () => {
     expect((await signedIn("/chief-of-staff/models/setup/add", form)).status).toBe(404);
   });
 
+  it("serves Admin · NodeMaven only to the signed-in owner, its forms under the prefix", async () => {
+    expect((await send(new Request(`${APP_ORIGIN}/chief-of-staff/admin/nodemaven`))).status).toBe(403);
+    const response = await signedIn("/chief-of-staff/admin/nodemaven");
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain("<h1>Admin · NodeMaven</h1>");
+    expect(html).toContain('action="/chief-of-staff/admin/nodemaven/connect"');
+    expect((await signedIn("/chief-of-staff/admin/nodemaven/elsewhere")).status).toBe(404);
+  });
+
   it("links every screen under the prefix", async () => {
     for (const screen of ["providers", "budgets", "tasks"]) {
       const response = await signedIn(`/chief-of-staff/models/setup/${screen}`);

@@ -29,6 +29,11 @@ file and version, so a component's CI job sees only its own changes:
   seconds by size, at Cloudflare's published prices, on Platform Usage and
   Admin · Users, where the total sits beside Cloudflare's own Containers
   usage for the month (see `shell/src/meter/README.md`).
+  Admin · NodeMaven is the owner's NodeMaven card: Connect NodeMaven mints
+  the app's own key from the owner's key, which is not kept; the state
+  every session goes to; each user's own sub-user and session username;
+  when NodeMaven can be used; and the proxy cost per user (see
+  `shell/src/nodemaven/README.md`).
   It holds the Durable Objects: each user's `Chief` with the user's waiting
   list and LinkedIn account safety (one sitting at a time, the LinkedIn
   switch, each sitting's signals, the stop rule and the learning record,
