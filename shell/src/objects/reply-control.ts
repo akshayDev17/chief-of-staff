@@ -35,7 +35,7 @@
 // served from the user's own sealed files. The switch and "solved" act in
 // place, with no page reload; without script they post and come back.
 
-import { ADMIN_HEAD_CSS, adminHead } from "../admin-tabs";
+import { adminHead } from "../admin-tabs";
 import { readFileStore } from "../agent/cos";
 import { NoImageReleased, startAgentRun } from "../agent/start-run";
 import { getUserFile } from "../files";
@@ -44,6 +44,7 @@ import { instanceType } from "../meter/prices";
 import { readBlockedNotice } from "../models/tasks";
 import { REPLY_CONTROL_PATH, TASK_MODELS_PATH } from "../paths";
 import { CONTROLS_CSS, esc, PAGE_CSS } from "../prices/page";
+import { TITLE_ROW_STYLE } from "../providers/page-style";
 import type { ProvidersEnv } from "../providers/index";
 import type { Chief, LinkedInRecord, RunListing } from "./chief";
 import { alertTitle, countName, EVENT_NAMES, localTime, summarizeLearning, type LinkedInEvent, type LinkedInState, type PageCounts, type Sitting } from "./linkedin";
@@ -296,7 +297,7 @@ const page = (title: string, body: string, refresh = false) => `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 ${refresh ? '<meta http-equiv="refresh" content="5">' : ""}
 <title>${esc(title)} · Admin · Chief of staff</title>
-<style>${PAGE_CSS}${CONTROLS_CSS}${ADMIN_HEAD_CSS}
+<style>${PAGE_CSS}${CONTROLS_CSS}${TITLE_ROW_STYLE}
 .starts { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 16px; align-items: start; }
 form.stack { display: grid; gap: 8px; max-width: 640px; margin: 8px 0 4px; }
 .starts form.stack { max-width: none; margin: 0; }

@@ -17,7 +17,7 @@
 // (post-redirect-get), any problem in a flash cookie shown once. The owner's
 // key is never echoed back: its field is always empty.
 
-import { ADMIN_HEAD_CSS, adminHead } from "../admin-tabs";
+import { adminHead } from "../admin-tabs";
 import { ADMIN_NODEMAVEN_PATH } from "../paths";
 import { esc, nbDate } from "../prices/page";
 import { PAGE_STYLE } from "../providers/page-style";
@@ -277,7 +277,6 @@ const CSS = `
 .spin { display: inline-block; width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (max-width: 640px) {
-  .screen { padding: 20px 16px 64px; }
   .nmcard, .cost { padding-left: 16px; padding-right: 16px; }
   .nmcard .field-row > * { flex: 1 1 100%; max-width: none; }
   .btn { min-height: 44px; }
@@ -350,7 +349,7 @@ export function renderNodeMavenPage(state: CardState): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Admin · NodeMaven · Chief of staff</title>
 <link rel="icon" href="data:,">
-<style>${PAGE_STYLE}${CSS}${ADMIN_HEAD_CSS}</style>
+<style>${PAGE_STYLE}${CSS}</style>
 </head>
 <body>
 <main class="screen" id="screen">

@@ -313,14 +313,9 @@ td[data-l="Input / M"], td[data-l="Output / M"] { white-space: nowrap; font-vari
 }
 `;
 
-// Form controls, sub-tabs and buttons, shared by the Models › Setup pages.
+// Form controls and buttons, shared by the pages on this sheet.
 export const CONTROLS_CSS = `
 .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-.subtabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
-.subtabs > span, .subtabs > a { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: .85rem; background: var(--card); color: var(--text); text-decoration: none; }
-.subtabs > .on { border-color: var(--accent); }
-.subtabs > a:hover { border-color: var(--accent); }
-.subtabs > a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .btn { display: inline-flex; align-items: center; font: inherit; font-weight: 500; font-size: .9rem; padding: 4px 10px; min-height: 30px;
   border-radius: 10px; border: 1px solid var(--accent); background: var(--accent); color: var(--card); cursor: pointer; text-decoration: none; }
 .btn.secondary { background: var(--card); color: var(--accent); }

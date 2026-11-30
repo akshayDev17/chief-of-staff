@@ -356,6 +356,11 @@ ${table("tasks", input.tasks, input, noCalls)}
 }
 
 const CSS = `
+.subtabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
+.subtabs > span, .subtabs > a { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: .85rem; background: var(--card); color: var(--text); text-decoration: none; }
+.subtabs > .on { border-color: var(--accent); }
+.subtabs > a:hover { border-color: var(--accent); }
+.subtabs > a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .card { border-color: color-mix(in oklab, var(--line) 50%, var(--card)); }
 .stack > .card { margin-top: 16px; }
 table.usage th:first-child { width: 40%; }
