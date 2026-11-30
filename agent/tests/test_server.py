@@ -2,6 +2,7 @@ import asyncio
 import time
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from google.adk.agents import BaseAgent
 
@@ -89,6 +90,33 @@ def test_a_running_step_is_held_open_and_a_second_step_is_refused_busy():
 def test_a_step_the_shell_no_longer_counts_as_running_is_stopped():
     store = FakeSessionStore()
     store.step_open = False
+    gate = asyncio.Event()
+    with TestClient(make_app(store.client(), {"proof": lambda client, _: Slow(name="slow", gate=gate)})) as client:
+        client.post("/v1/run", json={"seam": 2, "step": 1, "run": RUN, "start": {"text": "x"}})
+        until(lambda: 1 in store.replies)
+    assert store.replies[1]["outcome"] == "failed"
+    assert "no longer counts this step as running" in store.replies[1]["error"]["message"]
+
+
+@pytest.mark.parametrize("transient", [503, 429])
+def test_a_hold_the_shell_answers_with_a_transient_error_does_not_stop_the_step(monkeypatch, transient):
+    monkeypatch.setattr("cos_agent.steps.REPLY_FIRST_PAUSE_S", 0.01)
+    store = FakeSessionStore()
+    store.hold_statuses = [transient]
+    gate = asyncio.Event()
+    with TestClient(make_app(store.client(), {"proof": lambda client, _: Slow(name="slow", gate=gate)})) as client:
+        client.post("/v1/run", json={"seam": 2, "step": 1, "run": RUN, "start": {"text": "x"}})
+        until(lambda: store.holds.get(1, 0) >= 3)
+        assert 1 not in store.replies
+        client.portal.call(gate.set)
+        until(lambda: 1 in store.replies)
+    assert store.replies[1]["outcome"] == "finished"
+
+
+@pytest.mark.parametrize("refusal", [404, 409])
+def test_a_hold_the_shell_refuses_for_good_stops_the_step(refusal):
+    store = FakeSessionStore()
+    store.hold_statuses = [refusal]
     gate = asyncio.Event()
     with TestClient(make_app(store.client(), {"proof": lambda client, _: Slow(name="slow", gate=gate)})) as client:
         client.post("/v1/run", json={"seam": 2, "step": 1, "run": RUN, "start": {"text": "x"}})

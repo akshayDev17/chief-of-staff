@@ -180,6 +180,36 @@ def test_a_restored_browser_state_is_what_the_next_step_starts_chrome_from():
     assert store.replies[1]["outcome"] == "finished"
 
 
+def test_a_chrome_that_will_not_close_does_not_lose_the_steps_reply():
+    class BrokenContext(FakeContext):
+        async def storage_state(self) -> dict:
+            raise RuntimeError("the browser has been closed")
+
+        async def close(self) -> None:
+            raise RuntimeError("the browser has been closed")
+
+    class BrokenLaunches(Launches):
+        async def __call__(self, settings, state, proxy) -> Started:
+            self.calls.append((settings, state, proxy))
+            context = BrokenContext(state)
+            self.contexts.append(context)
+            return Started(playwright=None, browser=None, context=context)
+
+    store = FakeSessionStore()
+    store.answer_any = {"status": "answered", "answer": "done"}
+
+    async def go():
+        async with store.client() as client:
+            driver = StepDriver(client, INFO, {"browser_check": lambda c, b: make_browser_check_agent(c, b, "http://127.0.0.1:8080/proof/page")}, BrokenLaunches())
+            await driver.accept(start())
+            await driver.wait_idle()
+            return driver
+
+    driver = asyncio.run(go())
+    assert store.replies[1]["outcome"] == "finished"
+    assert driver.browser is None and not driver._lock.locked()
+
+
 def test_a_view_opened_on_another_screen_replaces_the_one_before_it():
     async def go():
         viewers = Viewers()

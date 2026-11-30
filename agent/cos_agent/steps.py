@@ -14,7 +14,7 @@ sign-in alone holds its container for the hold time (L17). So the step is
 not tied to the request that sent it. The shell's request returns once the
 step is accepted, and the step's own requests keep it alive. Each
 `GET sessions.cos /v1/steps/<step>/hold` is held by the shell for up to
-HOLD_POLL_SECONDS, then sent again for as long as the step runs. A Durable
+HOLD_POLL_SECONDS, then sent again for as long as the step runs (after a pause on a 5xx or a dropped connection). A Durable
 Object that is handling a request is not idle, so Cloudflare keeps the
 container running ("If the Durable Object handles another request before
 the timeout ends, the same container is still running",
@@ -55,6 +55,10 @@ HOLD_POLL_SECONDS = 20
 REPLY_ATTEMPTS = 8
 REPLY_FIRST_PAUSE_S = 0.5
 
+# The shell's definite refusals of a hold: it has no such open step (404), or
+# the step is not the one it holds (409).
+NOT_THE_SHELLS_STEP = (404, 409)
+
 RunTypes = dict[str, Callable[[httpx.AsyncClient, ActorBrowser], BaseAgent]]
 
 
@@ -92,7 +96,7 @@ class StepDriver:
                 holding.cancel()
             if reply.outcome == "waiting":
                 await self._save_before_wait(browser)
-            await browser.close()
+            await self._close(browser, request.step)
             await self._send_reply(request.step, reply)
         except Exception:
             log.exception("step %s: its reply was not sent", request.step)
@@ -108,25 +112,30 @@ class StepDriver:
             except httpx.TransportError:
                 await asyncio.sleep(REPLY_FIRST_PAUSE_S)
                 continue
-            if response.status_code == 200 and response.json().get("open") is False:
+            if response.status_code in NOT_THE_SHELLS_STEP or (response.status_code == 200 and response.json().get("open") is False):
+                log.warning("step %s: the shell no longer counts it as running: %s", step, response.status_code)
                 running.cancel()
                 return
             if response.status_code != 200:
-                # The shell refused the hold (404: it has no such open step):
-                # the step is not its any more.
-                log.warning("step %s: the shell refused its hold: %s", step, response.status_code)
-                running.cancel()
-                return
+                # A 5xx or 429 (a deploy, a Durable Object reset) says nothing
+                # about the step: hold again after a pause.
+                await asyncio.sleep(REPLY_FIRST_PAUSE_S)
 
     async def _save_before_wait(self, browser: ActorBrowser) -> None:
-        state = await browser.storage_state()
-        if state is None:
-            return
         try:
-            await save_browser_state(self._client, state)
+            state = await browser.storage_state()
+            if state is not None:
+                await save_browser_state(self._client, state)
         except Exception as e:
             # The state saved before (or none) is what the resume starts from.
             log.warning("the browser state was not saved before the wait: %s", e)
+
+    async def _close(self, browser: ActorBrowser, step: int) -> None:
+        try:
+            await browser.close()
+        except Exception as e:
+            # A crashed Chrome must not take the step's result with it.
+            log.warning("step %s: its browser did not close cleanly: %s", step, e)
 
     async def _send_reply(self, step: int, reply: RunReply) -> None:
         url = name_url("sessions.cos", f"/v1/steps/{step}/reply")

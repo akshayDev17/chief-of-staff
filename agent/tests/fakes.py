@@ -48,6 +48,8 @@ class FakeSessionStore:
         self.holds: dict[int, int] = {}
         self.replies: dict[int, dict] = {}
         self.step_open = True
+        # Statuses the next holds answer with, one each, before they answer as usual.
+        self.hold_statuses: list[int] = []
         self.settings: dict | None = {"locale": "en-IN", "timeZone": "Asia/Kolkata"}
         self.settings_holding = False
         self.browser_state: bytes | None = None
@@ -55,6 +57,8 @@ class FakeSessionStore:
     def _steps(self, request: httpx.Request, step: int, what: str) -> httpx.Response:
         if what == "hold":
             self.holds[step] = self.holds.get(step, 0) + 1
+            if self.hold_statuses:
+                return httpx.Response(self.hold_statuses.pop(0), json={"error": "scripted"})
             return httpx.Response(200, json={"open": self.step_open})
         self.replies[step] = json.loads(request.content)
         return httpx.Response(200, json={"recorded": True})

@@ -105,7 +105,7 @@ const VIEW_SCRIPT = `
   const $ = (id) => document.getElementById(id);
   const stage = $('stage'), screen = $('screen'), waiting = $('waiting'), status = $('status'), kbd = $('kbd');
   const KEYS = ['Enter', 'Backspace', 'Tab', 'Escape', 'Delete', 'ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown'];
-  let size = { w: 1280, h: 800 }, shown = null, open = true, doneTaken = false;
+  let size = { w: 1280, h: 800 }, shown = null, pending = null, open = true, doneTaken = false;
   // Why a view closes that a new link can open again: another screen took
   // it, or the connection dropped. One whose browser closed cannot.
   const REOPENS = [undefined, 'the view was opened again on another screen'];
@@ -143,7 +143,16 @@ const VIEW_SCRIPT = `
     }
     const next = URL.createObjectURL(e.data);
     const first = !shown;
-    screen.onload = () => { if (shown) URL.revokeObjectURL(shown); shown = next; if (first) centre(); };
+    if (pending) URL.revokeObjectURL(pending);
+    pending = next;
+    screen.onload = () => {
+      if (pending !== next) return;
+      pending = null;
+      if (shown) URL.revokeObjectURL(shown);
+      shown = next;
+      if (first) centre();
+    };
+    screen.onerror = () => { if (pending === next) { URL.revokeObjectURL(next); pending = null; } };
     screen.src = next;
     screen.hidden = false; waiting.hidden = true;
   };
