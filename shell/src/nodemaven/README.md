@@ -55,9 +55,12 @@ revoke itself, so the app reads `GET /account/` once with that key: refused
 again (401 or 403), the key is dead and is forgotten too; answered, the key
 is live, so the card says NodeMaven refused the revoke and links to NodeMaven
 to delete the key named `chief-of-staff` there. Disconnect forgets the
-sub-user records only; nothing is deleted at NodeMaven for them. **Connect a different NodeMaven
-account** is Disconnect followed by Connect: in v1 everything tied to the old
-account is lost, its sub-users and their usage included.
+sub-user records only; nothing is deleted at NodeMaven for them. **Connect a
+different NodeMaven account** is Disconnect followed by Connect: in v1
+everything tied to the old account is lost, its sub-users and their usage
+included. Connect is refused as already connected only while the app's key is
+in the vault; a connection row left without its key does not block it, and
+the next Connect clears what is left.
 
 ## When NodeMaven can be used (`gate.ts`)
 
