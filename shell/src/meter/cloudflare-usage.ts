@@ -98,13 +98,21 @@ export function parseUsageAnswer(json: unknown, month: string, today: string): U
 export type ApplicationRole = "this" | "sandbox";
 const ROLES: readonly string[] = ["this", "sandbox"];
 
+// One application id in the one form both sides are compared in: without
+// dashes. Cloudflare writes the same id two ways (2026-11-30): `wrangler
+// containers list`, which the release's map is read from, gives 32 lowercase
+// hex digits, and the Analytics API's applicationId gives the same digits as
+// a dashed UUID.
+export const applicationKey = (id: string): string => id.replaceAll("-", "");
+
+// The roles are keyed by applicationKey.
 export function readContainerApplications(value: string | undefined): Map<string, ApplicationRole> | undefined {
   const pairs = (value ?? "").split(",").map((p) => p.trim()).filter(Boolean);
   const roles = new Map<string, ApplicationRole>();
   for (const pair of pairs) {
     const match = /^([A-Za-z0-9-]+)=([a-z]+)$/.exec(pair);
     if (!match || !ROLES.includes(match[2]!)) return undefined;
-    roles.set(match[1]!, match[2] as ApplicationRole);
+    roles.set(applicationKey(match[1]!), match[2] as ApplicationRole);
   }
   return [...roles.values()].includes("this") ? roles : undefined;
 }
@@ -121,7 +129,7 @@ export function usageByRole(usage: CloudflareUsage, roles: Map<string, Applicati
     other: { memoryByteSeconds: 0, cpuSeconds: 0, diskByteSeconds: 0 },
   };
   for (const [id, sums] of Object.entries(usage.byApplication)) {
-    const line = lines[roles.get(id) ?? "other"];
+    const line = lines[roles.get(applicationKey(id)) ?? "other"];
     line.memoryByteSeconds += sums.memoryByteSeconds;
     line.cpuSeconds += sums.cpuSeconds;
     line.diskByteSeconds += sums.diskByteSeconds;

@@ -84,7 +84,9 @@ the same rates, and the gap, the meter minus Cloudflare.
   applications (`scripts/container-applications.mjs`, `wrangler containers
   list`) and passes the Worker `CONTAINER_APPLICATIONS`: this app's own
   application as `this`, and the sandbox's as `sandbox` (README "The
-  sandbox"). The meter is then set beside this app's own
+  sandbox"). The list gives each id as 32 lowercase hex digits and the
+  Analytics API gives the same digits as a dashed UUID, so ids are compared
+  without dashes (`applicationKey`). The meter is then set beside this app's own
   containers only. Below it, "Not this app's, not in the meter" gives the
   sandbox's usage on its own line, always shown, $0 included, so sandbox
   spend never hides in the real numbers. Any other application on the
