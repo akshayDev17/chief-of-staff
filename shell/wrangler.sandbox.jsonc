@@ -28,7 +28,7 @@
     {
       "binding": "DB",
       "database_name": "chief-of-staff-sandbox",
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "39d85911-f22d-4dd0-a529-a128cab25298",
       "migrations_dir": "migrations"
     }
   ],
