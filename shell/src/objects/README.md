@@ -6,8 +6,8 @@ Three classes, each object with its own SQLite storage, declared in
 
 | Class | One per | Named | Holds |
 | --- | --- | --- | --- |
-| `Chief` (`chief.ts`) | user | the user's id | the user it serves, the user's runs, the user's waiting list (T22), and the user's LinkedIn account safety (T26, `linkedin.ts`): the one sitting slot, the LinkedIn switch, each sitting's signals, the stop rule's alerts and the learning record; later the user's caps and schedule (T54) |
-| `Run` (`run.ts`) | run | `<user id>/<run id>` (`runObjectName`) | the run's record, its ADK session, its waiting records and effect keys, and its steps; its containers' meter rows are in D1 (`../meter/README.md`) |
+| `Chief` (`chief.ts`) | user | the user's id | the user it serves, the user's runs, the user's waiting list (T22), and the user's LinkedIn account safety (T26, `linkedin.ts`): the one sitting slot, the LinkedIn switch, each sitting's signals, the stop rule's alerts and the learning record, and the user's browser locale and time zone (T27); later the user's caps and schedule (T54) |
+| `Run` (`run.ts`) | run | `<user id>/<run id>` (`runObjectName`) | the run's record, its ADK session, its waiting records and effect keys, its steps, and its remote-view links (T27); its containers' meter rows are in D1 (`../meter/README.md`) |
 | `Owner` (`owner.ts`) | app | `owner` | nothing yet: the base tier's meter against its monthly ceiling (T54) and the user cap's count (T53) arrive as its first storage steps |
 
 A Chief serves one user and a Run object one run of one user: a call naming
@@ -68,11 +68,13 @@ The steps today:
 | `Chief` | 1 `chief's user and runs` | `chief` (the user it serves), `runs` (run id, type, image tag, started) |
 | `Chief` | 2 `the user's waiting list` | `waits` (each open waiting record of the user's runs: run, call, tool, the mail it expects, opened, timeout) |
 | `Chief` | 3 `linkedin safety` | `linkedin` (one row: the switch, who set it and when, any pause, the run holding the sitting slot; the switch starts on), `sittings` (each sitting's signal row), `linkedin_events` (what LinkedIn showed, each one that stopped LinkedIn work being its alert) and `linkedin_lessons` (what preceded each challenge) |
+| `Chief` | 4 `the user's browser locale and time zone` | `browser_settings` (one row: the locale and time zone taken from the user's own browser the first time they open the remote view, and when; T27) |
 | `Run` | 1 `run record and ADK session` | `run` (the record), `sessions` and `events` (ADK 2.15's SqliteSessionService layout) |
 | `Run` | 2 `run moves` | `run_moves` (each change of the run's state, with its time) |
 | `Run` | 3 `waits, effects and steps` | `waits` (each waiting record, waits.ts), `effects` (effect keys), `run_steps` (each step in a container, with its tag and how it ended), and three `run` columns: `start_text`, `mail`, `wait_timeout_seconds` |
 | `Run` | 4 `step container size and start time` | three `run_steps` columns: `size` (the instance type the step's container started as), `ready_ms` (how long it took to answer, as the Worker timed it) and `refusal` (why an image that answered was then refused: the wrong tag, or an info the Worker could not read) |
 | `Run` | 5 `failed run state` | `failed` among `run.state`'s allowed values. SQLite cannot widen a CHECK in place, so the `run` table is rebuilt with every column and row as it was. A rollback Worker of step 4 reads a `failed` run as not finished and refuses to move it (it has no such state), so such a run does nothing more until the newer Worker is back |
+| `Run` | 6 `step versions, the run's site and remote-view links` | five `run_steps` columns: `seam`, `adk` and `chrome` (the versions the step's image reported on `/v1/info`), `container_run` (the step's meter row in D1) and `container_closed` (whether that row is closed: a seam 2 step's container outlives the alarm call that started it); the `run` column `site` (the site's main domain the run works on, or `none`); and `view_links` (the remote view's single-use links, `view.ts`) |
 | `Owner` | none | |
 
 ## The run's record, and the seam with the agent image

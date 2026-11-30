@@ -24,8 +24,9 @@ internet. Checks, against the real image:
 - the browser check (T27), in the image's real Chrome: on a first sitting it
   waits for the user's locale and time zone, then opens its page with them;
   the remote view streams the page as JPEG frames and takes keys and typing;
-  Done ends the step with what the page saw. The first frame is written to
-  /out/browser-check.jpg when /out is mounted.
+  Done ends the step with what the page saw. The last frame read, after the
+  typing and the tap, is written to /out/browser-check.jpg when /out is
+  mounted.
 
 Exits non-zero on the first thing that is not so. Usage:
   python drive.py <expected image tag>

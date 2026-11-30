@@ -168,7 +168,7 @@ async def launch(settings: BrowserSettings, state: dict[str, Any] | None, proxy:
 class ActorBrowser:
     """The step's one Chrome. Started by the first `page()` the step's agent
     asks for, with the user's settings from sessions.cos; closed when the
-    step ends (server.py)."""
+    step ends (steps.py)."""
 
     def __init__(self, client: httpx.AsyncClient, state: dict[str, Any] | None = None, launcher: Launch = launch, proxy: Proxy | None = None):
         self._client = client

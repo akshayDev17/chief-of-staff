@@ -31,8 +31,11 @@ Usage (design-v3 10.1: Platform Usage "holds only non-model running cost").
   cron lists the open rows (one read on the partial index of migration
   0019) and asks each one's `Run` object to end it
   (`Run.endStrandedContainerRun`): one with a step in its container keeps it
-  open; any other stops a container still running for no step and closes the
-  row then. A stranded row over-counts by about a minute at most.
+  open; one whose step is still open but whose container has gone has that
+  step counted as lost, which closes the row (`../objects/README.md`, "How
+  long a step may run"); any other stops a container still running for no
+  step and closes the row then. A stranded row over-counts by about a minute
+  at most.
 - **The sums** (`meter.ts`). Each row's time, up to now while it is open, is
   clipped to the window, cut at each UTC midnight, and each piece rounded up
   to Cloudflare's 10 ms tick. The total and the lines per size, per day and
