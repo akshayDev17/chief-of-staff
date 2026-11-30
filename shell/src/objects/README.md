@@ -6,7 +6,7 @@ Three classes, each object with its own SQLite storage, declared in
 
 | Class | One per | Named | Holds |
 | --- | --- | --- | --- |
-| `Chief` (`chief.ts`) | user | the user's id | the user it serves, the user's runs, and the user's waiting list (T22); later the user's caps, switches and schedule (T54) |
+| `Chief` (`chief.ts`) | user | the user's id | the user it serves, the user's runs, the user's waiting list (T22), and the user's LinkedIn account safety (T26, `linkedin.ts`): the one sitting slot, the LinkedIn switch, each sitting's signals, the stop rule's alerts and the learning record; later the user's caps and schedule (T54) |
 | `Run` (`run.ts`) | run | `<user id>/<run id>` (`runObjectName`) | the run's record, its ADK session, its waiting records and effect keys, and its steps; its containers' meter rows are in D1 (`../meter/README.md`) |
 | `Owner` (`owner.ts`) | app | `owner` | nothing yet: the base tier's meter against its monthly ceiling (T54) and the user cap's count (T53) arrive as its first storage steps |
 
@@ -67,6 +67,7 @@ The steps today:
 | --- | --- | --- |
 | `Chief` | 1 `chief's user and runs` | `chief` (the user it serves), `runs` (run id, type, image tag, started) |
 | `Chief` | 2 `the user's waiting list` | `waits` (each open waiting record of the user's runs: run, call, tool, the mail it expects, opened, timeout) |
+| `Chief` | 3 `linkedin safety` | `linkedin` (one row: the switch, who set it and when, any pause, the run holding the sitting slot; the switch starts on), `sittings` (each sitting's signal row), `linkedin_events` (what LinkedIn showed, each one that stopped LinkedIn work being its alert) and `linkedin_lessons` (what preceded each challenge) |
 | `Run` | 1 `run record and ADK session` | `run` (the record), `sessions` and `events` (ADK 2.15's SqliteSessionService layout) |
 | `Run` | 2 `run moves` | `run_moves` (each change of the run's state, with its time) |
 | `Run` | 3 `waits, effects and steps` | `waits` (each waiting record, waits.ts), `effects` (effect keys), `run_steps` (each step in a container, with its tag and how it ended), and three `run` columns: `start_text`, `mail`, `wait_timeout_seconds` |
@@ -244,6 +245,58 @@ Each step's row also shows its container's start time and memory (M3 step
 
 A step recorded before this release, or one that started no container (a
 tag not in the image map), shows "–" for both.
+
+## LinkedIn account safety (T26, design-v3 4.3, ADR-015)
+
+Each user's `Chief` keeps that account's safety, before the first LinkedIn
+page load; `linkedin.ts`'s header is the contract, the container's routes
+included:
+
+- **One sitting at a time.** `Chief.startSitting` starts a sitting, a
+  browser run that holds the user's one sitting slot, checked and taken in
+  one synchronous write; a second is refused while it runs, and none starts
+  while the switch is off, a stop is open or LinkedIn work is paused. The
+  slot is freed when the run ends (`Run.finish` or `fail` tells the Chief),
+  or, if that never reached the Chief, when the next sitting asks.
+- **The page gate.** Before every LinkedIn page load the sitting's
+  container asks `POST /v1/linkedin/page` on sessions.cos; its `Run` object
+  asks the Chief, naming its own run. A run that does not hold the slot, the
+  switch off, an open stop or a pause refuses the page; otherwise the page
+  is counted, by kind, on the sitting's signal row. T30's page budget is
+  checked in the same call.
+- **The LinkedIn switch**, on Admin · Runs' LinkedIn card: off, the sitting
+  in flight is refused its next page and no new sitting starts.
+- **Signals.** Each sitting's row: pages by kind, the session at the start,
+  the exit check, the browser's version, window size, locale and time zone,
+  the start, the end, the gap since the previous sitting and the local time
+  of day; the outreach and Easy Apply submission counts stay empty until
+  M12 and M15. `POST /v1/linkedin/signals` fills it as T27 to T29 learn
+  each part. Every prompt or warning LinkedIn shows is posted to
+  `/v1/linkedin/events` with the page's own words and a screenshot, which
+  the `Run` object seals into the user's files
+  (`users/<user>/linkedin-screenshots/<run>/<id>`); with no bucket bound,
+  the event records why the screenshot was not kept, and the stop rule acts
+  all the same.
+- **The stop rule** (`STOP_RULE`). A challenge shown during the agent's own
+  work stops all of the user's LinkedIn work before the next page load; the
+  event is the alert, on the LinkedIn card and the sitting's page, naming
+  LinkedIn, the page's words and the job page. A security check, captcha or
+  code request ends when the user presses "I solved it in the remote view",
+  and LinkedIn work then pauses for a day (L19). An "unusual activity"
+  notice, an Easy Apply pause, a limit warning, a restriction or a
+  suspension turns the switch off, and LinkedIn stays off until the user
+  turns it back on. A check during the user's own sign-in is recorded and
+  stops nothing. A sign-in request stops nothing here: the signed-out stop
+  is T29's. The restart at the lowest caps and the halved cap come with the
+  caps (T73, T55). The halt stays **not proven live** until LinkedIn really
+  shows a challenge.
+- **The learning record.** Each challenge's lesson keeps what preceded it:
+  the signal rows of its sitting and the three before, the exit address, the
+  local time of day and the action under way. Across accounts, D1's
+  `linkedin_counts` (migration 0024) holds counts and kinds only, never a
+  user. The LinkedIn card's "What the account taught us" is the summary for
+  each milestone gate: what changed between sittings, what was seen, and any
+  cap the owner may want lowered.
 
 ## The run storage check (M3 step 10)
 

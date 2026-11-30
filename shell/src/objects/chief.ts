@@ -14,15 +14,73 @@
 // after its record closed only answers closed, and is dropped. A run that
 // does not answer at all (its object failed, or was reset by a deploy) keeps
 // its entry, so the next mail can still wake it.
+//
+// It keeps the user's LinkedIn account safety (T26; linkedin.ts, whose
+// header is the contract): one sitting at a time, the LinkedIn switch, the
+// page gate asked before every LinkedIn page load, the signals of every
+// sitting, the stop rule and the learning record. Its one-request-at-a-time
+// turn is what makes "one sitting at a time" hold: a sitting's slot is taken
+// in the same synchronous write that checks it is free.
 
 import { DurableObject } from "cloudflare:workers";
 import { matchMail, type Mail, type MailExpect, type MailKind, type MailMatch } from "../mail/match";
-import { runObjectName, type Run, type RunRecord, type RunStart } from "./run";
+import {
+  claimSitting,
+  endSitting,
+  eventCounts,
+  LINKEDIN_STEP,
+  LinkedInRefusal,
+  markSolved,
+  pageLoad,
+  readEvent,
+  readEvents,
+  readLessons,
+  readSittings,
+  readState,
+  recordEvent,
+  recordSignals,
+  setSwitch,
+  sittingCounts,
+  sittingHolder,
+  unclaimSitting,
+  type EventReport,
+  type LearningCount,
+  type Lesson,
+  type LinkedInEvent,
+  type LinkedInState,
+  type PageAnswer,
+  type PageKind,
+  type SignalReport,
+  type Sitting,
+} from "./linkedin";
+import { isOver, runObjectName, type Run, type RunRecord, type RunStart } from "./run";
 import { appliedSteps, wakeStorage, type AppliedStep, type StorageStep } from "./storage";
 import type { WaitName } from "./waits";
 
 export interface ChiefEnv {
   RUN: DurableObjectNamespace<Run>;
+  // The learning record's counts across accounts (linkedin_counts, migration 0024).
+  DB: D1Database;
+}
+
+// A container route's answer: done, or refused with its status and why
+// (linkedin.ts LinkedInRefusal, whose class does not cross a Durable Object call).
+export type Refusable<T> = { ok: T } | { refused: { status: number; message: string } };
+
+const refusable = <T>(work: () => T): Refusable<T> => {
+  try {
+    return { ok: work() };
+  } catch (error) {
+    if (error instanceof LinkedInRefusal) return { refused: { status: error.status, message: error.message } };
+    throw error;
+  }
+};
+
+// The user's LinkedIn record, as Admin · Runs shows it.
+export interface LinkedInRecord {
+  sittings: Sitting[];
+  events: LinkedInEvent[];
+  lessons: Lesson[];
 }
 
 export interface RunListing {
@@ -77,6 +135,7 @@ export const CHIEF_STEPS: readonly StorageStep[] = [
       )`);
     },
   },
+  LINKEDIN_STEP,
 ];
 
 export const runStub = (env: ChiefEnv, userId: string, runId: string): DurableObjectStub<Run> => env.RUN.getByName(runObjectName(userId, runId));
@@ -120,14 +179,134 @@ export class Chief extends DurableObject<ChiefEnv> {
   // own alarm when `text` is given (run.ts).
   async startRun(input: Omit<RunStart, "runId">, at: Date = new Date()): Promise<RunRecord> {
     this.claim(input.userId, at);
-    const runId = crypto.randomUUID();
+    return this.recordRun(crypto.randomUUID(), input, at, () => {});
+  }
+
+  // Lists the run and records it in its Run object; a run its object refuses
+  // is taken off the list again, and `undo` reverses whatever else was
+  // written for it.
+  private async recordRun(runId: string, input: Omit<RunStart, "runId">, at: Date, undo: () => void): Promise<RunRecord> {
     this.ctx.storage.sql.exec("INSERT INTO runs (run_id, type, image_tag, started_at) VALUES (?, ?, ?, ?)", runId, input.type, input.imageTag, at.toISOString());
     try {
       return await runStub(this.env, input.userId, runId).begin({ ...input, runId }, at);
     } catch (error) {
       this.ctx.storage.sql.exec("DELETE FROM runs WHERE run_id = ?", runId);
+      undo();
       throw error;
     }
+  }
+
+  // ----- LinkedIn account safety (T26, linkedin.ts) -----
+
+  // Starts a LinkedIn sitting: a browser run that holds the user's one
+  // sitting slot until it ends. Refused, saying why, while another sitting
+  // runs, the switch is off, a stop is open, or LinkedIn work is paused. The
+  // slot is checked and taken in one synchronous write, so two starts can
+  // never both take it.
+  async startSitting(input: Omit<RunStart, "runId" | "browser">, at: Date = new Date()): Promise<RunRecord> {
+    this.claim(input.userId, at);
+    await this.freeEndedSitting(input.userId, at);
+    const runId = crypto.randomUUID();
+    try {
+      claimSitting(this.ctx.storage.sql, runId, at);
+    } catch (error) {
+      if (error instanceof LinkedInRefusal) throw new Error(error.message);
+      throw error;
+    }
+    return this.recordRun(runId, { ...input, browser: true }, at, () => unclaimSitting(this.ctx.storage.sql, runId));
+  }
+
+  // A slot still held by a run that has ended (its Run object's end did not
+  // reach this Chief) is freed, its sitting closed at the run's own end.
+  private async freeEndedSitting(userId: string, at: Date): Promise<void> {
+    const holder = sittingHolder(this.ctx.storage.sql);
+    if (holder === null) return;
+    const record = await runStub(this.env, userId, holder).record();
+    if (record && !isOver(record.state)) return;
+    await this.closeSitting(holder, record ? record.state : "lost", record ? new Date(record.updatedAt) : at);
+  }
+
+  private async closeSitting(runId: string, how: string, at: Date): Promise<void> {
+    const closed = endSitting(this.ctx.storage.sql, runId, how, at);
+    if (closed) await this.addCounts(sittingCounts(closed), at);
+  }
+
+  // A run has ended (Run.finish or Run.fail): its sitting, if it was one,
+  // ends with it and frees the slot. Any other run changes nothing.
+  async endSitting(userId: string, runId: string, how: string, at: Date = new Date()): Promise<void> {
+    this.servedUser(userId);
+    await this.closeSitting(runId, how, at);
+  }
+
+  // The cross-account counts: kinds and counts, never a user. A failed write
+  // is logged; the user's own record here is the authority.
+  private async addCounts(counts: LearningCount[], at: Date): Promise<void> {
+    const day = at.toISOString().slice(0, 10);
+    const rows = counts.filter((c) => c.count > 0);
+    if (!rows.length) return;
+    try {
+      await this.env.DB.batch(
+        rows.map((c) =>
+          this.env.DB.prepare("INSERT INTO linkedin_counts (day, what, count) VALUES (?, ?, ?) ON CONFLICT (day, what) DO UPDATE SET count = count + excluded.count").bind(day, c.what, c.count),
+        ),
+      );
+    } catch (error) {
+      console.error(`chief: LinkedIn counts not added to linkedin_counts: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  // The page gate, before every LinkedIn page load (linkedin.ts pageLoad).
+  linkedinPage(userId: string, runId: string, kind: PageKind, at: Date = new Date()): PageAnswer {
+    this.servedUser(userId);
+    return pageLoad(this.ctx.storage.sql, runId, kind, at);
+  }
+
+  linkedinSignals(userId: string, runId: string, report: SignalReport): Refusable<Sitting> {
+    this.servedUser(userId);
+    return refusable(() => recordSignals(this.ctx.storage.sql, runId, report));
+  }
+
+  // What LinkedIn showed, with its sealed screenshot's key or why there is
+  // none; the stop rule acts in the same write (linkedin.ts recordEvent).
+  async linkedinEvent(userId: string, runId: string, report: EventReport, screenshot: { key: string } | { note: string }, at: Date = new Date()): Promise<Refusable<{ event: LinkedInEvent; stopped: boolean }>> {
+    this.servedUser(userId);
+    const recorded = refusable(() => recordEvent(this.ctx.storage.sql, runId, report, screenshot, at));
+    if ("ok" in recorded) await this.addCounts(eventCounts(recorded.ok.event), at);
+    return recorded;
+  }
+
+  linkedin(userId: string, at: Date = new Date()): LinkedInState {
+    this.servedUser(userId);
+    return readState(this.ctx.storage.sql, at);
+  }
+
+  linkedinRecord(userId: string): LinkedInRecord {
+    this.servedUser(userId);
+    const sql = this.ctx.storage.sql;
+    return { sittings: readSittings(sql), events: readEvents(sql), lessons: readLessons(sql) };
+  }
+
+  linkedinEventById(userId: string, id: number): LinkedInEvent | undefined {
+    this.servedUser(userId);
+    return readEvent(this.ctx.storage.sql, id);
+  }
+
+  // The user's own switch: off stops the sitting in flight before its next
+  // page load and starts none; on ends every stop that turned it off.
+  setLinkedInSwitch(userId: string, on: boolean, at: Date = new Date()): LinkedInState {
+    this.claim(userId, at);
+    setSwitch(this.ctx.storage.sql, on, at);
+    return readState(this.ctx.storage.sql, at);
+  }
+
+  // The user solved a security check, captcha or code request in the remote
+  // view: its stop ends, and LinkedIn work pauses for a day (L19).
+  markLinkedInSolved(userId: string, eventId: number, at: Date = new Date()): Refusable<LinkedInState> {
+    this.servedUser(userId);
+    return refusable(() => {
+      markSolved(this.ctx.storage.sql, eventId, at);
+      return readState(this.ctx.storage.sql, at);
+    });
   }
 
   // The user's runs, newest first.

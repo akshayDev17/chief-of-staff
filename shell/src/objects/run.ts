@@ -52,10 +52,12 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { agentImage, checkAgentImage, NO_BROWSER_SIZE, restoreBrowserState, saveBrowserState, sendStep, startAgent, stopAgent, type AgentStarted, type ImageCheck } from "../agent/container";
-import { MODELS_BLOCKED } from "../agent/cos";
+import { MODELS_BLOCKED, readFileStore } from "../agent/cos";
 import { cosFetchers } from "../agent/names";
 import type { RunReply, RunStep, WaitingCall } from "../agent/seam";
-import { browserStateKey, deleteUserFile } from "../files";
+import { browserStateKey, deleteUserFile, putUserFile, userFileKey } from "../files";
+import type { Refusable } from "./chief";
+import { handleLinkedInRequest, imageType, isLinkedInPath, LinkedInRefusal } from "./linkedin";
 import { readMailExpect, type MailExpect } from "../mail/match";
 import { readBlockedNotice } from "../models/tasks";
 import { recordContainerStart, recordContainerStop, type OpenContainerRun, type StrandedEnd } from "../meter/container-runs";
@@ -338,10 +340,18 @@ export interface RunEnv {
   DB: D1Database;
   // The run's user's Chief, which lists what the user's runs wait on.
   CHIEF: DurableObjectNamespace<Chief>;
-  // The users' files, where a browser run's state is kept (files.cos): not
-  // bound until the account has a bucket.
+  // The users' files, where a browser run's state is kept (files.cos), and a
+  // LinkedIn sitting's screenshots: not bound until the account has a bucket.
   FILES?: R2Bucket;
+  // The vault key, which seals each file with its user's own key (src/vault.ts).
+  VAULT_KEY?: string;
 }
+
+// A Chief's answer to a container route, as the route's refusal when refused.
+const unwrap = <T>(answer: Refusable<T>): T => {
+  if ("refused" in answer) throw new LinkedInRefusal(answer.refused.status, answer.refused.message);
+  return answer.ok;
+};
 
 // A wait's shortest timeout: long enough for a reply control's test.
 export const MIN_WAIT_TIMEOUT_SECONDS = 60;
@@ -567,6 +577,12 @@ export class Run extends DurableObject<RunEnv> {
       );
     }
     for (const callId of ended) await this.unlist(callId);
+    try {
+      await this.chief().endSitting(record.userId, record.runId, to, at);
+    } catch (error) {
+      // The Chief frees a slot whose run has ended when the next sitting asks.
+      console.error(`run ${record.runId}: ${to}, but the user's Chief was not told its sitting ended: ${describeError(error)}`);
+    }
     await this.ctx.storage.deleteAlarm();
     return record;
   }
@@ -685,16 +701,45 @@ export class Run extends DurableObject<RunEnv> {
   }
 
   // The `sessions.cos` API for this run's container: its session
-  // (sessions.ts), and its waiting records and effect keys (waits.ts).
+  // (sessions.ts), its waiting records and effect keys (waits.ts), and, for a
+  // LinkedIn sitting, the page gate, its signals and what LinkedIn showed,
+  // each sent on to the user's Chief naming this run (linkedin.ts).
   async sessions(request: Request): Promise<Response> {
     const row = this.held();
-    if (!isWaitPath(new URL(request.url).pathname)) return handleSessionRequest(this.ctx.storage, row.user_id, request);
+    const path = new URL(request.url).pathname;
+    if (isLinkedInPath(path)) {
+      const chief = this.chief();
+      return handleLinkedInRequest(request, {
+        page: (kind) => chief.linkedinPage(row.user_id, row.run_id, kind),
+        signals: async (report) => unwrap(await chief.linkedinSignals(row.user_id, row.run_id, report)),
+        event: async (report, screenshot) => unwrap(await chief.linkedinEvent(row.user_id, row.run_id, report, await this.keepScreenshot(screenshot))),
+      });
+    }
+    if (!isWaitPath(path)) return handleSessionRequest(this.ctx.storage, row.user_id, request);
     return handleWaitRequest(request, {
       open: (input) => this.openWaitFor(input),
       poll: (callId, seconds) => this.pollWait(callId, seconds),
       claim: (key) => claimEffect(this.ctx.storage.sql, key, new Date()),
       record: (key, outcome) => recordEffect(this.ctx.storage.sql, key, outcome, new Date()),
     });
+  }
+
+  // A LinkedIn screenshot, sealed with the user's own key under their own
+  // prefix (src/files.ts), at users/<user>/linkedin-screenshots/<run>/<id>;
+  // or why it was not kept. An event is recorded either way, so a missing
+  // bucket never holds up the stop rule.
+  private async keepScreenshot(bytes: Uint8Array<ArrayBuffer> | undefined): Promise<{ key: string } | { note: string }> {
+    if (!bytes) return { note: "no screenshot was sent" };
+    const row = this.held();
+    const store = await readFileStore(this.env);
+    if (typeof store === "string") return { note: `the screenshot was not kept: ${store}` };
+    const key = userFileKey(row.user_id, "linkedin-screenshots", `${row.run_id}/${crypto.randomUUID()}.${imageType(bytes) ?? "bin"}`);
+    try {
+      await putUserFile(store, row.user_id, key, bytes, new Date());
+      return { key };
+    } catch (error) {
+      return { note: `the screenshot was not kept: ${describeError(error)}` };
+    }
   }
 
   private hasStarted(): boolean {

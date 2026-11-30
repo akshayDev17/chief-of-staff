@@ -30,7 +30,9 @@ file and version, so a component's CI job sees only its own changes:
   Admin · Users, where the total sits beside Cloudflare's own Containers
   usage for the month (see `shell/src/meter/README.md`).
   It holds the Durable Objects: each user's `Chief` with the user's waiting
-  list, each run's `Run` with the run's record, its ADK session and its
+  list and LinkedIn account safety (one sitting at a time, the LinkedIn
+  switch, each sitting's signals, the stop rule and the learning record,
+  T26), each run's `Run` with the run's record, its ADK session and its
   waiting records, served to the run's container as `sessions.cos`, and the
   one `Owner`, each upgrading its own storage; a parked run resumes by itself
   in a new container on the image tag it started on when its answer, its
