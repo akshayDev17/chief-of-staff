@@ -184,8 +184,17 @@ jobs:
           set -euo pipefail
           secrets_file=""
           if listing="$(npx wrangler secret list --config wrangler.release.json --format json 2>"$RUNNER_TEMP/secret-list.err")"; then
-            if ! echo "$listing" | jq -e 'map(.name) | index("VAULT_KEY") != null' >/dev/null; then secrets_file="new"; fi
-          elif grep -q "10007" "$RUNNER_TEMP/secret-list.err"; then
+            held=0
+            jq -es 'if length == 1 and (.[0] | type) == "array" and all(.[0][]; type == "object" and (.name | type) == "string") then any(.[0][]; .name == "VAULT_KEY") else error("not one JSON array of named secrets") end' <<<"$listing" >/dev/null || held=$?
+            case "$held" in
+              0) ;;
+              1) secrets_file="new" ;;
+              *)
+                echo "::error::The sandbox's secrets listing could not be read as one JSON array of named secrets (jq exit ${held}). Nothing was deployed, and no vault key was replaced."
+                exit 1
+                ;;
+            esac
+          elif grep -qF '[code: 10007]' "$RUNNER_TEMP/secret-list.err"; then
             secrets_file="new"
           else
             cat "$RUNNER_TEMP/secret-list.err" >&2
