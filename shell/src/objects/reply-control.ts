@@ -44,7 +44,7 @@ import { instanceType } from "../meter/prices";
 import { readBlockedNotice } from "../models/tasks";
 import { REPLY_CONTROL_PATH, TASK_MODELS_PATH } from "../paths";
 import { CONTROLS_CSS, esc, PAGE_CSS } from "../prices/page";
-import { TITLE_ROW_STYLE } from "../providers/page-style";
+import { TAB_PRERENDER, TITLE_ROW_STYLE } from "../providers/page-style";
 import type { ProvidersEnv } from "../providers/index";
 import type { Chief, LinkedInRecord, RunListing } from "./chief";
 import { alertTitle, countName, EVENT_NAMES, localTime, summarizeLearning, type LinkedInEvent, type LinkedInState, type PageCounts, type Sitting } from "./linkedin";
@@ -315,6 +315,7 @@ table.stackable td.mono::before { font: 600 .75rem/1.45 Georgia, "Iowan Old Styl
 .inline { display: inline; margin: 0; }
 #linkedin .row, #sitting .row { margin: 8px 0; }
 </style>
+${TAB_PRERENDER}
 </head>
 <body>
 <main class="screen">

@@ -46,7 +46,7 @@
 
 import { readAccountList, refreshAccountList } from "../models/account-list";
 import { parsePriceCap, savePriceCap } from "../models/price-caps";
-import { modelsSubtabs, nextAction, SETUP_TABS } from "../models/setup-tabs";
+import { modelsHead, nextAction, SETUP_TABS } from "../models/setup-tabs";
 import { readAccountLive, readReadyModels, readTable } from "../models/ready";
 import { readTaskRoutes } from "../models/tasks";
 import { isVerdict, MODEL_HELP_REASONS, PRECHECK_REFUSALS, refusalFix, refusalText, testOne, type TestRefusal } from "../models/test-model";
@@ -64,7 +64,7 @@ import type { AccountInfo, ConnectionFields, PluginRegistry, ProviderPlugin } fr
 import { callbackUrl, connectProvider, disconnectProvider, finishConsent, isConnected, readCheck, removedText, CONNECT_AGAIN, type Check } from "./check";
 import { formatCost, ICON, MAX_RESULTS, modelParts, nextStep, parseView, rowAnchor, viewQuery, type ModelsTableInput, type Step, type View, type Viewer } from "./models-table";
 import { MAKER_CHIPS_HTML, MAKER_FILTER_HTML } from "../models/maker-filter";
-import { NOSCRIPT_STYLE, PAGE_STYLE } from "./page-style";
+import { NOSCRIPT_STYLE, PAGE_STYLE, TAB_PRERENDER } from "./page-style";
 import { PAGE_SCRIPT } from "./page-script";
 import type { SecretStore } from "./secrets";
 
@@ -198,7 +198,7 @@ ${MAKER_CHIPS_HTML}
 </div>
 </section>`;
   }
-  return `<div class="title-row"><h1>Models</h1>${modelsSubtabs("setup")}</div>
+  return `${modelsHead("setup")}
 ${tabsLine()}
 <div data-part="banner">${bannerPart(state)}</div>
 <section class="block" aria-labelledby="h-provider">
@@ -219,6 +219,7 @@ export function renderProvidersPage(state: PageState): string {
 <link rel="icon" href="data:,">
 <style>${PAGE_STYLE}</style>
 <noscript><style>${NOSCRIPT_STYLE}</style></noscript>
+${TAB_PRERENDER}
 </head>
 <body>
 <main class="screen" id="screen" data-view="${esc(viewQuery(state.plugin.provider, state.view))}"${state.flash.landed ? " data-land" : ""}>

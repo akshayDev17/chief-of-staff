@@ -22,7 +22,7 @@ import { adminHead } from "../admin-tabs";
 import { NO_BROWSER_SIZE } from "../agent/container";
 import { ADMIN_USERS_PATH, PLATFORM_USAGE_PATH } from "../paths";
 import { CONTROLS_CSS, esc, PAGE_CSS } from "../prices/page";
-import { TITLE_ROW_STYLE } from "../providers/page-style";
+import { TAB_PRERENDER, TITLE_ROW_STYLE } from "../providers/page-style";
 import { monthStart, nextMonthStart } from "../proxy/ledger";
 import {
   cloudflareDiskGBHours,
@@ -173,6 +173,7 @@ export function renderAdminUsersPage(input: AdminUsersInput): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Admin · Users · Chief of staff</title>
 <style>${PAGE_CSS}${CONTROLS_CSS}${READOUT_CSS}${CF_CSS}${TITLE_ROW_STYLE}</style>
+${TAB_PRERENDER}
 </head>
 <body>
 <main class="screen">

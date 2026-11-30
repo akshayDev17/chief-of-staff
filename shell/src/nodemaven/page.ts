@@ -20,7 +20,7 @@
 import { adminHead } from "../admin-tabs";
 import { ADMIN_NODEMAVEN_PATH } from "../paths";
 import { esc, nbDate } from "../prices/page";
-import { PAGE_STYLE } from "../providers/page-style";
+import { PAGE_STYLE, TAB_PRERENDER } from "../providers/page-style";
 import { APP_KEY_NAME, NODEMAVEN_DASHBOARD, readIndianStates, type AccountStatus, type IndianState } from "./api";
 import { chooseState, connectNodeMaven, disconnectNodeMaven, type ConnectDeps } from "./connect";
 import { NODEMAVEN_PRICE, readProxyCost, type ProxyCost } from "./cost";
@@ -350,6 +350,7 @@ export function renderNodeMavenPage(state: CardState): string {
 <title>Admin · NodeMaven · Chief of staff</title>
 <link rel="icon" href="data:,">
 <style>${PAGE_STYLE}${CSS}</style>
+${TAB_PRERENDER}
 </head>
 <body>
 <main class="screen" id="screen">

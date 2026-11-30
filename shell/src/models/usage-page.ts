@@ -68,7 +68,8 @@ import type { ConnectionFields, PluginRegistry } from "../proxy/plugin";
 import { TEST_TASK } from "../proxy/proxy";
 import { MAKER_CHIPS_HTML, MAKER_FILTER_CSS, MAKER_FILTER_HTML, MAKER_FILTER_JS, makerKey, makerRowAttrs, nameMakers } from "./maker-filter";
 import { readKeySpend, readMonthChecks, type KeySpend, type MonthChecks } from "../proxy/checks";
-import { modelsSubtabs } from "./setup-tabs";
+import { modelsHead } from "./setup-tabs";
+import { TAB_PRERENDER, TITLE_ROW_STYLE } from "../providers/page-style";
 import { taskById } from "./tasks";
 import { readMonthUsage, type MonthUsage, type UsageLine } from "./usage";
 import { CHECKS_CSS, renderChecksCard } from "./usage-checks";
@@ -321,12 +322,12 @@ export function renderUsagePage(input: UsagePageInput): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Models · Usage · Chief of staff</title>
-<style>${PAGE_CSS}${CONTROLS_CSS}${BAR_CSS}${MAKER_FILTER_CSS}${CSS}${CHECKS_CSS}</style>
+<style>${PAGE_CSS}${CONTROLS_CSS}${BAR_CSS}${MAKER_FILTER_CSS}${CSS}${CHECKS_CSS}${TITLE_ROW_STYLE}</style>
+${TAB_PRERENDER}
 </head>
 <body>
 <main class="screen">
-<h1>Models</h1>
-${modelsSubtabs("usage")}
+${modelsHead("usage")}
 ${connect}
 ${spendCard(input, step)}
 ${checksCard(input)}
@@ -356,11 +357,6 @@ ${table("tasks", input.tasks, input, noCalls)}
 }
 
 const CSS = `
-.subtabs { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 0 12px; }
-.subtabs > span, .subtabs > a { padding: 4px 10px; border: 1px solid var(--line); border-radius: 999px; font-size: .85rem; background: var(--card); color: var(--text); text-decoration: none; }
-.subtabs > .on { border-color: var(--accent); }
-.subtabs > a:hover { border-color: var(--accent); }
-.subtabs > a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .card { border-color: color-mix(in oklab, var(--line) 50%, var(--card)); }
 .stack > .card { margin-top: 16px; }
 table.usage th:first-child { width: 40%; }

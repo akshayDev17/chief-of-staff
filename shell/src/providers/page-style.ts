@@ -54,7 +54,34 @@ const TITLE_ROW = `
 .subtabs a:hover { color: var(--text); }
 .subtabs a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media (max-width: 640px) { .screen { padding: 20px 16px 72px; } .title-row { flex-wrap: wrap; } }
+@view-transition { navigation: auto; }
+.title-row { view-transition-name: title-row; }
+.subtabs .on { view-transition-name: tab-on; }
+::view-transition-group(*) { animation-duration: 180ms; }
+@media (prefers-reduced-motion: reduce) { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; } }
 `;
+
+// A page's heading row (AKS-178): its title, then its tabs as the grey
+// segmented control, the tab at `current` (an href) white and not a link.
+// The tabs are plain links, so the address, back, a direct link, refresh and
+// a page without script all work as for any page. Every page that draws this
+// row opts in to cross-document view transitions (TITLE_ROW above), so in a
+// browser that has them, switching tabs holds the row still, slides the white
+// tab to its new place and fades only the content below: no reload flash.
+export interface Tab {
+  label: string;
+  href: string;
+}
+
+export function tabHead(title: string, label: string, tabs: readonly Tab[], current: string): string {
+  const items = tabs.map((t) => (t.href === current ? `<span class="on" aria-current="page">${t.label}</span>` : `<a href="${t.href}">${t.label}</a>`)).join("");
+  return `<div class="title-row"><h1>${title}</h1><nav class="subtabs" aria-label="${label}">${items}</nav></div>`;
+}
+
+// For each tab page's <head>: a tab pressed starts loading at once (on
+// pointer or touch down, never on hover alone, so no page is fetched that
+// is not opened), so the switch is ready by the time the press ends.
+export const TAB_PRERENDER = `<script type="speculationrules">{"prerender":[{"where":{"selector_matches":".subtabs a"},"eagerness":"conservative"}]}</script>`;
 
 export const PAGE_STYLE = `${tokens(":root")}
 *, *::before, *::after { box-sizing: border-box; }
@@ -269,10 +296,17 @@ details > summary { cursor: pointer; color: var(--accent); width: fit-content; f
 @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2.4s; } .bar i, .btn { transition: none; } }
 `;
 
-// The page width and the heading row alone, for a page on another sheet
-// (Admin · Runs and Users, on prices/page.ts's): the row draws on this
-// sheet's tokens, the rest of the page keeps its own.
-export const TITLE_ROW_STYLE = `${tokens(".title-row")}${TITLE_ROW}`;
+// The page width, ground and heading row, for a tab page on another sheet
+// (Models · Usage, Admin · Runs and Users, on prices/page.ts's), so it
+// reads as the same page as its Setup or NodeMaven sibling: this sheet's
+// tokens (the same text, muted and accent as that sheet's), its ground, and
+// the gap under the row that Setup's tab line and NodeMaven's first block
+// leave. The rest of the page keeps its own sheet.
+export const TITLE_ROW_STYLE = `${tokens(":root")}
+body { background: var(--ground); }
+${TITLE_ROW}.title-row + * { margin-top: 18px; }
+@media (max-width: 640px) { .title-row + * { margin-top: 14px; } }
+`;
 
 // Without scripts: no search or filters (they need the script), every
 // failure's details open, and Check again beside every settings link.

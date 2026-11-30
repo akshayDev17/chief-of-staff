@@ -14,6 +14,7 @@ import { CATALOG_VERSION } from "../src/prices/openrouter";
 import { writeSnapshot } from "../src/prices/store";
 import { disconnectProvider } from "../src/providers/check";
 import { handleProviders } from "../src/providers/page";
+import { TAB_PRERENDER } from "../src/providers/page-style";
 import { setBudget } from "../src/proxy/budgets";
 import { handleBudgets } from "../src/proxy/budgets-page";
 import { writeConnection } from "../src/proxy/connections";
@@ -177,9 +178,13 @@ describe("the page", () => {
     expect(html).toContain('<thead><tr><th scope="col">Task</th>');
   });
 
-  it("links Setup and Usage both ways", async () => {
+  it("links Setup and Usage both ways, in the one heading row with the switch between them", async () => {
     const { html } = await page();
-    expect(html).toContain(`<nav class="subtabs" aria-label="Models"><a href="${PROVIDERS_PATH}">Setup</a><span class="on" aria-current="page">Usage</span></nav>`);
+    expect(html).toContain(`<div class="title-row"><h1>Models</h1><nav class="subtabs" aria-label="Models"><a href="${PROVIDERS_PATH}">Setup</a><span class="on" aria-current="page">Usage</span></nav></div>`);
+    // The Setup look only: no pill tabs, and the cross-page switch on.
+    expect(html).not.toMatch(/\.subtabs > span, \.subtabs > a \{[^}]*999px/);
+    expect(html).toContain("@view-transition { navigation: auto; }");
+    expect(html).toContain(TAB_PRERENDER);
     await connect();
     const plugins = { openrouter: testPlugin() };
     const setup = [
@@ -187,7 +192,11 @@ describe("the page", () => {
       await (await handleBudgets(new Request(`${ORIGIN}${BUDGETS_PATH}`), env.DB, userId, NOW, { secrets: testSecrets(), fetcher: fakeFetch(), plugins })).text(),
       await (await handleTaskModels(new Request(`${ORIGIN}${TASK_MODELS_PATH}`), { db: env.DB, plugins, userId, viewer: "owner", now: NOW })).text(),
     ];
-    for (const s of setup) expect(s).toContain(`<nav class="subtabs" aria-label="Models"><span class="on" aria-current="page">Setup</span><a href="${USAGE_PATH}">Usage</a></nav>`);
+    for (const s of setup) {
+      expect(s).toContain(`<div class="title-row"><h1>Models</h1><nav class="subtabs" aria-label="Models"><span class="on" aria-current="page">Setup</span><a href="${USAGE_PATH}">Usage</a></nav></div>`);
+      expect(s).toContain("@view-transition { navigation: auto; }");
+      expect(s).toContain(TAB_PRERENDER);
+    }
   });
 });
 
