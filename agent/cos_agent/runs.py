@@ -25,6 +25,7 @@ sends nothing until it ends. Only the finished events are stored
 run's record and its outcome are the same either way.
 """
 
+import logging
 import re
 from collections.abc import Callable
 
@@ -43,6 +44,8 @@ from .agents.usage_check import make_usage_check_agent
 from .browser import ActorBrowser
 from .seam import Failure, Info, RunReply, RunRequest, Waiting
 from .sessions import CosSessionService
+
+log = logging.getLogger(__name__)
 
 APP_NAME = "chief_of_staff"
 
@@ -134,6 +137,7 @@ async def run_step(
         # models.cos's own words: why the shell refused or failed the call.
         return failed(info, "model_refused", models_cos_words(str(getattr(e, "message", e)))[:500])
     except Exception as e:
+        log.exception("step %s of run %s failed", request.step, run.id)
         return failed(info, "agent_error", f"{type(e).__name__}: {e}"[:500])
 
 

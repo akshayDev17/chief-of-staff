@@ -258,12 +258,20 @@ def browser_check(chrome: str) -> None:
     said: list[dict] = []
     deadline = time.monotonic() + 120
     while frame is None and time.monotonic() < deadline:
-        kind, data = view.receive()
+        try:
+            kind, data = view.receive()
+        except ConnectionError:
+            break
         if kind == 0x1:
             said.append(json.loads(data))
         elif kind == 0x2:
             frame = data
-    expect(frame is not None and frame[:3] == b"\xff\xd8\xff", "the remote view streams the page as JPEG frames", said)
+    if frame is None:
+        # The view ended before any frame: say why, in its own words and in
+        # the step's reply.
+        view.close()
+        sys.exit(f"FAIL: the remote view ended without a frame\n  the view said: {json.dumps(said)}\n  the step's reply: {json.dumps(reply_of(step))[:2000]}")
+    expect(frame[:3] == b"\xff\xd8\xff", "the remote view streams the page as JPEG frames", said)
     expect({"view": "live", "width": 1280, "height": 800} in said, "the view says the page is 1280 by 800", said)
 
     held = held_wait(120)

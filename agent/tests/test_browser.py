@@ -12,7 +12,7 @@ from cos_agent.browser import VIEWPORT, ActorBrowser, BrowserSettings, NoViewOpe
 from cos_agent.runs import run_step
 from cos_agent.seam import Info, RunRequest
 from cos_agent.steps import StepDriver
-from cos_agent.view import KEYS, Viewers, input_command
+from cos_agent.view import KEYS, Viewers, input_command, serve_view
 
 from fakes import FakeSessionStore
 
@@ -219,6 +219,39 @@ def test_a_view_opened_on_another_screen_replaces_the_one_before_it():
         return first.is_set(), second.is_set()
 
     assert asyncio.run(go()) == (True, False)
+
+
+def test_a_viewer_waiting_for_chrome_is_told_when_the_step_ends_without_opening_it():
+    class FakeSocket:
+        def __init__(self):
+            self.sent: list[str] = []
+            self.closed = False
+
+        async def accept(self) -> None:
+            pass
+
+        async def send_text(self, text: str) -> None:
+            self.sent.append(text)
+
+        async def close(self) -> None:
+            self.closed = True
+
+    async def go():
+        browser = ActorBrowser(FakeSessionStore().client())
+        socket = FakeSocket()
+        view = asyncio.create_task(serve_view(socket, lambda: current[0], Viewers()))
+        current = [browser]
+        await asyncio.sleep(0.05)
+        # The step failed before its Chrome opened: the driver closes the
+        # browser and forgets it.
+        current[0] = None
+        await browser.close()
+        await asyncio.wait_for(view, 2)
+        return socket
+
+    socket = asyncio.run(go())
+    assert [json.loads(m) for m in socket.sent] == [{"view": "starting"}, {"view": "ended", "why": "the step's browser closed"}]
+    assert socket.closed
 
 
 @pytest.mark.parametrize(

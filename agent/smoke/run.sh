@@ -35,6 +35,7 @@ out=()
 if [ -n "${SMOKE_OUT:-}" ]; then out=(-v "$SMOKE_OUT:/out"); fi
 if ! docker run --rm --network "$net" --platform linux/amd64 -v "$here/drive.py:/smoke/drive.py:ro" ${out[@]+"${out[@]}"} "$python_image" python /smoke/drive.py "$tag"; then
   echo "--- the image's log"
-  docker logs "$id-agent" 2>&1 | tail -50
+  docker inspect --format 'state: {{.State.Status}}, exit code {{.State.ExitCode}}, out of memory {{.State.OOMKilled}}' "$id-agent" 2>&1 || true
+  docker logs "$id-agent" 2>&1 | tail -200
   exit 1
 fi

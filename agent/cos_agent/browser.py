@@ -5,7 +5,7 @@ Playwright, started the first time the step needs it.
   read_settings(client) -> BrowserSettings      the user's own locale and time zone, from sessions.cos
   ActorBrowser(client, state?, launch?)         the step's Chrome
     .page() -> Page                             started on first use
-    .ready                                      set once a page is open (the remote view waits on it)
+    .ready                                      set once a page is open, or the browser closed (the remote view waits on it)
     .current                                    the page the remote view shows
     .storage_state() -> dict | None             cookies and site storage, for a cold resume
     .close()
@@ -186,6 +186,8 @@ class ActorBrowser:
         started, self._started = self._started, None
         self.current = None
         self.changed.set()
+        # A viewer waiting for the first page must not wait on a step that has ended.
+        self.ready.set()
         if started is None:
             return
         try:
