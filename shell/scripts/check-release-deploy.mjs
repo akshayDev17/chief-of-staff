@@ -5,7 +5,8 @@
 // release config (the one with the agent image map), the tag, the message,
 // the two Access variables and the account id, and none of the removed
 // provider plug-ins' variables even when the environment still holds them;
-// that a secrets file (the sandbox's first deploy) is passed on; and that it
+// that a secrets file (the sandbox's first deploy) is passed on, and the
+// container applications' variable when the release read any; and that it
 // refuses to deploy without the release config or the account id. No account
 // is touched.
 import { spawnSync } from "node:child_process";

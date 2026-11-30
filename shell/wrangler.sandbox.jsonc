@@ -1,4 +1,4 @@
-// The sandbox's own settings (T120, ADR-017): a second deployment of the
+// The sandbox's own settings (T120, ADR-019): a second deployment of the
 // same shell Worker, at its own address behind its own Access sign-in, with
 // its own D1 database, Durable Objects, container app and vault key. It
 // shares no data with the real app.

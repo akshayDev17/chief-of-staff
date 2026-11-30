@@ -188,9 +188,10 @@ agent image (below), it runs in the GitHub environment
    the account's container applications is (this app's, the sandbox's;
    `shell/scripts/container-applications.mjs`). When that list cannot be
    read, the release logs a warning and deploys without the variable, and
-   Admin · Users says its figures are the whole account's. A deploy keeps the Worker's secrets but replaces
-   its variables, so a variable set only in the Cloudflare dashboard is gone
-   after the next release: set them in the `production` environment;
+   Admin · Users says its figures are the whole account's. A deploy keeps
+   the Worker's secrets but replaces its variables, so a variable set only
+   in the Cloudflare dashboard is gone after the next release: set them in
+   the `production` environment;
 7. checks the current and the previous agent image tag live on the new
    version (`node scripts/agent-images.mjs check`, below), once an image is
    released, and fails a check another Worker version ran: the release's own
@@ -466,9 +467,9 @@ and agent container from it.
 `gh workflow run sandbox.yml --ref <branch>`). It runs by hand only, and on
 any branch but `main`: run on `main`, it stops before checking anything out.
 One deploy runs at a time; a second waits and never cancels one in
-progress. It runs both components' checks and tests, builds and smoke-runs the branch's agent
-image, and pushes it to the sandbox's repository. Then, in the release
-order:
+progress. It runs both components' checks and tests, builds and smoke-runs
+the branch's agent image, and pushes it to the sandbox's repository. Then,
+in the release order:
 
 1. the branch's migrations, applied to the sandbox's database;
 2. the image, recorded as kept there;
