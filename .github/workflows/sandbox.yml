@@ -1,0 +1,236 @@
+name: Deploy to the sandbox
+
+# The sandbox (T120, ADR-019; README "The sandbox"): a second deployment of
+# the same code, at https://akshayprabhakant.com/sandbox/chief-of-staff,
+# behind its own Access sign-in, with its own Worker, D1 database, Durable
+# Objects, container app, image repository and vault key. It shares no data
+# with the real app. Every change is deployed here and walked live as a user
+# before its PR is offered to merge; the real app is still deployed only from
+# main, by release-shell.yml and release-agent.yml.
+#
+# Run by hand only, on the branch to walk (Actions, "Deploy to the sandbox",
+# Run workflow, or `gh workflow run sandbox.yml --ref <branch>`). It deploys
+# that branch's shell Worker and agent image both, in the release order:
+# the branch's D1 migrations on the sandbox's database, then its image
+# recorded as kept there, then the Worker with that image in its map, then
+# the image checked live on that Worker version, then new runs pointed at it.
+# One sandbox, so one branch at a time: the last run wins. A re-run of the
+# same run is refused when it records its image (the rebuilt image is another
+# digest under the same tag); run the workflow again instead.
+#
+# Environment `sandbox` (README "The sandbox"): secrets CLOUDFLARE_API_TOKEN
+# (the same narrow deploy token the real app's releases use) and
+# CLOUDFLARE_ACCOUNT_ID; variables ACCESS_AUD (the AUD tag of the sandbox's
+# own Access application) and ACCESS_TEAM_DOMAIN. Nothing here reads the
+# `production` environment.
+#
+# What it costs (docs figures, README "The sandbox"): each run starts the
+# branch's image once, for a few seconds, on a basic container, for its live
+# check; the Actions minutes are free on this public repository.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One deploy at a time, never cancelled half-way through a migration.
+concurrency:
+  group: sandbox
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    environment: sandbox
+    defaults:
+      run:
+        working-directory: shell
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      ACCESS_AUD: ${{ vars.ACCESS_AUD }}
+      ACCESS_TEAM_DOMAIN: ${{ vars.ACCESS_TEAM_DOMAIN }}
+      # Every release script works on the sandbox's config, never wrangler.jsonc.
+      SHELL_CONFIG: wrangler.sandbox.json
+    steps:
+      # The sandbox walks branches; main is the real app's, deployed only by
+      # release-shell.yml and release-agent.yml. Run on main, this stops here,
+      # before anything is checked out, built or sent to Cloudflare.
+      - name: Refuse to run on main
+        working-directory: .
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          if [ "$REF" = "refs/heads/main" ]; then
+            echo "::error::The sandbox deploys a branch to walk, never main. Run it with --ref <branch>. Nothing was deployed."
+            exit 1
+          fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version-file: agent/pyproject.toml
+          enable-cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Install the shell's tools
+        run: make check
+
+      # Before anything is built: the sandbox's environment is set up, and
+      # its config shares nothing with the real app (scripts/sandbox-config.mjs
+      # refuses a resource wrangler.sandbox.jsonc does not replace, any of
+      # the real app's own names, and the placeholder database id).
+      - name: Check the sandbox is set up, and write its config
+        run: |
+          for name in CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID ACCESS_AUD ACCESS_TEAM_DOMAIN; do
+            if [ -z "${!name}" ]; then
+              echo "::error::${name} is not set in the GitHub environment sandbox (README \"The sandbox\"). Nothing was deployed."
+              exit 1
+            fi
+          done
+          node scripts/sandbox-config.mjs "$SHELL_CONFIG"
+
+      - name: Check and test, both components
+        working-directory: .
+        run: make check test
+
+      - name: Name the tags
+        id: tags
+        run: |
+          {
+            echo "image=agent-v$(sed -n 's/^version = "\(.*\)"/\1/p' ../agent/pyproject.toml)-${GITHUB_RUN_NUMBER}"
+            echo "worker=sandbox-v$(node -p 'require("./package.json").version')-${GITHUB_RUN_NUMBER}"
+            echo "repository=$(node scripts/agent-images.mjs repository)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build the branch's image, and run it on an internal network
+        working-directory: .
+        env:
+          TAG: ${{ steps.tags.outputs.image }}
+          IMAGE: ${{ steps.tags.outputs.repository }}:${{ steps.tags.outputs.image }}
+        run: |
+          make -C agent image TAG="$TAG" IMAGE="$IMAGE"
+          agent/smoke/run.sh "$IMAGE" "$TAG"
+
+      - name: Read the image's seam and prompt label
+        id: labels
+        env:
+          TAG: ${{ steps.tags.outputs.image }}
+          IMAGE: ${{ steps.tags.outputs.repository }}:${{ steps.tags.outputs.image }}
+        run: |
+          info="$(docker run --rm "$IMAGE" python -c 'from cos_agent.labels import image_info; print(image_info().model_dump_json())')"
+          echo "$info"
+          echo "seam=$(echo "$info" | jq -r .seam)" >> "$GITHUB_OUTPUT"
+          echo "prompts=$(echo "$info" | jq -r .prompts)" >> "$GITHUB_OUTPUT"
+          test "$(echo "$info" | jq -r .image)" = "$TAG"
+          seam="$(echo "$info" | jq -r .seam)"
+          if ! jq -e --argjson s "$seam" 'index($s) != null' src/agent/accepted-seams.json >/dev/null; then
+            echo "::error::The image speaks seam ${seam}; the branch's Worker speaks $(jq -c . src/agent/accepted-seams.json)."
+            exit 1
+          fi
+
+      # The sandbox's own repository in the account's registry, never the
+      # real app's chief-of-staff-agent.
+      - name: Push the image by its tag
+        id: push
+        env:
+          IMAGE: ${{ steps.tags.outputs.repository }}:${{ steps.tags.outputs.image }}
+          REPOSITORY: ${{ steps.tags.outputs.repository }}
+        run: |
+          pushed="$(npx wrangler containers push "$IMAGE" | tee /dev/stderr | sed -n 's/^Pushed image: //p')"
+          ref="registry.cloudflare.com/${CLOUDFLARE_ACCOUNT_ID}/${REPOSITORY}"
+          if [ "$pushed" != "${ref}:${IMAGE##*:}" ]; then
+            echo "::error::wrangler pushed '${pushed}', not ${ref}:${IMAGE##*:}, which the image map would pin."
+            exit 1
+          fi
+          digest="$(docker image inspect --format '{{join .RepoDigests "\n"}}' "$pushed" | sed -n "s|^$ref@||p" | head -1)"
+          test -n "$digest"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+
+      # The branch's migrations, on the sandbox's database only.
+      - name: Apply the branch's migrations to the sandbox's database
+        id: migrations
+        run: |
+          plan="$(node scripts/release-migrations.mjs)"
+          echo "$plan"
+          echo "pending=$(node -e 'console.log(JSON.parse(process.argv[1]).pending.join(", ") || "none")' "$plan")" >> "$GITHUB_OUTPUT"
+          database="$(jq -r '.d1_databases[] | select(.binding == "DB") | .database_name' "$SHELL_CONFIG")"
+          npx wrangler d1 migrations apply "$database" --remote --config "$SHELL_CONFIG"
+
+      - name: Record the image as kept, and write the release config
+        id: images
+        env:
+          TAG: ${{ steps.tags.outputs.image }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+          SEAM: ${{ steps.labels.outputs.seam }}
+          PROMPTS: ${{ steps.labels.outputs.prompts }}
+        run: |
+          by="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          node scripts/agent-images.mjs record "$TAG" "$DIGEST" "$SEAM" "$PROMPTS" "$GITHUB_SHA" "$by"
+          node scripts/agent-images.mjs release-config wrangler.release.json
+
+      # The sandbox's own vault key goes up with its first version: when the
+      # sandbox Worker does not exist yet, or holds no VAULT_KEY, 32 fresh
+      # random bytes are written to a file only this step reads, passed to
+      # `wrangler deploy --secrets-file`, and deleted. It is never printed
+      # and never the real app's. Any other answer from the secrets listing
+      # stops the deploy rather than replace a key the sandbox already has.
+      - name: Deploy the Worker as a tagged version
+        env:
+          TAG: ${{ steps.tags.outputs.worker }}
+        run: |
+          set -euo pipefail
+          secrets_file=""
+          if listing="$(npx wrangler secret list --config wrangler.release.json --format json 2>"$RUNNER_TEMP/secret-list.err")"; then
+            held=0
+            jq -es 'if length == 1 and (.[0] | type) == "array" and all(.[0][]; type == "object" and (.name | type) == "string") then any(.[0][]; .name == "VAULT_KEY") else error("not one JSON array of named secrets") end' <<<"$listing" >/dev/null || held=$?
+            case "$held" in
+              0) ;;
+              1) secrets_file="new" ;;
+              *)
+                echo "::error::The sandbox's secrets listing could not be read as one JSON array of named secrets (jq exit ${held}). Nothing was deployed, and no vault key was replaced."
+                exit 1
+                ;;
+            esac
+          elif grep -qF '[code: 10007]' "$RUNNER_TEMP/secret-list.err"; then
+            secrets_file="new"
+          else
+            cat "$RUNNER_TEMP/secret-list.err" >&2
+            exit 1
+          fi
+          if [ "$secrets_file" = "new" ]; then
+            secrets_file="$(umask 077 && mktemp "$RUNNER_TEMP/vault.XXXXXX")"
+            trap 'rm -f "$secrets_file"' EXIT
+            node -e 'process.stdout.write(JSON.stringify({ VAULT_KEY: require("node:crypto").randomBytes(32).toString("base64") }))' > "$secrets_file"
+            echo "The sandbox has no vault key yet: this version sets its own."
+          fi
+          # Whose each container application is, as for the real app's release.
+          CONTAINER_APPLICATIONS="$(node scripts/container-applications.mjs)"
+          export CONTAINER_APPLICATIONS
+          SECRETS_FILE="$secrets_file" scripts/release-deploy.sh
+
+      - name: Check the image live on that Worker version, and point new runs at it
+        env:
+          TAG: ${{ steps.tags.outputs.image }}
+          WORKER_TAG: ${{ steps.tags.outputs.worker }}
+        run: |
+          by="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          node scripts/agent-images.mjs check "$TAG" "$by" "$WORKER_TAG"
+          node scripts/agent-images.mjs point "$TAG" release "$by"
+          node scripts/agent-images.mjs retire
+
+      - name: Say what is deployed
+        env:
+          WORKER_TAG: ${{ steps.tags.outputs.worker }}
+          TAG: ${{ steps.tags.outputs.image }}
+          PENDING: ${{ steps.migrations.outputs.pending }}
+        run: |
+          {
+            echo "Sandbox: \`${GITHUB_REF_NAME}\` at ${GITHUB_SHA}."
+            echo
+            echo "Worker version \`${WORKER_TAG}\`, agent image \`${TAG}\`; migrations applied to the sandbox's database: ${PENDING}."
+            echo
+            echo "Walk it at https://akshayprabhakant.com/sandbox/chief-of-staff (the sandbox's own sign-in)."
+          } >> "$GITHUB_STEP_SUMMARY"
