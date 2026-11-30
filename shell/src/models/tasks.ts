@@ -274,12 +274,11 @@ export async function readTaskRoutes(
   plugins: PluginRegistry,
   userId: string,
 ): Promise<{ offered: Offered[]; routes: TaskRoute[]; whyNot: (m: { provider: Provider; model: string }) => NotUsable }> {
-  const { offered, whyNot } = await readOfferedModels(db, plugins, userId);
+  const [{ offered, whyNot }, { results }] = await Promise.all([
+    readOfferedModels(db, plugins, userId),
+    db.prepare(`SELECT ${CHOICE_COLUMNS} FROM task_routes WHERE user_id = ?`).bind(userId).all<ChoiceRecord>(),
+  ]);
   const byKey = new Map(offered.map((m) => [modelKey(m), m]));
-  const { results } = await db
-    .prepare(`SELECT ${CHOICE_COLUMNS} FROM task_routes WHERE user_id = ?`)
-    .bind(userId)
-    .all<ChoiceRecord>();
   const saved = new Map(results.map((r) => [r.task, r]));
   // Every saved model that is not offered now, main or fallback, and why.
   const why = new Map(

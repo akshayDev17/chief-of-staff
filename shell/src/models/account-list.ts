@@ -12,11 +12,12 @@
 //   readAccountList(db, userId, provider) -> AccountList | undefined
 //   refreshAccountList(db, plugins, userId, provider, now) -> AccountList | { problem }
 //   readAllowedLive(db, plugins, userId, now) -> the provider whose list was not read | undefined
+//   openReadsHeld(db, plugins, userId) -> nothing | held | unheld   what an open of the page can be drawn from
 //   saveAccountList(db, userId, provider, ids, now)   what a read returned
 //   deleteAccountList(db, userId, provider)   on Disconnect
 
 import { PROVIDERS, type Provider } from "../prices/types";
-import { readConnection } from "../proxy/connections";
+import { readConnection, readHasCredit } from "../proxy/connections";
 import { ProviderRefusal, type PluginRegistry } from "../proxy/plugin";
 import { forgetSettingsRefusals } from "./latest-tests";
 
@@ -59,8 +60,10 @@ export async function refreshAccountList(
 }
 
 // The allowed lists of every provider the user is connected to, read live
-// now: once when Model for each task opens, and once before its Save, Accept
-// all or free tap writes a choice, never on a timer (the owner, 2026-11-29).
+// now: once when Model for each task opens (by the page's own request, the
+// page itself drawn from the lists last read; picker-page.ts), and once
+// before its Save, Accept all or free tap writes a choice, never on a timer
+// (the owner, 2026-11-29).
 // Returns the first provider whose list could not be read, where one could
 // not; that list stays as it was last read.
 export async function readAllowedLive(db: D1Database, plugins: PluginRegistry, userId: string, now: Date): Promise<Provider | undefined> {
@@ -70,6 +73,24 @@ export async function readAllowedLive(db: D1Database, plugins: PluginRegistry, u
   const providers = connected.filter((p): p is Provider => p !== undefined);
   const reads = await Promise.all(providers.map((p) => refreshAccountList(db, plugins, userId, p, now)));
   return providers.find((_, i) => "problem" in reads[i]!);
+}
+
+// What an open of Model for each task has to read live, against what the
+// app holds from earlier reads: `nothing` (no provider connected), `held`
+// (for every connected provider, the account's allowed list and, where the
+// plug-in reads one, its credit figure), else `unheld`. Only a held page is
+// drawn at once while its own read runs (AKS-179); a provider read for the
+// first time is read before the page renders, as before.
+export async function openReadsHeld(db: D1Database, plugins: PluginRegistry, userId: string): Promise<"nothing" | "held" | "unheld"> {
+  const each = await Promise.all(
+    PROVIDERS.filter((p) => plugins[p]).map(async (p) => {
+      const [connection, list, credit] = await Promise.all([readConnection(db, userId, p), readAccountList(db, userId, p), readHasCredit(db, userId, p)]);
+      if (!connection) return "nothing";
+      return list !== undefined && (credit !== undefined || !plugins[p]!.connect.readAccount) ? "held" : "unheld";
+    }),
+  );
+  if (each.includes("unheld")) return "unheld";
+  return each.includes("held") ? "held" : "nothing";
 }
 
 export async function saveAccountList(db: D1Database, userId: string, provider: Provider, ids: readonly string[], now: Date): Promise<AccountList> {

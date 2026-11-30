@@ -62,7 +62,16 @@ const listReads = () => fetcher.sent.filter((s) => new URL(s.url).pathname === "
 const chatSent = () => fetcher.sent.filter((s) => s.url.endsWith("/chat/completions")).map((s) => (s.body as { model: string }).model);
 
 const input = async () => ({ db: env.DB, plugins: await plugins(), userId, viewer: "owner" as const, now: NOW });
-const open = async () => (await handleTaskModels(new Request(`${ORIGIN}${TASK_MODELS_PATH}`), await input())).text();
+// The page as it is first drawn, and its own live request (AKS-179).
+const openDrawn = async (query = "") => (await handleTaskModels(new Request(`${ORIGIN}${TASK_MODELS_PATH}${query}`), await input())).text();
+const openLive = async () => ((await (await handleTaskModels(new Request(`${ORIGIN}${TASK_MODELS_PATH}`, { headers: { accept: "application/json" } }), await input())).json()) as { main: string }).main;
+// An open as a browser with the script makes it: the page, then, where it
+// was drawn from the figures last read, its own live request, whose <main>
+// the script swaps in.
+const open = async () => {
+  const drawn = await openDrawn();
+  return drawn.includes('<main class="screen" id="screen" data-live>') ? openLive() : drawn;
+};
 const post = async (verb: string, fields: Array<[string, string]>, inPlace = true) =>
   handleTaskModels(
     new Request(`${ORIGIN}${TASK_MODELS_PATH}/${verb}`, { method: "POST", headers: { origin: ORIGIN, ...(inPlace ? { accept: "application/json" } : {}) }, body: new URLSearchParams(fields) }),
@@ -118,7 +127,7 @@ beforeEach(async () => {
 });
 
 describe("Model for each task, opened", () => {
-  it("reads the account's allowed models once, before it renders, and lists only what they allow now", async () => {
+  it("reads the account's allowed models once per open, and lists only what they allow now", async () => {
     const before = await open();
     expect(listReads()).toBe(1);
     expect(listOf(before, "match")).toContain(modelKey(smallest[0]));
@@ -129,6 +138,40 @@ describe("Model for each task, opened", () => {
     expect(listOf(after, "match")).not.toContain(modelKey(smallest[0]));
     expect(listOf(after, "match")).toContain(modelKey(smallest[1]));
     // Reading the lists is all it does: no model call.
+    expect(chatSent()).toEqual([]);
+  });
+
+  it("is drawn at once from the figures last read, and makes its one live read by its own request (AKS-179)", async () => {
+    // A key whose credit figure was never read (as a Connect with another
+    // key leaves it): the open reads both before it renders, and asks for
+    // no read of its own.
+    await env.DB.prepare("UPDATE provider_connections SET has_credit = NULL WHERE user_id = ?").bind(userId).run();
+    const first = await openDrawn();
+    expect(listReads()).toBe(1);
+    expect(first).toContain('<main class="screen" id="screen">');
+    expect(first).not.toContain("<noscript><meta");
+    // Blocked on OpenRouter since: the page itself waits for nothing and
+    // reads nothing, drawn from the list last read, which still has it.
+    blocked.add(smallest[0].model);
+    const drawn = await openDrawn();
+    expect(listReads()).toBe(1);
+    expect(drawn).toContain('<main class="screen" id="screen" data-live>');
+    expect(drawn).toContain("Checking your OpenRouter account. A row it changes updates here.");
+    expect(listOf(drawn, "match")).toContain(modelKey(smallest[0]));
+    // Its own request reads the list, once, and its <main> lists the model no more.
+    const live = await openLive();
+    expect(listReads()).toBe(2);
+    expect(live).not.toContain("Checking your OpenRouter account");
+    expect(listOf(live, "match")).not.toContain(modelKey(smallest[0]));
+    expect(listOf(live, "match")).toContain(modelKey(smallest[1]));
+    // Without the script, the page goes on to ?live=1, which reads first.
+    expect(drawn).toContain(`<noscript><meta http-equiv="refresh" content="0; url=${TASK_MODELS_PATH}?live=1"></noscript>`);
+    const plain = await openDrawn("?live=1");
+    expect(listReads()).toBe(3);
+    expect(plain).toContain('<main class="screen" id="screen">');
+    expect(listOf(plain, "match")).not.toContain(modelKey(smallest[0]));
+    // A message in the address is carried on to the address that reads.
+    expect(await openDrawn("?saved=match")).toContain(`url=${TASK_MODELS_PATH}?saved=match&amp;live=1`);
     expect(chatSent()).toEqual([]);
   });
 

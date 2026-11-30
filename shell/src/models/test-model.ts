@@ -161,17 +161,17 @@ function priceOf(rows: PriceRow[], location: string): Pick<OfferRow, "price"> {
 export async function listOffer(db: D1Database, plugins: PluginRegistry, userId: string, provider: Provider): Promise<{ rows: OfferRow[]; lines?: Lines }> {
   const plugin = plugins[provider];
   if (!plugin) return { rows: [] };
-  const snapshot = await currentSnapshot(db);
-  const allRows = snapshot ? await readSnapshotRows(db, snapshot.id) : [];
-  const catalog = snapshot ? await readStoredCatalog(db, snapshot.id) : undefined;
-  const strength = await readStrength(db, snapshot, { rows: allRows, ...(catalog ? { catalog } : {}) });
+  // Every read that does not wait on another goes out at once (AKS-179: each
+  // is a round trip to the database, and the pages wait on the longest chain).
+  const [snapshot, account, caps] = await Promise.all([currentSnapshot(db), readAccountList(db, userId, provider), readPriceCaps(db, userId, provider)]);
+  const [allRows, catalog, strength] = snapshot
+    ? await Promise.all([readSnapshotRows(db, snapshot.id), readStoredCatalog(db, snapshot.id), readStrength(db, snapshot)])
+    : [[], undefined, await readStrength(db, undefined)];
   const rows = allRows.filter((r) => r.provider === provider);
   const rowsByModel = new Map<string, PriceRow[]>();
   for (const r of rows) rowsByModel.set(r.model, [...(rowsByModel.get(r.model) ?? []), r]);
   const names = new Map((catalog?.models ?? []).map((m) => [m.id, m.name]));
   const free = new Set((catalog?.models ?? []).filter((m) => m.free).map((m) => m.id));
-  const account = await readAccountList(db, userId, provider);
-  const caps = await readPriceCaps(db, userId, provider);
   const ids = [...new Set([...names.keys(), ...rowsByModel.keys()])].filter((model) => plugin.connect.noToolUse?.(model) === undefined).sort(byText);
   const offers = ids.map((model) => {
     const location = plugin.connect.locations(model)[0] ?? "global";

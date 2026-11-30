@@ -162,14 +162,24 @@ describe("the bar on the Models pages", () => {
     await spend(5, new Date("2026-10-31T23:59:00Z"));
   });
 
-  const budgetsPage = () =>
-    handleBudgets(new Request(`${ORIGIN}/chief-of-staff/models/setup/budgets`), env.DB, userId, NOW, { secrets: testSecrets(), fetcher, plugins: { openrouter: testPlugin() } });
+  // The page as first drawn, and (`live`) its script's own request, whose <main> carries the bar read live.
+  const budgetsPage = (headers: Record<string, string> = {}) =>
+    handleBudgets(new Request(`${ORIGIN}/chief-of-staff/models/setup/budgets`, { headers }), env.DB, userId, NOW, { secrets: testSecrets(), fetcher, plugins: { openrouter: testPlugin() } });
+  const liveMain = async () => ((await (await budgetsPage({ accept: "application/json" })).json()) as { main: string }).main;
 
   it("is on Budgets once the budget is set, read from OpenRouter server side, the key never on the page", async () => {
     expect(await (await budgetsPage()).text()).not.toContain('<div class="bb" data-budget-bar>');
     expect(fetcher.sent).toHaveLength(0);
     await setBudget(env.DB, userId, "openrouter", 31, "accepted", NOW);
-    const html = await (await budgetsPage()).text();
+    // The open waits for nothing: the bar is drawn with OpenRouter's figure being read (AKS-179).
+    const drawn = await (await budgetsPage()).text();
+    expect(drawn).toContain('<main class="screen" id="screen" data-live>');
+    expect(drawn).toContain(`<span class="small">$1.75 of $31 by the app's count · $29.25 left</span>`);
+    expect(drawn).toContain("OpenRouter's own figure for the Chief of staff key is being read now; until it is in, the bar shows the app's own count this month, which stops calls at the budget: $1.75.");
+    expect(drawn).toContain('<noscript><meta http-equiv="refresh" content="0; url=/chief-of-staff/models/setup/budgets?live=1"></noscript>');
+    expect(fetcher.sent).toHaveLength(0);
+    // The page's own request reads it, once.
+    const html = await liveMain();
     expect(html).toContain('<div class="bb" data-budget-bar>');
     expect(html).toContain(`<span class="small">$1.75 of $31 by the app's count · $29.25 left</span>`);
     expect(html).toContain("Spent, as OpenRouter reports it $1.50</li>");

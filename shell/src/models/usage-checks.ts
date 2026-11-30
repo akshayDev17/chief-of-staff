@@ -87,6 +87,7 @@ function drawdownLine(input: ChecksCardInput): string {
   const { key, keySpend, keySince } = input;
   if (!keySpend || !keySince) return "";
   if ("unread" in key) return `<li>The app could not read the credit OpenRouter drew for your current key just now: ${esc(key.unread)}.</li>`;
+  if ("reading" in key) return `<li>The credit OpenRouter drew for your current key is being read now.</li>`;
   const drawn = key.usage.totalUsd;
   if (drawn === undefined) return `<li>OpenRouter's reply for your current key held no all-time figure, so its credit drawn cannot be compared.</li>`;
   const counted = keySpend.costUsd;

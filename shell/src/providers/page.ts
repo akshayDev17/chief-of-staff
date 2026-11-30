@@ -38,7 +38,11 @@
 // (models/ready.ts) takes this visit's credit figure: credit added on
 // OpenRouter makes its paid models Ready here with no click. A request that
 // cannot change the card (a test, Check again) does not read it again: the
-// card is sent as "keep yours", and the rule takes the figure last read.
+// card is sent as "keep yours", and the rule takes the figure last read. An
+// open of the page does not wait for the read (AKS-179): the page is drawn
+// at once from the figure last read, its account line saying the read is
+// under way, and its script asks for the page's <main> again, which reads
+// it, swapping in the card and any row whose state the figure changed.
 //
 // The app cannot delete the key on OpenRouter (openrouter.ts, "Revoking"), so
 // Disconnect's confirmation opens that exact key's page there, named by the
@@ -58,7 +62,7 @@ import { HOST_READS_NOW, refreshPrices } from "../prices/refresh";
 import { currentSnapshot, readCurrentCatalog } from "../prices/store";
 import { isProvider, PROVIDERS, type Provider } from "../prices/types";
 import { readBudget } from "../proxy/budgets";
-import { readConnection } from "../proxy/connections";
+import { readConnection, readHasCredit } from "../proxy/connections";
 import type { AccountInfo, ConnectionFields, PluginRegistry, ProviderPlugin } from "../proxy/plugin";
 
 import { callbackUrl, connectProvider, disconnectProvider, finishConsent, isConnected, readCheck, removedText, CONNECT_AGAIN, type Check } from "./check";
@@ -87,9 +91,14 @@ export interface PageState {
   check?: Check;
   connected: boolean;
   monthlyBudget?: number;
-  // The account, read live; `unread` when it could not be; undefined when
-  // the card is not rendered again.
-  account?: AccountInfo | "unread";
+  // The account, read live; `unread` when it could not be; `reading` while
+  // the open's own read is still to come; undefined when the card is not
+  // rendered again.
+  account?: AccountInfo | "unread" | "reading";
+  // The page was drawn from the credit figure last read (AKS-179): the
+  // page's script reads the account live; without the script, this address,
+  // which reads first.
+  liveHref?: string;
   // How many of the provider's models are Ready.
   ready: number;
   table?: ModelsTableInput;
@@ -146,7 +155,12 @@ function providerCard(state: PageState): string {
     return `<h3>${esc(g.name)} <span class="pill warn">${esc(removedText(g.short))}</span></h3><div class="lines"><p>${CONNECT_AGAIN} to get a new key.</p></div><div class="acts">${connect}${help}</div>`;
   }
   const a = state.account;
-  const account = a === "unread" || !a ? `<p><strong>Account:</strong> could not be read just now.</p>` : `<p><strong>Account:</strong> ${esc(accountFacts(a))}</p>`;
+  const account =
+    a === "reading"
+      ? `<p><strong>Account:</strong> reading it from ${esc(g.short)} now.</p>`
+      : a === "unread" || !a
+        ? `<p><strong>Account:</strong> could not be read just now.</p>`
+        : `<p><strong>Account:</strong> ${esc(accountFacts(a))}</p>`;
   const budget = state.monthlyBudget ? `$${state.monthlyBudget.toLocaleString("en-US", { maximumFractionDigits: 2 })}` : "not set yet";
   const friend = state.viewer === "friend" ? `<p>Only you see ${esc(g.short)}'s replies.</p>` : "";
   const lines = `<div class="lines">${account}<p><strong>Monthly budget here:</strong> ${budget} · <a href="${BUDGETS_PATH}">Budgets</a></p>${friend}</div>`;
@@ -155,7 +169,7 @@ function providerCard(state: PageState): string {
     return `${head}${lines}<div class="acts"><form method="post" action="${action(p, "disconnect")}" data-fetch><button type="submit" class="btn small danger-o" data-k="disc-yes">Disconnect</button></form><a class="link" href="${esc(viewHref(p, {}))}" data-view data-k="disc-no" data-autofocus>Cancel</a></div>
 <div class="confirm" role="alertdialog" aria-labelledby="disc-q"><p id="disc-q"><strong>Disconnect ${esc(g.name)}?</strong> The app deletes the key from your vault, and its models stop answering for you at once.</p>${alsoDelete(plugin, connection)}<details><summary>Details</summary><p class="small">The key stays valid on ${esc(g.short)} until you delete it there: ${esc(g.revoke)}</p></details></div>`;
   }
-  const credits = a && a !== "unread" && a.freeTier && g.credits ? newTab(g.credits.href, g.credits.label, "btn small outline ext") : "";
+  const credits = a && a !== "unread" && a !== "reading" && a.freeTier && g.credits ? newTab(g.credits.href, g.credits.label, "btn small outline ext") : "";
   return `${head}${lines}<div class="acts">${credits}${help}<a class="link danger" href="${esc(viewHref(p, { confirm: "disconnect" }))}" data-view data-k="disc">Disconnect</a></div>`;
 }
 
@@ -218,10 +232,10 @@ export function renderProvidersPage(state: PageState): string {
 <title>Models · Providers · Chief of staff</title>
 <link rel="icon" href="data:,">
 <style>${PAGE_STYLE}</style>
-<noscript><style>${NOSCRIPT_STYLE}</style></noscript>
+<noscript><style>${NOSCRIPT_STYLE}</style>${state.liveHref ? `<meta http-equiv="refresh" content="0; url=${esc(state.liveHref)}">` : ""}</noscript>
 </head>
 <body>
-<main class="screen" id="screen" data-view="${esc(viewQuery(state.plugin.provider, state.view))}"${state.flash.landed ? " data-land" : ""}>
+<main class="screen" id="screen" data-view="${esc(viewQuery(state.plugin.provider, state.view))}"${state.flash.landed ? " data-land" : ""}${state.liveHref ? " data-live" : ""}>
 ${renderMain(state)}
 </main>
 <script>${PAGE_SCRIPT}</script>
@@ -247,18 +261,27 @@ async function tasksUsing(db: D1Database, plugins: PluginRegistry, userId: strin
 export async function readPageState(
   db: D1Database,
   plugins: PluginRegistry,
-  input: { userId: string; viewer: Viewer; provider: Provider; view: View; flash: Flash; keepCard: boolean; now: Date },
+  input: { userId: string; viewer: Viewer; provider: Provider; view: View; flash: Flash; keepCard: boolean; now: Date; liveHref?: string },
 ): Promise<PageState> {
   const { userId, provider, view, flash, now } = input;
   const plugin = plugins[provider]!;
-  const connection = await readConnection(db, userId, provider);
-  const check = await readCheck(db, userId, provider);
+  const [connection, check, budget, heldCredit] = await Promise.all([
+    readConnection(db, userId, provider),
+    readCheck(db, userId, provider),
+    readBudget(db, userId, provider),
+    input.liveHref ? readHasCredit(db, userId, provider) : undefined,
+  ]);
   const connected = isConnected(connection, check);
-  const monthlyBudget = (await readBudget(db, userId, provider))?.monthlyUsd;
+  const monthlyBudget = budget?.monthlyUsd;
   const state: PageState = { viewer: input.viewer, plugin, connection, check, connected, monthlyBudget, ready: 0, view, flash, keepCard: input.keepCard && connected };
   if (connection && connected) {
-    // The live read first: its credit figure is the one the rows' Ready rule takes.
-    if (!state.keepCard) state.account = (await readAccountLive(db, plugin, userId)) ?? "unread";
+    // The live read first: its credit figure is the one the rows' Ready rule
+    // takes. A page drawn from the figure last read (there is one, and the
+    // open may be drawn from it) says its read is coming.
+    if (input.liveHref && heldCredit !== undefined && !state.keepCard) {
+      state.account = "reading";
+      state.liveHref = input.liveHref;
+    } else if (!state.keepCard) state.account = (await readAccountLive(db, plugin, userId)) ?? "unread";
     const [{ rows, lines }, catalog, hosts] = await Promise.all([readTable(db, plugins, userId, provider), readCurrentCatalog(db), readHostsWaiting(db, now)]);
     state.ready = rows.filter((r) => r.state === "ready").length;
     // A failed result under a row names the tasks that fall to their fallback.
@@ -349,8 +372,9 @@ export async function handleProviders(
   if (!registered.length) return new Response(null, { status: 404 });
 
   // The page, or its <main> as JSON, for `view`.
-  const show = async (provider: Provider, view: View, flash: Flash, extra: { focus?: string; keepCard?: boolean; status?: number; clearFlash?: boolean } = {}): Promise<Response> => {
-    const state = await readPageState(db, plugins, { userId, viewer, provider, view, flash, keepCard: wantsJson && (extra.keepCard ?? false), now });
+  const show = async (provider: Provider, view: View, flash: Flash, extra: { focus?: string; keepCard?: boolean; status?: number; clearFlash?: boolean; held?: boolean } = {}): Promise<Response> => {
+    const liveHref = extra.held ? `${PROVIDERS_PATH}?${new URLSearchParams([...url.searchParams.entries(), ["live", "1"]])}` : undefined;
+    const state = await readPageState(db, plugins, { userId, viewer, provider, view, flash, keepCard: wantsJson && (extra.keepCard ?? false), now, ...(liveHref ? { liveHref } : {}) });
     if (wantsJson) {
       return new Response(JSON.stringify({ main: renderMain(state), view: viewQuery(provider, view), ...(extra.focus ? { focus: extra.focus } : {}) }), {
         status: extra.status ?? 200,
@@ -391,9 +415,15 @@ export async function handleProviders(
     const provider = registered.find((p) => p === asked) ?? registered[0]!;
     const flash = wantsJson ? undefined : readFlash(request);
     // Every visit, and every view, reads the account line live; the page's
-    // own read while hosts are being read (x-cos-poll) keeps its card.
+    // own read while hosts are being read (x-cos-poll) keeps its card. An
+    // open does not wait for that read (AKS-179): drawn from the credit
+    // figure last read, the page's script asks for its <main> again, which
+    // reads it, and swaps in the parts it changed. Without the script, the
+    // page goes on to `&live=1`, which reads first; so does an open with a
+    // message to show once, or with no figure read yet.
     const view = parseView(url.searchParams);
-    return show(provider, view, flash ?? {}, { clearFlash: flash !== undefined, keepCard: request.headers.get("x-cos-poll") === "1" });
+    const held = !wantsJson && !flash && url.searchParams.get("live") !== "1";
+    return show(provider, view, flash ?? {}, { clearFlash: flash !== undefined, keepCard: request.headers.get("x-cos-poll") === "1", held });
   }
   if (!isProvider(providerPart ?? "") || !plugins[providerPart as Provider]) return new Response(null, { status: 404 });
   const provider = providerPart as Provider;

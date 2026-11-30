@@ -89,13 +89,14 @@ export async function readStrength(
   given?: { rows?: PriceRow[]; catalog?: OpenRouterCatalog },
 ): Promise<Strength> {
   if (!snapshot) return { figures: new Map() };
-  let figures = await readFigures(db, snapshot.id);
+  const [stored, latest] = await Promise.all([readFigures(db, snapshot.id), readLatestLines(db)]);
+  let figures = stored;
   if (!figures.length) {
     const rows = given?.rows ?? (await readSnapshotRows(db, snapshot.id));
     const catalog = given?.catalog ?? (await readStoredCatalog(db, snapshot.id));
     figures = headlineFigures(rows, catalog, snapshot.takenAt);
   }
-  const lines = (await readLatestLines(db)) ?? linesOver(figures, new Date(snapshot.takenAt));
+  const lines = latest ?? linesOver(figures, new Date(snapshot.takenAt));
   return { figures: new Map(figures.map((f) => [strengthKey(f), f])), ...(lines ? { lines } : {}) };
 }
 

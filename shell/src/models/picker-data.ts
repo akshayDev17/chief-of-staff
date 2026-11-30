@@ -20,7 +20,8 @@ export async function readToReady(db: D1Database, plugins: PluginRegistry, userI
   const provider = PROVIDERS.find((p) => plugins[p]);
   if (!provider) return undefined;
   const credits = plugins[provider]!.connect.guide.credits;
-  const connected = isConnected(await readConnection(db, userId, provider), await readCheck(db, userId, provider));
+  const [connection, check] = await Promise.all([readConnection(db, userId, provider), readCheck(db, userId, provider)]);
+  const connected = isConnected(connection, check);
   if (!connected) return { provider, connected, needCredit: {} };
   const { rows } = await readTable(db, plugins, userId, provider);
   const needCredit: Partial<Record<Tier, number>> = {};
