@@ -215,9 +215,11 @@ describe("Admin · Users beside Cloudflare's figures", () => {
     expect(real).not.toContain("Other apps on the account");
   });
 
-  // The two forms the real account writes one id in (2026-11-30): `wrangler
-  // containers list`, which the release's map is read from, gives 32 hex
-  // digits; the Analytics API's applicationId is the same id as a dashed UUID.
+  // The two forms the real account writes one id in (2026-11-30). The ids in
+  // CONTAINER_APPLICATIONS are as `wrangler containers list` gives them, which
+  // the release's map is read from: 32 lowercase hex digits. The applicationIds
+  // in the usage answer are as the Analytics API gives them: the same digits
+  // as a dashed lowercase UUID.
   it("matches the release's ids to Cloudflare's dashed applicationIds, so each app's usage is on its own line", async () => {
     const realForms = () =>
       Response.json({
@@ -227,7 +229,7 @@ describe("Admin · Users beside Cloudflare's figures", () => {
               {
                 containersUsageAdaptiveGroups: [
                   byApp("5046c125-7095-454a-bda7-aff5d6db2cfa", 2 * 2 ** 30 * 3600, 1800, 8e9 * 3600),
-                  byApp("C47BE55E-C38F-44F9-A2B4-2CB863C2CD57", 2 ** 30 * 3600, 60, 4e9 * 3600),
+                  byApp("c47be55e-c38f-44f9-a2b4-2cb863c2cd57", 2 ** 30 * 3600, 60, 4e9 * 3600),
                 ],
               },
             ],

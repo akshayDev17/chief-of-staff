@@ -98,11 +98,12 @@ export function parseUsageAnswer(json: unknown, month: string, today: string): U
 export type ApplicationRole = "this" | "sandbox";
 const ROLES: readonly string[] = ["this", "sandbox"];
 
-// One application id in the one form both sides are compared in: lowercase,
-// without dashes. Cloudflare writes the same id two ways (2026-11-30):
-// `wrangler containers list`, which the release's map is read from, gives
-// 32 hex digits, and the Analytics API's applicationId gives a dashed UUID.
-export const applicationKey = (id: string): string => id.replaceAll("-", "").toLowerCase();
+// One application id in the one form both sides are compared in: without
+// dashes. Cloudflare writes the same id two ways (2026-11-30): `wrangler
+// containers list`, which the release's map is read from, gives 32 lowercase
+// hex digits, and the Analytics API's applicationId gives the same digits as
+// a dashed UUID.
+export const applicationKey = (id: string): string => id.replaceAll("-", "");
 
 // The roles are keyed by applicationKey.
 export function readContainerApplications(value: string | undefined): Map<string, ApplicationRole> | undefined {
