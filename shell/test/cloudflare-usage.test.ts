@@ -215,6 +215,34 @@ describe("Admin · Users beside Cloudflare's figures", () => {
     expect(real).not.toContain("Other apps on the account");
   });
 
+  // The two forms the real account writes one id in (2026-11-30): `wrangler
+  // containers list`, which the release's map is read from, gives 32 hex
+  // digits; the Analytics API's applicationId is the same id as a dashed UUID.
+  it("matches the release's ids to Cloudflare's dashed applicationIds, so each app's usage is on its own line", async () => {
+    const realForms = () =>
+      Response.json({
+        data: {
+          viewer: {
+            accounts: [
+              {
+                containersUsageAdaptiveGroups: [
+                  byApp("5046c125-7095-454a-bda7-aff5d6db2cfa", 2 * 2 ** 30 * 3600, 1800, 8e9 * 3600),
+                  byApp("C47BE55E-C38F-44F9-A2B4-2CB863C2CD57", 2 ** 30 * 3600, 60, 4e9 * 3600),
+                ],
+              },
+            ],
+          },
+        },
+        errors: null,
+      });
+    const html = await page(cloudflare(realForms).fetcher, NOW, "c47be55ec38f44f9a2b42cb863c2cd57=sandbox,5046c1257095454abda7aff5d6db2cfa=this");
+    expect(html).toContain(`<tr><th scope="row">Memory<span class="u-sub unit">GiB-hours</span></th><td class="num">${units(2)}</td><td class="num">${units(2)}</td><td class="num">about 0</td></tr>`);
+    const { usdPerGiBSecond, usdPerVcpuSecond, usdPerGBSecond } = CLOUDFLARE_PRICES.rates;
+    const sandboxUsd = 3600 * usdPerGiBSecond + 60 * usdPerVcpuSecond + 4 * 3600 * usdPerGBSecond;
+    expect(html).toContain(`<tr><th scope="row">Sandbox<span class="u-sub">${units(1)} GiB-hours · ${units(1)} vCPU-minutes · ${units(4)} GB-hours</span></th><td class="num">${meterMoney(sandboxUsd)}</td></tr>`);
+    expect(html).not.toContain("Other apps on the account");
+  });
+
   it("says the figures are the whole account's, the sandbox's included, when the release named no application as this app's", async () => {
     for (const applications of [undefined, "", "app-sandbox=sandbox", "app-real=mine", "app-sandbox=this,app-real=real", "app real=this"]) {
       const html = await page(cloudflare(threeApps).fetcher, NOW, applications);
