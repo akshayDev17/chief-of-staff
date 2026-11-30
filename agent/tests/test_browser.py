@@ -6,6 +6,7 @@ import asyncio
 import json
 
 import pytest
+from playwright.async_api import Error as PlaywrightError
 
 from cos_agent.agents.browser_check import NO_DONE, NO_VIEW, make_browser_check_agent
 from cos_agent.browser import VIEWPORT, ActorBrowser, BrowserSettings, NoViewOpened, Started
@@ -252,6 +253,78 @@ def test_a_viewer_waiting_for_chrome_is_told_when_the_step_ends_without_opening_
     socket = asyncio.run(go())
     assert [json.loads(m) for m in socket.sent] == [{"view": "starting"}, {"view": "ended", "why": "the step's browser closed"}]
     assert socket.closed
+
+
+def test_the_view_starts_once_chrome_will_take_the_screencast_of_a_page_still_changing_renderer():
+    # Chrome answers "Not attached to an active page" while a page swaps its
+    # renderer, as the check page's first navigation does.
+    class FakeSocket:
+        def __init__(self):
+            self.sent: list = []
+
+        async def accept(self) -> None:
+            pass
+
+        async def send_text(self, text: str) -> None:
+            self.sent.append(text)
+
+        async def send_bytes(self, data: bytes) -> None:
+            self.sent.append(data)
+
+        async def receive_text(self) -> str:
+            await asyncio.sleep(3600)
+            return ""
+
+        async def close(self) -> None:
+            pass
+
+    class FakeCast:
+        def __init__(self, refusals: list):
+            self.refusals = refusals
+            self.started = 0
+            self.handlers: dict = {}
+
+        def on(self, event, handler) -> None:
+            self.handlers[event] = handler
+
+        async def send(self, method, params=None):
+            if method == "Page.startScreencast":
+                if self.refusals:
+                    self.refusals.pop()
+                    raise PlaywrightError("CDPSession.send: Protocol error (Page.startScreencast): Not attached to an active page")
+                self.started += 1
+                self.handlers["Page.screencastFrame"]({"data": "/9j/", "sessionId": 1, "metadata": {"deviceWidth": 1280, "deviceHeight": 800}})
+
+        async def detach(self) -> None:
+            pass
+
+    async def go():
+        launches = Launches()
+        browser = ActorBrowser(FakeSessionStore().client(), launcher=launches)
+        browser.settings = BrowserSettings(locale="en-IN", time_zone="Asia/Kolkata")
+        browser._started = await launches(browser.settings, None, None)
+        page = browser.current = await browser._started.context.new_page()
+        browser.ready.set()
+        refusals = [1, 1]
+        casts: list[FakeCast] = []
+
+        async def new_cdp_session(_page):
+            casts.append(FakeCast(refusals))
+            return casts[-1]
+
+        page.context.new_cdp_session = new_cdp_session
+        socket = FakeSocket()
+        view = asyncio.create_task(serve_view(socket, lambda: browser, Viewers()))
+        for _ in range(100):
+            await asyncio.sleep(0.05)
+            if any(isinstance(m, bytes) for m in socket.sent):
+                break
+        view.cancel()
+        return socket, casts
+
+    socket, casts = asyncio.run(go())
+    assert [m for m in socket.sent if isinstance(m, bytes)] == [b"\xff\xd8\xff"]
+    assert len(casts) == 3 and casts[-1].started == 1
 
 
 @pytest.mark.parametrize(

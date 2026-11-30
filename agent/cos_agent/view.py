@@ -38,6 +38,7 @@ from typing import Any
 
 from fastapi import WebSocket, WebSocketDisconnect
 from playwright.async_api import CDPSession, Page
+from playwright.async_api import Error as PlaywrightError
 
 from .browser import VIEWPORT, ActorBrowser
 
@@ -45,6 +46,10 @@ from .browser import VIEWPORT, ActorBrowser
 # connected: the user's settings arrive with the connection, and Chrome then
 # starts in a few seconds.
 START_WAIT_S = 90.0
+# Chrome refuses a screencast on a page that is changing its renderer (the
+# first navigation, a cross-site one): "Not attached to an active page".
+# It takes a moment, so the view asks again.
+CAST_RETRY_S = 0.2
 JPEG_QUALITY = 70
 MAX_TEXT = 1000
 
@@ -150,6 +155,24 @@ class _Screencast:
             pass
 
 
+async def _start_cast(socket: WebSocket, page: Page) -> _Screencast | None:
+    """The page's screencast, started once Chrome will take it. None when the
+    page closed first or stayed unavailable for START_WAIT_S."""
+    deadline = asyncio.get_running_loop().time() + START_WAIT_S
+    while True:
+        cast: _Screencast | None = None
+        try:
+            cast = _Screencast(socket, page, await page.context.new_cdp_session(page))
+            await cast.start()
+            return cast
+        except PlaywrightError:
+            if cast is not None:
+                await cast.stop()
+            if page.is_closed() or asyncio.get_running_loop().time() > deadline:
+                return None
+            await asyncio.sleep(CAST_RETRY_S)
+
+
 class Viewers:
     """Who is viewing now: each new view replaces the one before it."""
 
@@ -205,8 +228,12 @@ async def serve_view(socket: WebSocket, browser_now: Callable[[], ActorBrowser |
             if cast is None or cast.page is not page:
                 if cast is not None:
                     await cast.stop()
-                cast = _Screencast(socket, page, await page.context.new_cdp_session(page))
-                await cast.start()
+                cast = await _start_cast(socket, page)
+                if cast is None:
+                    if page.is_closed():
+                        continue
+                    await _ended(socket, "the page could not be shown")
+                    return
             # The next message, a change of page (a page the site opened, or
             # the browser closing), or another screen taking the view,
             # whichever comes first.
