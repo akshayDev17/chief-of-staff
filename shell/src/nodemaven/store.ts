@@ -99,7 +99,8 @@ export async function checkVaultOpens(vault: OwnerVault, ownerUserId: string): P
 }
 
 // Whose vault the connection's records are in, even when its key item is
-// missing (readLink then answers undefined), so Disconnect can still clear it.
+// missing (readLink then answers undefined), so Disconnect and a new Connect
+// can still clear what is left of it.
 export async function readConnectionOwner(db: D1Database): Promise<string | undefined> {
   return (await db.prepare("SELECT user_id FROM nodemaven_connection WHERE only = 1").first<{ user_id: string }>())?.user_id;
 }

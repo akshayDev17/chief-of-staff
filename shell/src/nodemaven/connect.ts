@@ -43,7 +43,7 @@ async function inVault<T extends Outcome>(work: () => Promise<T>): Promise<T | {
 
 export function connectNodeMaven(deps: ConnectDeps, ownerUserId: string, ownerKey: string, now: Date): Promise<Outcome> {
   return inVault(async (): Promise<Outcome> => {
-    if (await readConnectionOwner(deps.db)) return { problem: "NodeMaven is already connected. Disconnect it first." };
+    if (await readLink(deps.db, deps.vault)) return { problem: "NodeMaven is already connected. Disconnect it first." };
     const key = ownerKey.trim();
     if (!key) return { problem: `Paste your NodeMaven API key. ${COPY_AGAIN}` };
     if (key.length > 500 || /\s/.test(key)) return { problem: `That isn't a NodeMaven API key. ${COPY_AGAIN}` };

@@ -448,6 +448,17 @@ describe("Disconnect and Connect a different NodeMaven account", () => {
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM nodemaven_sub_users").first<{ n: number }>())?.n).toBe(0);
   });
 
+  it("connects again when a connection row is left without its key in the vault, clearing what was left", async () => {
+    await connectAndChoose();
+    await openSession({ db: env.DB, vault: vault(), fetcher: nm.fetch }, ownerId, 600, NOW);
+    await vault().remove(ownerId, "nodemaven:app-key");
+    expect(await readLink(env.DB, vault())).toBeUndefined();
+    const j = await main(await post("connect", { api_key: OWNER_KEY }));
+    expect(text(j.main)).not.toContain("already connected");
+    expect(await readLink(env.DB, vault())).toBeDefined();
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM nodemaven_sub_users").first<{ n: number }>())?.n).toBe(0);
+  });
+
   it("refuses a second Connect while connected", async () => {
     await connectAndChoose();
     const j = await main(await post("connect", { api_key: OWNER_KEY }));
