@@ -9,7 +9,7 @@ import pytest
 from playwright.async_api import Error as PlaywrightError
 
 from cos_agent.agents.browser_check import NO_DONE, NO_VIEW, make_browser_check_agent
-from cos_agent.browser import VIEWPORT, ActorBrowser, BrowserSettings, NoViewOpened, Started
+from cos_agent.browser import VIEWPORT, ActorBrowser, BrowserSettings, NoViewOpened, Proxy, Started, launch_options
 from cos_agent.runs import run_step
 from cos_agent.seam import Info, RunRequest
 from cos_agent.steps import StepDriver
@@ -209,6 +209,27 @@ def test_a_chrome_that_will_not_close_does_not_lose_the_steps_reply():
     driver = asyncio.run(go())
     assert store.replies[1]["outcome"] == "finished"
     assert driver.browser is None and not driver._lock.locked()
+
+
+def test_without_a_session_chrome_is_launched_plainly():
+    assert launch_options(None) == {"channel": "chromium"}
+
+
+def test_with_a_session_chrome_keeps_its_traffic_on_it():
+    options = launch_options(Proxy(server="http://gate.nodemaven.com:8080", username="cos_user_1-country-in-region-maharashtra-sid-abc", password="made-up"))
+    assert options["channel"] == "chromium"
+    assert options["proxy"] == {"server": "http://gate.nodemaven.com:8080", "username": "cos_user_1-country-in-region-maharashtra-sid-abc", "password": "made-up"}
+    assert "bypass" not in options["proxy"], "no host goes around the session"
+    flags = dict(arg.removeprefix("--").split("=", 1) for arg in options["args"])
+    assert flags == {
+        "force-webrtc-ip-handling-policy": "disable_non_proxied_udp",
+        "host-resolver-rules": "MAP * ~NOTFOUND , EXCLUDE gate.nodemaven.com",
+    }
+
+
+def test_a_session_whose_proxy_names_no_gateway_is_refused():
+    with pytest.raises(ValueError):
+        launch_options(Proxy(server="gate-without-scheme", username="u", password="p"))
 
 
 def test_a_view_opened_on_another_screen_replaces_the_one_before_it():

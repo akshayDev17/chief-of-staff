@@ -31,8 +31,9 @@ at most the hold time (L17). With none in that time the step ends and says so
 The network. Chrome reaches nothing by itself here: a run's container starts
 with the internet off (shell/src/agent/container.ts). A Chrome run goes out
 only through the user's NodeMaven session (T28), which is passed to
-`launch` as its proxy. Without one, Chrome reaches only pages the container
-serves itself (the browser check, agents/browser_check.py).
+`launch` as its proxy, with Chrome's traffic held to it (launch_options).
+Without one, Chrome reaches only pages the container serves itself (the
+browser check, agents/browser_check.py).
 """
 
 import asyncio
@@ -41,6 +42,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from importlib.resources import files
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 from playwright.async_api import Browser, BrowserContext, Page, Playwright, async_playwright
@@ -113,16 +115,44 @@ class Started:
     context: BrowserContext
 
 
+def launch_options(proxy: Proxy | None) -> dict[str, Any]:
+    """How Chrome is launched (Playwright's `chromium.launch` arguments).
+
+    With the user's NodeMaven session (T28), Chrome's traffic stays on it
+    (the owner's option A, 2026-11-30):
+      - the session is Chrome's only proxy, with no direct fallback: Chrome
+        fails a request the gateway refuses rather than going direct (only
+        loopback, the container's own pages, is never proxied);
+      - WebRTC sends no UDP outside the proxy
+        (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`);
+      - Chrome resolves no host name itself but the gateway's: every other
+        lookup fails (`--host-resolver-rules`), so page names are resolved by
+        the gateway, never by the container.
+    T28's exit check proves this before every start. Without a session the
+    container's internet is off, and Chrome is launched plainly.
+    """
+    options: dict[str, Any] = {"channel": "chromium"}
+    if proxy is None:
+        return options
+    gateway = urlsplit(proxy.server).hostname
+    if not gateway:
+        raise ValueError(f"the session's proxy names no gateway host: {proxy.server!r}")
+    options["proxy"] = {"server": proxy.server, "username": proxy.username, "password": proxy.password}
+    options["args"] = [
+        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
+        f"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE {gateway}",
+    ]
+    return options
+
+
 async def launch(settings: BrowserSettings, state: dict[str, Any] | None, proxy: Proxy | None) -> Started:
     """Chrome in Playwright's new headless mode, the full Chrome build
     (`channel="chromium"`), with the user's own locale and time zone and the
-    same window every time."""
+    same window every time, its traffic kept on the user's NodeMaven session
+    when it has one (launch_options)."""
     playwright = await async_playwright().start()
     try:
-        browser = await playwright.chromium.launch(
-            channel="chromium",
-            proxy={"server": proxy.server, "username": proxy.username, "password": proxy.password} if proxy else None,
-        )
+        browser = await playwright.chromium.launch(**launch_options(proxy))
         context = await browser.new_context(
             locale=settings.locale,
             timezone_id=settings.time_zone,
