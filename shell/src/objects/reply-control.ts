@@ -25,22 +25,38 @@
 // two model calls on the user's own OpenRouter key, through M2's pipeline,
 // and one basic container for each step (seconds; the holding run up to the
 // hold time).
+//
+// The LinkedIn card (T26, linkedin.ts): the user's LinkedIn switch, every
+// open stop with its direct action ("I solved it in the remote view" after a
+// security check, captcha or code request; the switch after any other
+// challenge), any pause, the sitting in flight, each sitting's signals and
+// the learning record's "what the account taught us". A sitting's own page
+// shows its signal row and what LinkedIn showed it, with each screenshot,
+// served from the user's own sealed files. The switch and "solved" act in
+// place, with no page reload; without script they post and come back.
 
+import { readFileStore } from "../agent/cos";
 import { NoImageReleased, startAgentRun } from "../agent/start-run";
+import { getUserFile } from "../files";
 import { readMailExpect } from "../mail/match";
 import { instanceType } from "../meter/prices";
 import { readBlockedNotice } from "../models/tasks";
 import { REPLY_CONTROL_PATH, TASK_MODELS_PATH } from "../paths";
 import { CONTROLS_CSS, esc, PAGE_CSS } from "../prices/page";
-import type { Chief, RunListing } from "./chief";
+import type { ProvidersEnv } from "../providers/index";
+import type { Chief, LinkedInRecord, RunListing } from "./chief";
+import { alertTitle, countName, EVENT_NAMES, localTime, summarizeLearning, type LinkedInEvent, type LinkedInState, type PageCounts, type Sitting } from "./linkedin";
 import { isOver, MIN_WAIT_TIMEOUT_SECONDS, RUN_STEPS, runObjectName, type Run, type RunMove, type RunRecord, type RunStepRecord } from "./run";
 import type { AppliedStep } from "./storage";
 import { HOLD_SECONDS, LONGEST_WAIT_SECONDS, WAIT_POLICIES, type WaitRecord } from "./waits";
 
-export interface ReplyControlEnv {
+export interface ReplyControlEnv extends Pick<ProvidersEnv, "VAULT_KEY"> {
   DB: D1Database;
   CHIEF: DurableObjectNamespace<Chief>;
   RUN: DurableObjectNamespace<Run>;
+  // The users' files, where a sitting's screenshots are sealed: not bound
+  // until the account has a bucket.
+  FILES?: R2Bucket;
 }
 
 // The proof runs' types, as the agent image names them (agent/cos_agent/runs.py).
@@ -295,6 +311,7 @@ td.nowrap, span.nowrap { white-space: nowrap; overflow-wrap: normal; }
 table.stackable td.mono::before { font: 600 .75rem/1.45 Georgia, "Iowan Old Style", serif; }
 .result { margin: 0; padding: 0; list-style: none; }
 .inline { display: inline; margin: 0; }
+#linkedin .row, #sitting .row { margin: 8px 0; }
 </style>
 </head>
 <body>
@@ -302,6 +319,7 @@ table.stackable td.mono::before { font: 600 .75rem/1.45 Georgia, "Iowan Old Styl
 <h1>Admin</h1>
 ${body}
 </main>
+${IN_PAGE_SCRIPT}
 </body>
 </html>`;
 
@@ -370,6 +388,206 @@ ${list}
 <div><button type="submit" class="btn secondary">Add</button></div></form></section>`;
 }
 
+// ----- LinkedIn (T26) -----
+
+const LINKEDIN_CARD_ID = "linkedin";
+const SITTING_CARD_ID = "sitting";
+const LISTED_SITTINGS = 10;
+
+const gap = (seconds: number | null): string => {
+  if (seconds === null) return "first";
+  if (seconds < 3600) return `${Math.round(seconds / 60)} min`;
+  if (seconds < 2 * 86400) return `${Math.round(seconds / 3600)} h`;
+  return `${Math.round(seconds / 86400)} days`;
+};
+
+const pageList = (pages: PageCounts): string => {
+  const entries = Object.entries(pages).filter(([, n]) => n);
+  if (!entries.length) return "none";
+  const total = entries.reduce((a, [, n]) => a + (n ?? 0), 0);
+  return `${total}: ${entries.map(([kind, n]) => `${esc(kind.replaceAll("_", " "))} ${n}`).join(", ")}`;
+};
+
+const sessionText = (s: Sitting): string => {
+  if (s.session.signedIn === null) return "–";
+  const age = s.session.ageSeconds === null ? "" : `, ${gap(s.session.ageSeconds).replace("first", "new")} old`;
+  return `${s.session.signedIn ? "signed in" : "signed out"}${age}`;
+};
+
+const exitText = (s: Sitting): string =>
+  s.exit.result === null ? "–" : `${esc(s.exit.result)}${s.exit.address ? ` · <span class="mono">${esc(s.exit.address)}</span>` : ""}${s.exit.place ? ` · ${esc(s.exit.place)}` : ""}`;
+
+const browserText = (s: Sitting): string =>
+  s.browser.version === null ? "–" : `Chrome ${esc(s.browser.version)} · ${esc(s.browser.windowSize ?? "")} · ${esc(s.browser.locale ?? "")} · ${esc(s.browser.timeZone ?? "")}`;
+
+const runLink = (runId: string, label: string): string => `<a href="${REPLY_CONTROL_PATH}?run=${encodeURIComponent(runId)}">${label}</a>`;
+
+// An in-page action: posts, and the page swaps in the card it gets back;
+// without script, the post comes back to the same page.
+const inPageForm = (fields: Record<string, string>, view: string, button: string, secondary = false): string =>
+  `<form method="post" class="inline" data-in-page><input type="hidden" name="view" value="${esc(view)}">${Object.entries(fields)
+    .map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`)
+    .join("")}<button type="submit" class="btn${secondary ? " secondary" : ""}">${button}</button></form>`;
+
+// One open stop, as its alert: what LinkedIn showed, where, and its action.
+function stopAlert(stop: LinkedInEvent, view: string): string {
+  const job = stop.jobUrl ? ` Job page: <a href="${esc(stop.jobUrl)}" rel="noreferrer">${esc(stop.jobUrl)}</a>.` : "";
+  const action = stop.stop === "solve" ? inPageForm({ action: "linkedin-solved", event: String(stop.id) }, view, "I solved it in the remote view") : "";
+  return banner(
+    `<strong>${esc(alertTitle(stop.kind))}</strong><br>LinkedIn showed: “${esc(stop.words)}”.${job} <span class="small muted">${when(stop.at)}${stop.runId === view ? "" : `, ${runLink(stop.runId, "in its sitting")}`}.</span>${action ? `<div class="row">${action}</div>` : ""}`,
+    "warn",
+    "alert",
+  );
+}
+
+function switchRow(state: LinkedInState, view: string): string {
+  const off = state.switchBy === "stop rule" ? "Off: the stop rule turned it off." : "Off.";
+  const line = state.switchOn ? "On." : off;
+  const button = state.switchOn
+    ? inPageForm({ action: "linkedin-switch", on: "0" }, view, "Turn LinkedIn off", true)
+    : inPageForm({ action: "linkedin-switch", on: "1" }, view, state.switchBy === "stop rule" ? "Turn LinkedIn back on" : "Turn LinkedIn on");
+  return `<div class="row"><span><strong>LinkedIn switch:</strong> ${line}</span>${button}</div>`;
+}
+
+// What the LinkedIn work can do now: stopped, paused, off, a sitting under way, or free.
+function linkedinStatus(state: LinkedInState, view: string, now: Date): string {
+  const stops = state.stops.map((s) => stopAlert(s, view)).join("");
+  const paused = state.pausedUntil && Date.parse(state.pausedUntil) > now.getTime() ? banner(`LinkedIn work is paused until ${when(state.pausedUntil)}${state.pausedWhy ? `, ${esc(state.pausedWhy)}` : ""}.`, "warn") : "";
+  const sitting = state.sittingRun ? `<p>A sitting is running: ${runLink(state.sittingRun, "open it")}.</p>` : "";
+  return `${stops}${paused}${switchRow(state, view)}${sitting}`;
+}
+
+function sittingsTable(sittings: Sitting[], events: LinkedInEvent[]): string {
+  if (!sittings.length) return `<p class="small muted">No sittings yet.</p>`;
+  const rows = sittings
+    .slice(0, LISTED_SITTINGS)
+    .map((s) => {
+      const shown = events.filter((e) => e.runId === s.runId).length;
+      return `<tr><td data-l="Started">${when(s.startedAt)} <span class="small muted">(${esc(localTime(s.startedAt, s.browser.timeZone))})</span></td><td data-l="Ended">${s.endedAt ? `${when(s.endedAt)} <span class="small muted">${esc(s.endedHow ?? "")}</span>` : "running"}</td><td data-l="Gap">${gap(s.gapSeconds)}</td><td data-l="Pages">${pageList(s.pages)}</td><td data-l="Session">${sessionText(s)}</td><td data-l="Exit">${exitText(s)}</td><td data-l="Browser">${browserText(s)}</td><td data-l="LinkedIn showed">${shown || "nothing"}</td><td data-l="">${runLink(s.runId, "Open")}</td></tr>`;
+    })
+    .join("");
+  const newest = sittings.length > LISTED_SITTINGS ? `<p class="small muted">The ${LISTED_SITTINGS} newest of ${sittings.length}.</p>` : "";
+  return `${newest}<div class="tbl-wrap"><table class="stackable"><thead><tr><th>Started</th><th>Ended</th><th>Gap</th><th>Pages</th><th>Session</th><th>Exit</th><th>Browser</th><th>LinkedIn showed</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`;
+}
+
+export interface CrossAccountCount {
+  what: string;
+  count: number;
+}
+
+const readCrossAccountCounts = async (db: D1Database): Promise<CrossAccountCount[]> =>
+  (await db.prepare("SELECT what, SUM(count) AS count FROM linkedin_counts GROUP BY what ORDER BY what").all<CrossAccountCount>()).results;
+
+function learningDetails(record: LinkedInRecord, across: CrossAccountCount[]): string {
+  const summary = summarizeLearning(record.sittings, record.events, null);
+  const list = (items: string[]) => (items.length ? `<ul>${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul>` : `<p class="small muted">Nothing.</p>`);
+  const acrossLine = across.length ? `<p class="small">${across.map((c) => `${esc(countName(c.what))}: ${c.count}`).join(" · ")}</p>` : `<p class="small muted">Nothing yet.</p>`;
+  return `<details class="more"><summary>What the account taught us</summary>
+<h3 class="small">What changed</h3>${list(summary.changed)}
+<h3 class="small">What was seen</h3>${list(summary.seen)}
+<h3 class="small">Caps you may want lowered</h3>${list(summary.caps)}
+<h3 class="small">Across accounts, counts only</h3>${acrossLine}
+</details>`;
+}
+
+export function renderLinkedInCard(state: LinkedInState, record: LinkedInRecord, across: CrossAccountCount[], now: Date): string {
+  return `<section class="card" id="${LINKEDIN_CARD_ID}"><h2>LinkedIn</h2>${linkedinStatus(state, "home", now)}
+<h3 class="small">Sittings</h3>${sittingsTable(record.sittings, record.events)}${learningDetails(record, across)}</section>`;
+}
+
+function eventRows(events: LinkedInEvent[], runId: string): string {
+  return events
+    .map((e) => {
+      const shot = e.screenshot ? `<a href="${REPLY_CONTROL_PATH}?run=${encodeURIComponent(runId)}&amp;screenshot=${e.id}">Screenshot</a>` : `<span class="small muted">${esc(e.screenshotNote ?? "–")}</span>`;
+      const stop = e.stop === null ? "–" : e.closedAt ? `ended ${when(e.closedAt)}: ${esc(e.closedHow ?? "")}` : "open: all LinkedIn work is stopped";
+      return `<tr><td data-l="At">${when(e.at)}</td><td data-l="What">${esc(EVENT_NAMES[e.kind])}</td><td data-l="During">${e.during === "sign_in" ? "your own sign-in" : "the agent's work"}</td><td data-l="Its words">“${esc(e.words)}”</td><td data-l="Page" class="mono">${esc(e.pageUrl ?? "–")}</td><td data-l="Job page" class="mono">${esc(e.jobUrl ?? "–")}</td><td data-l="Action">${esc(e.action ?? "–")}</td><td data-l="Screenshot">${shot}</td><td data-l="Stop">${stop}</td></tr>`;
+    })
+    .join("");
+}
+
+// A sitting's own section on its run's page: the stops it raised, its
+// signal row, and everything LinkedIn showed it.
+export function renderSittingCard(state: LinkedInState, sitting: Sitting, events: LinkedInEvent[], now: Date): string {
+  const view = sitting.runId;
+  const own = state.stops.filter((s) => s.runId === sitting.runId);
+  const others = state.stops.length - own.length;
+  const status = `${own.map((s) => stopAlert(s, view)).join("")}${others ? banner(`All LinkedIn work is stopped by another sitting's alert. ${runLink(state.stops.find((s) => s.runId !== sitting.runId)!.runId, "Open it")}.`, "warn", "alert") : ""}${state.pausedUntil && Date.parse(state.pausedUntil) > now.getTime() ? banner(`LinkedIn work is paused until ${when(state.pausedUntil)}${state.pausedWhy ? `, ${esc(state.pausedWhy)}` : ""}.`, "warn") : ""}`;
+  const facts = [
+    ["Pages", pageList(sitting.pages)],
+    ["Session at the start", sessionText(sitting)],
+    ["Exit check", exitText(sitting)],
+    ["Browser", browserText(sitting)],
+    ["Local time at the start", esc(localTime(sitting.startedAt, sitting.browser.timeZone))],
+    ["Gap since the previous sitting", gap(sitting.gapSeconds)],
+    ["Ended", sitting.endedAt ? `${when(sitting.endedAt)} (${esc(sitting.endedHow ?? "")})` : "not yet"],
+    ["Stopped because", sitting.refused ? esc(sitting.refused) : "–"],
+    ["Outreach sent, Easy Apply submitted", "– (from M12 and M15)"],
+  ]
+    .map(([k, v]) => `<tr><th scope="row">${k}</th><td>${v}</td></tr>`)
+    .join("");
+  const rows = eventRows(events, sitting.runId);
+  return `<section class="card" id="${SITTING_CARD_ID}"><h2>LinkedIn sitting</h2>${status}${state.sittingRun === sitting.runId ? switchRow(state, view) : ""}
+<div class="tbl-wrap"><table>${facts}</table></div>
+<h3 class="small">What LinkedIn showed</h3>${rows ? `<div class="tbl-wrap"><table class="stackable"><thead><tr><th>At</th><th>What</th><th>During</th><th>Its words</th><th>Page</th><th>Job page</th><th>Action</th><th>Screenshot</th><th>Stop</th></tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="small muted">Nothing.</p>`}</section>`;
+}
+
+// The in-page script: an action form posts with `x-in-page`, and the card
+// the reply holds replaces the one the form sits in. A failed fetch posts the
+// form the ordinary way.
+const IN_PAGE_SCRIPT = `<script>
+document.addEventListener("submit", async (event) => {
+  const form = event.target.closest("form[data-in-page]");
+  if (!form) return;
+  event.preventDefault();
+  const card = form.closest("section.card");
+  for (const b of form.querySelectorAll("button")) b.disabled = true;
+  try {
+    const reply = await fetch(location.href, { method: "POST", body: new URLSearchParams(new FormData(form)), headers: { "x-in-page": "1" } });
+    if (!(reply.headers.get("content-type") || "").startsWith("text/html")) throw new Error("not a card");
+    const html = await reply.text();
+    if (card) card.outerHTML = html;
+  } catch {
+    form.submit();
+  }
+});
+</script>`;
+
+async function readScreenshot(env: ReplyControlEnv, userId: string, runId: string, eventId: string): Promise<Response> {
+  const id = Number(eventId);
+  const event = Number.isInteger(id) && id > 0 ? await env.CHIEF.getByName(userId).linkedinEventById(userId, id) : undefined;
+  if (!event || event.runId !== runId || !event.screenshot) throw new Refused("That sitting kept no such screenshot.");
+  const store = await readFileStore(env);
+  if (typeof store === "string") throw new Refused(`The screenshot cannot be read: ${store}.`);
+  const bytes = await getUserFile(store, userId, event.screenshot);
+  if (!bytes) throw new Refused("That screenshot is no longer in your files.");
+  return new Response(bytes, { headers: { "content-type": event.screenshot.endsWith(".jpg") ? "image/jpeg" : "image/png", "cache-control": "private, no-store" } });
+}
+
+// The switch or "solved", from the LinkedIn card or a sitting's page.
+async function actOnLinkedIn(env: ReplyControlEnv, userId: string, form: FormData, now: Date): Promise<void> {
+  const chief = env.CHIEF.getByName(userId);
+  const action = form.get("action");
+  if (action === "linkedin-switch") {
+    const on = textField(form.get("on"));
+    if (on !== "0" && on !== "1") throw new Refused("Turn LinkedIn on or off.");
+    await chief.setLinkedInSwitch(userId, on === "1", now);
+    return;
+  }
+  const id = Number(textField(form.get("event")));
+  if (!Number.isInteger(id) || id <= 0) throw new Refused("That is not one of your LinkedIn stops.");
+  const solved = await chief.markLinkedInSolved(userId, id, now);
+  if ("refused" in solved) throw new Refused("That is not a security check, captcha or code request that stopped LinkedIn.");
+}
+
+// The card an in-page action swaps in: the LinkedIn card, or a sitting's.
+async function renderLinkedInView(env: ReplyControlEnv, userId: string, view: string, now: Date, notice = ""): Promise<string> {
+  const chief = env.CHIEF.getByName(userId);
+  const [state, record] = await Promise.all([chief.linkedin(userId, now), chief.linkedinRecord(userId)]);
+  const sitting = view === "home" ? undefined : record.sittings.find((s) => s.runId === view);
+  const card = sitting ? renderSittingCard(state, sitting, record.events.filter((e) => e.runId === sitting.runId), now) : renderLinkedInCard(state, record, await readCrossAccountCounts(env.DB), now);
+  return notice ? card.replace("</h2>", `</h2>${notice}`) : card;
+}
+
 interface ListedRun {
   listing: RunListing;
   record: RunRecord | null;
@@ -404,7 +622,7 @@ function renderAnswerForm(runId: string, w: WaitRecord): string {
 <div><button type="submit" class="btn">Send the answer</button></div></form>`;
 }
 
-function renderRun(view: RunView, addresses: string[]): string {
+function renderRun(view: RunView, addresses: string[], sitting = ""): string {
   const { record, waits, steps, moves, calls, storageSteps } = view;
   const runId = record.runId;
   const open = waits.filter((w) => w.state === "open");
@@ -468,7 +686,7 @@ function renderRun(view: RunView, addresses: string[]): string {
     rows ? `<div class="tbl-wrap"><table class="stackable"><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="small muted">${none}</p>`;
   return `<p><a href="${REPLY_CONTROL_PATH}">All runs</a></p>
 <h2>${typeName(record.type)} <span class="small muted mono">${esc(runId)}</span></h2>
-${status}${stuck}${asks}
+${status}${stuck}${asks}${sitting}
 <section class="card"><h2>Record</h2><p class="small">Started on image tag <span class="mono">${esc(record.imageTag)}</span>, prompts <span class="mono">${esc(record.promptVersion ?? "not yet reported")}</span>, at ${when(record.createdAt)}. It resumes on this tag whatever tag new runs start on.</p><p class="small">${storageVersion(storageSteps)}</p>
 <h2>What it waited on</h2>${table(["Tool", "What", "Opened", "Gives up", "State", "Result"], waitRows, "Nothing yet.")}
 <h2>Its steps, each in its own container</h2><p class="small muted">Container start: from the start request to the image's first answer, timed by the Worker. Memory: the instance type the step asked for, at Cloudflare's published size. Cloudflare's container API reports neither to the Worker.</p>${table(["Step", "Image tag", "Prompts", "Started", "Ended", "Container start", "Memory", "Outcome", "Detail"], stepRows, "None yet.")}
@@ -482,8 +700,8 @@ ${status}${stuck}${asks}
 const underWay = (view: RunView): boolean =>
   view.record.state === "running" || (view.record.state === "parked" && view.waits.some((w) => w.state !== "open" && !w.deliveredAt && w.nextDeliveryAt !== null));
 
-async function renderHome(env: ReplyControlEnv, userId: string, notice: string): Promise<string> {
-  const [addresses, listings] = await Promise.all([readAddresses(env.DB, userId), env.CHIEF.getByName(userId).runs(userId)]);
+async function renderHome(env: ReplyControlEnv, userId: string, notice: string, now: Date): Promise<string> {
+  const [addresses, listings, linkedin] = await Promise.all([readAddresses(env.DB, userId), env.CHIEF.getByName(userId).runs(userId), renderLinkedInView(env, userId, "home", now)]);
   const runs: ListedRun[] = await Promise.all(
     listings.slice(0, LISTED_RUNS).map(async (listing) => {
       const stub = runStubFor(env, userId, listing.runId);
@@ -495,8 +713,16 @@ async function renderHome(env: ReplyControlEnv, userId: string, notice: string):
     "Runs",
     `<h2>Runs and replies</h2>
 <p>Start a proof run, answer what it asks, and read its record. Each step of a run runs in its own container, on the image tag the run started on, and nothing runs while it waits.</p>
-${notice}${renderStartForms(addresses)}${renderRunsList(runs, listings.length)}${renderAddresses(addresses)}`,
+${notice}${linkedin}${renderStartForms(addresses)}${renderRunsList(runs, listings.length)}${renderAddresses(addresses)}`,
   );
+}
+
+// A run's LinkedIn sitting section, when the run is a sitting.
+async function renderSittingOf(env: ReplyControlEnv, userId: string, runId: string, now: Date): Promise<string> {
+  const chief = env.CHIEF.getByName(userId);
+  const [state, record] = await Promise.all([chief.linkedin(userId, now), chief.linkedinRecord(userId)]);
+  const sitting = record.sittings.find((s) => s.runId === runId);
+  return sitting ? renderSittingCard(state, sitting, record.events.filter((e) => e.runId === runId), now) : "";
 }
 
 export interface ReplyControlDeps {
@@ -511,15 +737,18 @@ export async function handleReplyControl(request: Request, env: ReplyControlEnv,
   if (request.method === "GET") {
     const runId = url.searchParams.get("run");
     const said = url.searchParams.get("said") ?? "";
-    if (runId === null) return html(await renderHome(env, userId, ""));
+    if (runId === null) return html(await renderHome(env, userId, "", now()));
     try {
       await ownRun(env, userId, runId);
+      const screenshot = url.searchParams.get("screenshot");
+      if (screenshot !== null) return await readScreenshot(env, userId, runId, screenshot);
       const view = await readRunView(env, userId, runId);
       // "Started" and "Answered" say what is under way, and go once it is
       // done; "already" and "ended" stay, since they are about the answer just sent.
       const aboutAnswer = said === "already" || said === "ended";
       const notice = SAID[said] && (aboutAnswer || underWay(view)) ? banner(SAID[said]!, aboutAnswer ? "warn" : "ok") : "";
-      return html(page("Run", `${notice}${renderRun(view, await readAddresses(env.DB, userId))}`, underWay(view)));
+      const [addresses, sitting] = await Promise.all([readAddresses(env.DB, userId), renderSittingOf(env, userId, runId, now())]);
+      return html(page("Run", `${notice}${renderRun(view, addresses, sitting)}`, underWay(view)));
     } catch (error) {
       if (!(error instanceof Refused)) throw error;
       return html(page("Run", `${banner(esc(error.message), "warn", "alert")}<p><a href="${REPLY_CONTROL_PATH}">All runs</a></p>`), 404);
@@ -531,6 +760,22 @@ export async function handleReplyControl(request: Request, env: ReplyControlEnv,
   const form = await request.formData();
   const action = form.get("action");
   const back = (query: string) => new Response(null, { status: 303, headers: { location: `${url.origin}${REPLY_CONTROL_PATH}${query}` } });
+  if (action === "linkedin-switch" || action === "linkedin-solved") {
+    const view = textField(form.get("view"));
+    const where = view === "home" ? "home" : RUN_ID.test(view) ? view : "home";
+    const inPage = request.headers.get("x-in-page") === "1";
+    let notice = "";
+    try {
+      if (where !== "home") await ownRun(env, userId, where);
+      await actOnLinkedIn(env, userId, form, now());
+    } catch (error) {
+      if (!(error instanceof Refused)) throw error;
+      notice = banner(esc(error.message), "warn", "alert");
+    }
+    if (inPage) return html(await renderLinkedInView(env, userId, where, now(), notice), notice ? 400 : 200);
+    if (notice) return html(await renderHome(env, userId, notice, now()), 400);
+    return back(where === "home" ? `#${LINKEDIN_CARD_ID}` : `?run=${encodeURIComponent(where)}`);
+  }
   try {
     if (action === "start") return back(`?run=${encodeURIComponent(await startProof(env, userId, form))}&said=started`);
     if (action === "answer") {
@@ -548,7 +793,7 @@ export async function handleReplyControl(request: Request, env: ReplyControlEnv,
     }
   } catch (error) {
     if (!(error instanceof Refused)) throw error;
-    return html(await renderHome(env, userId, banner(esc(error.message), "warn", "alert")), 400);
+    return html(await renderHome(env, userId, banner(esc(error.message), "warn", "alert"), now()), 400);
   }
   return new Response(null, { status: 400 });
 }

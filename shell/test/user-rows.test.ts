@@ -22,6 +22,7 @@ const APP_WIDE: Record<string, string> = {
   agent_images: "the agent image tags the shell may start, one image for every user (0018)",
   agent_image_releases: "which agent image tag new runs start on, and each release and rollback (0018)",
   agent_image_checks: "the pipelines' live checks of an image tag, run with no user (0018)",
+  linkedin_counts: "the LinkedIn learning record across accounts: counts and kinds only, never a user, by design (T26, 0024)",
 };
 
 // D1's and SQLite's own bookkeeping.
