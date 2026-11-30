@@ -1,6 +1,7 @@
 // The Admin pages the owner moves between, in the order of their tabs:
 // Runs, Users, NodeMaven (AKS-176). Each of those pages shows this one tab
-// line under its title, so any of them is one tap from the others, and
+// line by its title (under it on Runs and Users, in the title row on
+// NodeMaven), so any of them is one tap from the others, and
 // `/chief-of-staff/admin` itself opens the first (index.ts).
 //
 //   adminTabs(path) -> HTML   the tab line, the page at `path` marked current
