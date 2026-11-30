@@ -28,6 +28,14 @@ beforeEach(() => addUser(USER));
 const posts = (fake: ReturnType<typeof fakeContainer>) => fake.calls.filter((c) => c[0] === "post").map((c) => c[3] as Record<string, unknown>);
 const starts = (fake: ReturnType<typeof fakeContainer>) => fake.calls.filter((c) => c[0] === "start").map((c) => (c[1] as { image: string }).image);
 
+// A run's storage as a Worker before storage step 6 left it: without the
+// steps' versions and meter rows, the run's site, or the remote-view links.
+const undoStep6 = (sql: SqlStorage): void => {
+  for (const column of ["seam", "adk", "chrome", "container_run", "container_closed"]) sql.exec(`ALTER TABLE run_steps DROP COLUMN ${column}`);
+  sql.exec("ALTER TABLE run DROP COLUMN site");
+  sql.exec("DROP TABLE view_links");
+};
+
 // An agent that asks the owner on its start (opening the record as the
 // image's tool does) and finishes with whatever its resume delivers.
 const asksThenFinishes = (callId = "adk-call-1"): Agent => async (body, run) => {
@@ -159,10 +167,12 @@ describe("a run that waits", () => {
     await begin();
     await parked(before);
     // Its storage as a Worker of step 3 left it: without step 4's three
-    // columns or its row, nor step 5's (which only widens run's states).
-    expect(RUN_STEPS).toHaveLength(5);
+    // columns or its row, nor step 5's (which only widens run's states), nor
+    // step 6's.
+    expect(RUN_STEPS).toHaveLength(6);
     expect(RUN_STEPS[3]!.name).toBe("step container size and start time");
     await runInDurableObject(before, (_run, state) => {
+      undoStep6(state.storage.sql);
       state.storage.sql.exec("ALTER TABLE run_steps DROP COLUMN refusal");
       state.storage.sql.exec("ALTER TABLE run_steps DROP COLUMN ready_ms");
       state.storage.sql.exec("ALTER TABLE run_steps DROP COLUMN size");
@@ -170,10 +180,10 @@ describe("a run that waits", () => {
     });
     expect(await refusal(before.evict())).toContain("wake this object again");
 
-    // A new instance applies steps 4 and 5 before anything reaches it; its
+    // A new instance applies steps 4 to 6 before anything reaches it; its
     // container is attached again, as Cloudflare attaches it to every instance.
     const stub = env.RUN.getByName(runObjectName(USER, runId));
-    expect(await stub.wakeUpgrade()).toEqual({ from: 3, to: 5 });
+    expect(await stub.wakeUpgrade()).toEqual({ from: 3, to: 6 });
     await runInDurableObject(stub, (_run, state) => {
       Object.defineProperty(state, "container", { value: fake.container, configurable: true });
     });
@@ -183,10 +193,11 @@ describe("a run that waits", () => {
     expect((await stub.answer("adk-call-1", { status: "answered", answer: "one month" }, "reply")).changed).toBe(true);
     const { record, steps } = await finished(stub);
     expect(record).toMatchObject({ state: "finished", imageTag: TAG });
-    // The step taken before the upgrade has no figures; the one after has both.
-    expect(steps.map((s) => [s.kind, s.outcome, s.size, typeof s.readyMs])).toEqual([
-      ["start", "waiting", null, "object"],
-      ["resume", "finished", "basic", "number"],
+    // The step taken before the upgrade has no figures; the one after has
+    // them, and the versions it met.
+    expect(steps.map((s) => [s.kind, s.outcome, s.size, typeof s.readyMs, s.seam, s.adk, s.chrome])).toEqual([
+      ["start", "waiting", null, "object", null, null, null],
+      ["resume", "finished", "basic", "number", 1, "2.15.0", null],
     ]);
     expect(steps[1]).toMatchObject({ callId: "adk-call-1", detail: "one month" });
     expect(starts(fake)).toEqual([IMAGE_MAP[TAG], IMAGE_MAP[TAG]]);
@@ -210,21 +221,22 @@ describe("a run that waits", () => {
         state TEXT NOT NULL CHECK (state IN ('running', 'parked', 'finished')), image_tag TEXT NOT NULL, prompt_version TEXT,
         created_at TEXT NOT NULL, updated_at TEXT NOT NULL, start_text TEXT, mail TEXT, wait_timeout_seconds INTEGER,
         browser INTEGER NOT NULL DEFAULT 0 CHECK (browser IN (0, 1)))`);
+      undoStep6(sql);
       sql.exec(`INSERT INTO run_step4 (${columns}) SELECT ${columns} FROM run`);
       sql.exec("DROP TABLE run");
       sql.exec("ALTER TABLE run_step4 RENAME TO run");
-      sql.exec("DELETE FROM _sql_schema_migrations WHERE step = 5");
+      sql.exec("DELETE FROM _sql_schema_migrations WHERE step >= 5");
       expect(() => sql.exec("UPDATE run SET state = 'failed'")).toThrow(/CHECK constraint/);
     });
     expect(await refusal(before.evict())).toContain("wake this object again");
 
     const stub = env.RUN.getByName(runObjectName(USER, runId));
-    expect(await stub.wakeUpgrade()).toEqual({ from: 4, to: 5 });
+    expect(await stub.wakeUpgrade()).toEqual({ from: 4, to: 6 });
     await runInDurableObject(stub, (_run, state) => {
       Object.defineProperty(state, "container", { value: fake.container, configurable: true });
     });
     expect(await stub.record()).toEqual(record);
-    expect((await stub.storageSteps()).map((s) => s.name).at(-1)).toBe("failed run state");
+    expect((await stub.storageSteps()).map((s) => s.name).slice(-2)).toEqual(["failed run state", "step versions, the run's site and remote-view links"]);
 
     await stub.answer("adk-call-1", { status: "answered", answer: "one month" }, "reply");
     const { record: ended_, steps } = await failed(stub);
@@ -325,7 +337,7 @@ describe("a delivery that fails", () => {
     await stub.answer("adk-r", { status: "answered", answer: "one month" }, "reply");
     await settle(stub, (r, s) => r.state === "parked" && s.length === 2);
     const [wait] = await stub.waits();
-    expect(wait).toMatchObject({ failedDeliveries: 1, lastError: "Error: agent_error: the container tripped", deliveredAt: null });
+    expect(wait).toMatchObject({ failedDeliveries: 1, lastError: "agent_error: the container tripped", deliveredAt: null });
     expect(Date.parse(wait!.nextDeliveryAt!) - Date.now()).toBeGreaterThan(50_000);
     expect(fake.isRunning()).toBe(false);
     await fireAlarm(stub, "UPDATE waits SET next_delivery_at = '2026-01-01T00:00:00.000Z'");

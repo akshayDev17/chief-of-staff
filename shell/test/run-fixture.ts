@@ -17,7 +17,7 @@ export type Agent = (body: Record<string, unknown>, run: Run, path: string) => u
 // The image's reply fields every reply carries.
 export const said = { seam: 1, prompts: "prompts-v1" };
 
-export async function runWith(agent: Agent, start: Partial<RunStart> = {}, opts: { userId?: string; runId?: string; tag?: string; container?: { infoTag?: string; notReadyFor?: number } } = {}) {
+export async function runWith(agent: Agent, start: Partial<RunStart> = {}, opts: { userId?: string; runId?: string; tag?: string; container?: Parameters<typeof fakeContainer>[2] } = {}) {
   const userId = opts.userId ?? USER;
   const tag = opts.tag ?? start.imageTag ?? TAG;
   const runId = opts.runId ?? crypto.randomUUID();
@@ -66,6 +66,11 @@ export const openWaitIn = (run: Run, wait: { callId: string; invocationId?: stri
   call(run, "POST", "/v1/waits", { invocationId: "e-1", ...wait });
 
 export const pollWaitIn = (run: Run, callId: string, waitSeconds = 0) => call(run, "GET", `/v1/waits/${encodeURIComponent(callId)}?waitSeconds=${waitSeconds}`);
+
+// Seam 2's step routes (src/objects/steps.ts), as the image sends them.
+export const holdIn = (run: Run, step: number, waitSeconds = 0) => call(run, "GET", `/v1/steps/${step}/hold?waitSeconds=${waitSeconds}`);
+export const replyIn = (run: Run, step: number, reply: unknown) => call(run, "POST", `/v1/steps/${step}/reply`, reply);
+export const settingsIn = (run: Run, waitSeconds = 0) => call(run, "GET", `/v1/browser/settings?waitSeconds=${waitSeconds}`);
 
 export const effectIn = (run: Run, key: string, outcome?: unknown) =>
   outcome === undefined ? call(run, "POST", `/v1/effects/${encodeURIComponent(key)}`) : call(run, "PUT", `/v1/effects/${encodeURIComponent(key)}`, { outcome });

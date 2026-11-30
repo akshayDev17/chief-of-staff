@@ -4,7 +4,7 @@
 // run started after it. A parked run never comes here: it resumes on the tag
 // its record holds (src/objects/run.ts).
 //
-//   startAgentRun(env, { userId, type, text, mail?, waitTimeoutSeconds? }) -> RunRecord
+//   startAgentRun(env, { userId, type, text, mail?, waitTimeoutSeconds?, browser?, site? }) -> RunRecord
 //
 // The user's Chief names the run and records it, with the tag and its first
 // message, in its own Run object (src/objects/chief.ts); that object's alarm
@@ -35,6 +35,9 @@ export interface AgentRunStart {
   text: string;
   mail?: MailExpect;
   waitTimeoutSeconds?: number;
+  // A run with Chrome (src/objects/run.ts RunStart).
+  browser?: boolean;
+  site?: string;
 }
 
 export async function startAgentRun(env: StartRunEnv, input: AgentRunStart): Promise<RunRecord> {

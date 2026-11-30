@@ -16,16 +16,22 @@
 // the run ends because a step failed (isOver: either ends it). Each change is a
 // row in `run_moves` with its time, and each step in a container a row in
 // `run_steps`, with the tag it ran on, its container's instance type and
-// start time, and how it ended.
+// start time, the seam, ADK and Chrome versions the image reported on
+// /v1/info (so a resumed run shows it met the same ADK and session format),
+// and how it ended.
 //
-// A browser run (T27) keeps its page across a cold resume: before its
-// container stops on a waiting call, the run has the container save its
-// browser state through files.cos, and every resume step has the new
-// container restore it first, before the step is sent (src/agent/
-// container.ts). Reopening the form and refilling it from the saved answers
-// are the agent's, with Chrome (T27, M12, M13).
+// A browser run (T27) drives Chrome: its containers start at standard-1, a
+// run without one at basic (src/agent/container.ts sizeFor). Each step's
+// meter row names its size and the run's site. It keeps its page across a
+// cold resume: before its container stops on a waiting call, its browser
+// state is saved through files.cos (by the image itself from seam 2, which
+// knows when it is about to wait), and every resume step has the new
+// container restore it first, before the step is sent. Reopening the form
+// and refilling it from the saved answers are the agent's (M12, M13). While
+// a browser run has a step in its container, its user can watch and drive
+// its Chrome through the remote view (view.ts; src/objects/remote-view.ts).
 //
-// Every step runs from the object's alarm, so nothing waits on a caller:
+// Every step starts from the object's alarm, so nothing waits on a caller:
 //   - the start: `begin` with the run's first message queues it;
 //   - a timeout: an open waiting record past its time closes with the
 //     timeout's result (waits.ts WAIT_POLICIES: the defined next step);
@@ -33,10 +39,16 @@
 //     response of the call it closes, in a new container on the run's own tag.
 // A reply (`answer`) or a matching mail (the user's Chief, handMail) closes a
 // record; a second one finds it closed and changes nothing. A record still
-// open when the run finishes is closed then, ended. A step's time is
-// bounded by the alarm's: Cloudflare gives an alarm handler 15 minutes of
-// wall time, and the longest step, a start that holds its container open for
-// an answer (L17, 10 minutes), fits inside it.
+// open when the run finishes is closed then, ended.
+//
+// How long a step may take. Cloudflare gives an alarm handler 15 minutes of
+// wall time. A seam 1 image answers /v1/run when its step ends, so its step
+// is bounded by the alarm call that sent it. From seam 2 the alarm only
+// starts the step: the image accepts it at once, holds it open on
+// sessions.cos while it runs, and sends its reply there (steps.ts), which
+// `stepReplied` records as a seam 1 answer is recorded. Its container is
+// stopped by the next alarm. A browser step, its sign-in hold included, can
+// then last up to LONGEST_STEP_SECONDS.
 //
 // A step that fails: a start ends the run (failed), since
 // what it did is unknown; a delivery leaves the run parked and tries again
@@ -45,16 +57,17 @@
 // saved is blocked by the user's settings (models.cos models_blocked;
 // models/tasks.ts readBlockedNotice) is not tried again by itself: it waits
 // for Deliver again once the user chooses another model. The container is stopped when every step ends, whatever
-// happened. A step whose instance ended during it (the alarm's wall time ran
-// out, or the instance was evicted) is found still open by the next alarm
-// and counted as failed the same way: a lost delivery is a failed delivery,
-// whatever state its run was left in.
+// happened. A step found still open by the next alarm whose instance ended
+// during it (a seam 1 step: the alarm's wall time ran out, or the instance
+// was evicted), or whose container stopped or which ran past
+// LONGEST_STEP_SECONDS (a seam 2 step), is counted as failed the same way:
+// a lost delivery is a failed delivery, whatever state its run was left in.
 
 import { DurableObject } from "cloudflare:workers";
-import { agentImage, checkAgentImage, NO_BROWSER_SIZE, restoreBrowserState, saveBrowserState, sendStep, startAgent, stopAgent, type AgentStarted, type ImageCheck } from "../agent/container";
+import { agentImage, checkAgentImage, forwardView, NO_BROWSER_SIZE, restoreBrowserState, saveBrowserState, sendStep, sizeFor, startAgent, stopAgent, type AgentStarted, type ImageCheck } from "../agent/container";
 import { MODELS_BLOCKED, readFileStore } from "../agent/cos";
 import { cosFetchers } from "../agent/names";
-import type { RunReply, RunStep, WaitingCall } from "../agent/seam";
+import { acceptsSeam, decodeRunReply, SeamMismatch, stepRepliesLater, type RunReply, type RunStep, type SeamVersion, type WaitingCall } from "../agent/seam";
 import { browserStateKey, deleteUserFile, putUserFile, userFileKey } from "../files";
 import type { Refusable } from "./chief";
 import { handleLinkedInRequest, imageType, isLinkedInPath, LinkedInRefusal } from "./linkedin";
@@ -63,7 +76,9 @@ import { readBlockedNotice } from "../models/tasks";
 import { recordContainerStart, recordContainerStop, type OpenContainerRun, type StrandedEnd } from "../meter/container-runs";
 import type { Chief } from "./chief";
 import { handleSessionRequest } from "./sessions";
+import { handleStepRequest, isStepPath, LONGEST_STEP_SECONDS, readBrowserSettings, SETTINGS_HOLD_SECONDS, type BrowserSettings } from "./steps";
 import { appliedSteps, upgradeStorage, wakeStorage, type AppliedStep, type StorageStep, type StorageUpgrade } from "./storage";
+import { createViewTables, mintViewLink, openViewLink, spendViewKey, type ViewRefusal } from "./view";
 import {
   claimEffect,
   closeWait,
@@ -114,9 +129,13 @@ export interface RunStart {
   // A timeout for the run's waits shorter than their own (the reply
   // control's short-timeout proof, M3 step 6).
   waitTimeoutSeconds?: number;
-  // The run drives a browser: its state is saved before its container stops
-  // to wait, and restored on every cold resume.
+  // The run drives a browser: its containers start at standard-1, its state
+  // is saved before its container stops to wait and restored on every cold
+  // resume, and its user can open the remote view while a step runs.
   browser?: boolean;
+  // The site's main domain the run works on (e.g. linkedin.com), which each
+  // of its containers' meter rows names; none by default.
+  site?: string;
 }
 
 export interface RunRecord {
@@ -129,6 +148,7 @@ export interface RunRecord {
   mail: MailExpect | null;
   waitTimeoutSeconds: number | null;
   browser: boolean;
+  site: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -163,12 +183,21 @@ export interface RunStepRecord {
   // Why the image was refused after it answered (readyMs is then set): the
   // wrong tag, or an info the Worker could not read. Null otherwise.
   refusal: string | null;
+  // The versions the step met, as its image reported them on /v1/info: the
+  // seam it spoke, its ADK, and its Chrome (null for a seam 1 image, which
+  // names none). Null until the image answers, and for a step recorded
+  // before the run kept them.
+  seam: number | null;
+  adk: string | null;
+  chrome: string | null;
 }
 
 // User ids are the users table's UUIDs (and the storage check's own ids,
 // storage-check.ts); run ids are UUIDs. Neither holds a "/", so a name is
 // read back one way only.
 const ID = /^[A-Za-z0-9-]{1,80}$/;
+// A site's main domain, as model_calls and container_runs name it.
+const SITE = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 
 export const runObjectName = (userId: string, runId: string): string => {
   if (!ID.test(userId) || !ID.test(runId)) throw new Error("a run's user id and run id are letters, digits and dashes");
@@ -287,6 +316,23 @@ export const RUN_STEPS: readonly StorageStep[] = [
       sql.exec("ALTER TABLE run_widened RENAME TO run");
     },
   },
+  {
+    name: "step versions, the run's site and remote-view links",
+    apply(sql) {
+      // The versions each step met (T27): the seam, ADK and Chrome versions
+      // its image reported on /v1/info.
+      sql.exec("ALTER TABLE run_steps ADD COLUMN seam INTEGER");
+      sql.exec("ALTER TABLE run_steps ADD COLUMN adk TEXT");
+      sql.exec("ALTER TABLE run_steps ADD COLUMN chrome TEXT");
+      // The step's meter row (container_runs.id), and whether it is closed:
+      // a seam 2 step's container outlives the alarm call that started it,
+      // so the row is closed by a later call.
+      sql.exec("ALTER TABLE run_steps ADD COLUMN container_run INTEGER");
+      sql.exec("ALTER TABLE run_steps ADD COLUMN container_closed INTEGER NOT NULL DEFAULT 0 CHECK (container_closed IN (0, 1))");
+      sql.exec("ALTER TABLE run ADD COLUMN site TEXT NOT NULL DEFAULT 'none'");
+      createViewTables(sql);
+    },
+  },
 ];
 
 const MOVES: Record<RunState, readonly RunState[]> = { running: ["parked", "finished", "failed"], parked: ["running"], finished: [], failed: [] };
@@ -304,6 +350,7 @@ type RunRow = {
   mail: string | null;
   wait_timeout_seconds: number | null;
   browser: number;
+  site: string;
 };
 
 const toRecord = (r: RunRow): RunRecord => ({
@@ -316,6 +363,7 @@ const toRecord = (r: RunRow): RunRecord => ({
   mail: r.mail ? (JSON.parse(r.mail) as MailExpect) : null,
   waitTimeoutSeconds: r.wait_timeout_seconds,
   browser: r.browser === 1,
+  site: r.site,
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
@@ -356,6 +404,9 @@ const unwrap = <T>(answer: Refusable<T>): T => {
 // A wait's shortest timeout: long enough for a reply control's test.
 export const MIN_WAIT_TIMEOUT_SECONDS = 60;
 
+// The path the remote view's WebSocket reaches the object's `fetch` by.
+export const VIEW_SOCKET_PATH = "/view/socket";
+
 // What `answer` did: closed the record with this result, or found it
 // already closed and changed nothing.
 export interface Answered {
@@ -374,12 +425,36 @@ export function stepFailure(words: string): string {
   return notice ? `${MODELS_BLOCKED}: ${notice.text}.` : words;
 }
 
+// A held request's sleep: until `ms` pass or `wake(sleepers, key)` is called.
+function sleepOn(sleepers: Map<string, Set<() => void>>, key: string, ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      sleepers.get(key)?.delete(done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    const set = sleepers.get(key) ?? new Set();
+    set.add(done);
+    sleepers.set(key, set);
+  });
+}
+
+function wake(sleepers: Map<string, Set<() => void>>, key: string): void {
+  for (const done of [...(sleepers.get(key) ?? [])]) done();
+}
+
 export class Run extends DurableObject<RunEnv> {
   private readonly woke: Promise<StorageUpgrade>;
-  // A step is in its container: a second one is never run beside it.
+  // This instance is starting a step, or taking one's reply: a second one is
+  // never run beside it. (A seam 2 step running in its container is its open
+  // row in run_steps, which outlives this instance.)
   private stepping = false;
   // The container's long polls of a held record, each woken when it closes.
   private readonly pollers = new Map<string, Set<() => void>>();
+  // The container's holds of its running step (by step), and its waits for
+  // the user's browser settings ("settings"), each woken when it changes.
+  private readonly holders = new Map<string, Set<() => void>>();
 
   constructor(ctx: DurableObjectState, env: RunEnv) {
     super(ctx, env);
@@ -428,6 +503,9 @@ export class Run extends DurableObject<RunEnv> {
         size: string | null;
         ready_ms: number | null;
         refusal: string | null;
+        seam: number | null;
+        adk: string | null;
+        chrome: string | null;
       }>("SELECT * FROM run_steps ORDER BY seq")
       .toArray()
       .map((s) => ({
@@ -442,6 +520,9 @@ export class Run extends DurableObject<RunEnv> {
         size: s.size,
         readyMs: s.ready_ms,
         refusal: s.refusal,
+        seam: s.seam,
+        adk: s.adk,
+        chrome: s.chrome,
       }));
   }
 
@@ -473,6 +554,8 @@ export class Run extends DurableObject<RunEnv> {
       throw new Error(`a run's wait timeout is a whole number of seconds from ${MIN_WAIT_TIMEOUT_SECONDS} to ${LONGEST_WAIT_SECONDS}`);
     }
     const browser = start.browser === true ? 1 : 0;
+    const site = start.site ?? "none";
+    if (site !== "none" && !SITE.test(site)) throw new Error("a run's site is its main domain, e.g. linkedin.com");
     const existing = this.row();
     if (existing) {
       if (
@@ -483,7 +566,8 @@ export class Run extends DurableObject<RunEnv> {
         existing.start_text !== (start.text ?? null) ||
         existing.mail !== (mail ? JSON.stringify(mail) : null) ||
         existing.wait_timeout_seconds !== (timeout ?? null) ||
-        existing.browser !== browser
+        existing.browser !== browser ||
+        existing.site !== site
       ) {
         throw new Error(`this Run object holds run ${existing.run_id} of user ${existing.user_id}, type ${existing.type}, image ${existing.image_tag}`);
       }
@@ -497,7 +581,7 @@ export class Run extends DurableObject<RunEnv> {
       .run();
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec(
-        "INSERT INTO run (only, run_id, user_id, type, state, image_tag, prompt_version, created_at, updated_at, start_text, mail, wait_timeout_seconds, browser) VALUES (1, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO run (only, run_id, user_id, type, state, image_tag, prompt_version, created_at, updated_at, start_text, mail, wait_timeout_seconds, browser, site) VALUES (1, ?, ?, ?, 'running', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         start.runId,
         start.userId,
         start.type,
@@ -509,6 +593,7 @@ export class Run extends DurableObject<RunEnv> {
         mail ? JSON.stringify(mail) : null,
         timeout ?? null,
         browser,
+        site,
       );
       this.ctx.storage.sql.exec("INSERT INTO run_moves (at, from_state, to_state) VALUES (?, NULL, 'running')", when);
     });
@@ -583,7 +668,9 @@ export class Run extends DurableObject<RunEnv> {
       // The Chief frees a slot whose run has ended when the next sitting asks.
       console.error(`run ${record.runId}: ${to}, but the user's Chief was not told its sitting ended: ${describeError(error)}`);
     }
-    await this.ctx.storage.deleteAlarm();
+    this.wakeAll();
+    // None, unless a seam 2 step's container is still to be stopped.
+    await this.scheduleNext();
     return record;
   }
 
@@ -653,22 +740,59 @@ export class Run extends DurableObject<RunEnv> {
       if (now >= holdEnds) return { closed: false, holding: false };
       const until = Math.min(deadline, holdEnds);
       if (now >= until) return { closed: false, holding: true };
-      await new Promise<void>((resolve) => {
-        const wake = () => {
-          clearTimeout(timer);
-          this.pollers.get(callId)?.delete(wake);
-          resolve();
-        };
-        const timer = setTimeout(wake, until - now);
-        const set = this.pollers.get(callId) ?? new Set();
-        set.add(wake);
-        this.pollers.set(callId, set);
-      });
+      await sleepOn(this.pollers, callId, until - now);
     }
   }
 
   private wakePollers(callId: string): void {
-    for (const wake of [...(this.pollers.get(callId) ?? [])]) wake();
+    wake(this.pollers, callId);
+  }
+
+  // Every held request: a step that ended, or the run's end.
+  private wakeAll(): void {
+    for (const key of [...this.holders.keys()]) wake(this.holders, key);
+  }
+
+  private readStep(seq: number): { seq: number; kind: "start" | "resume"; call_id: string | null; started_at: string; ended_at: string | null; seam: number | null } | undefined {
+    return this.ctx.storage.sql
+      .exec<{ seq: number; kind: "start" | "resume"; call_id: string | null; started_at: string; ended_at: string | null; seam: number | null }>(
+        "SELECT seq, kind, call_id, started_at, ended_at, seam FROM run_steps WHERE seq = ?",
+        seq,
+      )
+      .toArray()[0];
+  }
+
+  private openStep() {
+    const seq = this.ctx.storage.sql.exec<{ seq: number }>("SELECT seq FROM run_steps WHERE ended_at IS NULL ORDER BY seq DESC LIMIT 1").toArray()[0]?.seq;
+    return seq === undefined ? undefined : this.readStep(seq);
+  }
+
+  // The container's hold of its running step (steps.ts): answered when the
+  // step ends, or after `waitSeconds`, with whether it is still open.
+  async holdStep(seq: number, waitSeconds: number): Promise<{ open: boolean }> {
+    const step = this.readStep(seq);
+    if (!step) throw new Refusal(404, `no step ${seq}`);
+    if (step.ended_at === null && waitSeconds > 0) await sleepOn(this.holders, `step ${seq}`, waitSeconds * 1000);
+    return { open: this.readStep(seq)?.ended_at === null };
+  }
+
+  // The user's browser locale and time zone, for the step's Chrome (steps.ts).
+  // Until the user first opens the remote view there are none: the request
+  // is held, while the step is younger than SETTINGS_HOLD_SECONDS.
+  async browserSettingsFor(waitSeconds: number): Promise<{ settings: BrowserSettings | null; holding: boolean }> {
+    const row = this.held();
+    const deadline = Date.now() + waitSeconds * 1000;
+    for (;;) {
+      const kept = await this.chief().browserSettings(row.user_id);
+      if (kept) return { settings: { locale: kept.locale, timeZone: kept.timeZone }, holding: false };
+      const step = this.openStep();
+      const holdEnds = step && !isOver(this.held().state) ? Date.parse(step.started_at) + SETTINGS_HOLD_SECONDS * 1000 : 0;
+      const now = Date.now();
+      if (now >= holdEnds) return { settings: null, holding: false };
+      const until = Math.min(deadline, holdEnds);
+      if (now >= until) return { settings: null, holding: true };
+      await sleepOn(this.holders, "settings", until - now);
+    }
   }
 
   // Closes the call's record with its result: the user's reply (the reply
@@ -715,6 +839,13 @@ export class Run extends DurableObject<RunEnv> {
         event: async (report, screenshot) => unwrap(await chief.linkedinEvent(row.user_id, row.run_id, report, await this.keepScreenshot(screenshot))),
       });
     }
+    if (isStepPath(path)) {
+      return handleStepRequest(request, {
+        hold: (step, seconds) => this.holdStep(step, seconds),
+        reply: (step, body) => this.stepReplied(step, body),
+        settings: (seconds) => this.browserSettingsFor(seconds),
+      });
+    }
     if (!isWaitPath(path)) return handleSessionRequest(this.ctx.storage, row.user_id, request);
     return handleWaitRequest(request, {
       open: (input) => this.openWaitFor(input),
@@ -746,34 +877,47 @@ export class Run extends DurableObject<RunEnv> {
     return this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM run_steps WHERE kind = 'start'").toArray()[0]!.n > 0;
   }
 
-  // Sets the alarm for the next thing due: a queued start, a timeout, or a
-  // delivery; none for a run that is over.
+  // A seam 2 step's container whose step has ended, still to be stopped and
+  // its meter row closed (stopEndedContainer).
+  private containerToStop(): boolean {
+    if (this.openStep()) return false;
+    const unclosed = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM run_steps WHERE container_run IS NOT NULL AND container_closed = 0").toArray()[0]!.n;
+    return unclosed > 0 || this.ctx.container?.running === true;
+  }
+
+  // Sets the alarm for the next thing due: a queued start, a timeout, a
+  // delivery, a running seam 2 step's longest time, or the stop of a container
+  // whose step has ended; for a run that is over, only that stop.
   private async scheduleNext(): Promise<void> {
     const row = this.row();
-    if (!row || isOver(row.state)) {
-      await this.ctx.storage.deleteAlarm();
-      return;
-    }
     const times: number[] = [];
-    if (row.state === "running" && row.start_text !== null && !this.hasStarted()) times.push(Date.now());
-    const waits = nextWaitTime(this.ctx.storage.sql, row.state === "parked");
-    if (waits !== undefined) times.push(waits);
+    if (row && this.containerToStop()) times.push(Date.now());
+    if (row && !isOver(row.state)) {
+      if (row.state === "running" && row.start_text !== null && !this.hasStarted()) times.push(Date.now());
+      const waits = nextWaitTime(this.ctx.storage.sql, row.state === "parked");
+      if (waits !== undefined) times.push(waits);
+      const open = this.openStep();
+      if (open?.seam != null && stepRepliesLater(open.seam as SeamVersion)) times.push(Date.parse(open.started_at) + LONGEST_STEP_SECONDS * 1000);
+    }
     if (times.length) await this.ctx.storage.setAlarm(Math.max(Date.now(), Math.min(...times)));
     else await this.ctx.storage.deleteAlarm();
   }
 
-  // Whatever is due: timeouts first, then the queued start or one delivery.
+  // Whatever is due: a container to stop, then timeouts, then the queued
+  // start or one delivery, unless a step is still running in its container.
   // Every error is caught here and the next alarm set, so Cloudflare's own
   // retries (at most six) are never what keeps a run going.
   override async alarm(): Promise<void> {
-    // Alarms of one object never overlap, and only the alarm takes a step,
-    // so this is a guard, not a path: try again shortly.
+    // Alarms of one object never overlap, but a step's reply can be taken
+    // while one runs: try again shortly.
     if (this.stepping) {
       await this.ctx.storage.setAlarm(Date.now() + 30_000);
       return;
     }
     try {
-      if (!this.row() || isOver(this.row()!.state)) return;
+      if (!this.row()) return;
+      await this.stopEndedContainer();
+      if (isOver(this.row()!.state)) return;
       await this.recoverLostStep();
       const row = this.row();
       if (!row || isOver(row.state)) return;
@@ -781,6 +925,7 @@ export class Run extends DurableObject<RunEnv> {
       for (const wait of dueTimeouts(this.ctx.storage.sql, now)) {
         if (closeWait(this.ctx.storage.sql, wait.callId, timedOutResult(wait, now), "timeout", now)) await this.unlist(wait.callId);
       }
+      if (this.openStep()) return;
       if (row.state === "running" && row.start_text !== null && !this.hasStarted()) {
         await this.takeStart(row.start_text);
       } else if (row.state === "parked") {
@@ -794,19 +939,41 @@ export class Run extends DurableObject<RunEnv> {
     }
   }
 
-  // A step this instance is not taking, still open: the instance that took
-  // it ended during it (its alarm's wall time ran out, or it was evicted),
-  // so its container is gone too. A lost start ends the run, as a failed one
-  // does; a lost delivery is counted failed and tried again, its run parked
-  // if it had moved to running.
+  // A seam 2 step has ended (its reply was taken, or it was lost): its
+  // container is stopped and its meter row closed. A failed close is left to
+  // the every-minute sweep, as a seam 1 step's is.
+  private async stopEndedContainer(): Promise<void> {
+    if (this.openStep()) return;
+    await stopAgent(this.ctx);
+    const row = this.held();
+    for (const { seq, container_run } of this.ctx.storage.sql
+      .exec<{ seq: number; container_run: number }>("SELECT seq, container_run FROM run_steps WHERE container_run IS NOT NULL AND container_closed = 0")
+      .toArray()) {
+      await this.closeContainerRun({ id: container_run, userId: row.user_id, runId: row.run_id });
+      this.ctx.storage.sql.exec("UPDATE run_steps SET container_closed = 1 WHERE seq = ?", seq);
+    }
+  }
+
+  // A step this instance is not taking, still open, is lost when it cannot
+  // still be running: a seam 1 step whose instance ended during it (its
+  // alarm's wall time ran out, or it was evicted), which took its container
+  // with it; a seam 2 step whose container has stopped, or which ran past
+  // LONGEST_STEP_SECONDS (its container is stopped now). A lost start ends
+  // the run, as a failed one does; a lost delivery is counted failed and
+  // tried again, its run parked if it had moved to running.
   private async recoverLostStep(): Promise<void> {
-    const lost = this.ctx.storage.sql
-      .exec<{ seq: number; kind: "start" | "resume"; call_id: string | null }>("SELECT seq, kind, call_id FROM run_steps WHERE ended_at IS NULL ORDER BY seq DESC LIMIT 1")
-      .toArray()[0];
+    const lost = this.openStep();
     if (!lost || this.stepping) return;
-    const why = "the step was lost: the object's instance ended during it";
+    let why = "the step was lost: the object's instance ended during it";
+    if (lost.seam !== null && acceptsSeam(lost.seam) && stepRepliesLater(lost.seam)) {
+      const pastLongest = Date.now() >= Date.parse(lost.started_at) + LONGEST_STEP_SECONDS * 1000;
+      if (this.ctx.container?.running && !pastLongest) return;
+      why = pastLongest ? `the step ran past ${LONGEST_STEP_SECONDS / 60} minutes, so it was stopped` : "the step was lost: its container stopped during it";
+    }
     this.endStep(lost.seq, "failed", why, null);
+    wake(this.holders, `step ${lost.seq}`);
     if (lost.kind === "resume" && lost.call_id) markDeliveryFailed(this.ctx.storage.sql, lost.call_id, why, new Date());
+    await this.stopEndedContainer();
     if (this.held().state !== "running") return;
     if (lost.kind === "start") {
       await this.fail();
@@ -825,33 +992,39 @@ export class Run extends DurableObject<RunEnv> {
     this.ctx.storage.sql.exec("UPDATE run_steps SET ended_at = ?, outcome = ?, detail = ?, prompts = COALESCE(?, prompts) WHERE seq = ?", at.toISOString(), outcome, detail, prompts, seq);
   }
 
-  // One step in a container on the run's own tag: start it, record the
-  // label the image reports, restore a browser run's state on a resume, run
-  // `before` (a resume moves the run to running), send the step, save a
-  // browser run's state when it stops to wait, stop the container whatever
-  // happened. A restore that fails fails the step; a save that fails leaves
-  // the state saved before, and the run parks.
+  // One step in a container on the run's own tag: start it at the run's
+  // size, record the versions the image reports, restore a browser run's
+  // state on a resume, run `before` (a resume moves the run to running), and
+  // send the step. A seam 1 image answers with the step's reply: a browser
+  // run's state is saved when it stops to wait, and the container is stopped
+  // whatever happened. A seam 2 image accepts the step and runs it on: its
+  // container keeps running, and its reply comes later (`stepReplied`). A
+  // restore that fails fails the step; a save that fails leaves the state
+  // saved before, and the run parks.
   //
   // The owner-cost meter (T23) counts the container's time from a
-  // container_runs row written just before it starts and closed just after
-  // it stops. A tag the image map lacks is refused before that row; a row
-  // that cannot be written refuses the step before the container starts, so
-  // no container runs unmetered. A row that cannot be closed is left to the
-  // every-minute sweep (endStrandedContainerRun).
+  // container_runs row written just before it starts, with its size and the
+  // run's site, and closed just after it stops: here, or for a seam 2 step by
+  // the alarm after its reply (stopEndedContainer). A tag the image map lacks
+  // is refused before that row; a row that cannot be written refuses the step
+  // before the container starts, so no container runs unmetered. A row that
+  // cannot be closed is left to the every-minute sweep
+  // (endStrandedContainerRun).
   //
-  // Step `seq` records the instance type its container starts as, just
-  // before the start, how long the container took to answer once it has, and
-  // why an image that answered was then refused (the run's page,
-  // reply-control.ts).
-  private async inContainer(seq: number, step: RunStep, before: () => void): Promise<{ started: AgentStarted; reply: RunReply }> {
+  // Step `seq` records the instance type its container starts as and its
+  // meter row, just before the start; how long the container took to answer
+  // once it has; why an image that answered was then refused; and the seam,
+  // ADK and Chrome versions it reported (the run's page, reply-control.ts).
+  private async inContainer(seq: number, step: RunStep, before: () => void): Promise<{ started: AgentStarted; reply?: RunReply }> {
     const row = this.held();
     const props = { run: row.run_id, user: row.user_id, object: this.ctx.id.toString() };
-    const size = NO_BROWSER_SIZE;
+    const size = sizeFor(row.browser === 1);
     agentImage(this.ctx, row.image_tag);
-    const metered: OpenContainerRun = { id: await recordContainerStart(this.env.DB, { userId: row.user_id, runId: row.run_id, size }, new Date()), userId: row.user_id, runId: row.run_id };
+    const sql = this.ctx.storage.sql;
+    const metered: OpenContainerRun = { id: await recordContainerStart(this.env.DB, { userId: row.user_id, runId: row.run_id, size, site: row.site }, new Date()), userId: row.user_id, runId: row.run_id };
+    let runsOn = false;
     try {
-      this.ctx.storage.sql.exec("UPDATE run_steps SET size = ? WHERE seq = ?", size, seq);
-      const sql = this.ctx.storage.sql;
+      sql.exec("UPDATE run_steps SET size = ?, container_run = ? WHERE seq = ?", size, metered.id, seq);
       const started = await startAgent(
         this.ctx,
         { tag: row.image_tag, size, props, fetchers: cosFetchers(this.ctx.exports as unknown as Record<string, unknown>, props) },
@@ -860,22 +1033,30 @@ export class Run extends DurableObject<RunEnv> {
         sql.exec("UPDATE run_steps SET refusal = ? WHERE seq = ? AND ready_ms IS NOT NULL", describeError(error), seq);
         throw error;
       });
+      sql.exec("UPDATE run_steps SET seam = ?, adk = ?, chrome = ?, prompts = ? WHERE seq = ?", started.seam, started.adk, started.chrome, started.prompts, seq);
       try {
         this.recordPromptVersion(started.prompts);
         if (row.browser === 1 && "resume" in step) await restoreBrowserState(this.ctx);
         before();
-        const reply = await sendStep(this.ctx, started, { id: row.run_id, user: row.user_id, type: row.type }, step);
-        if (row.browser === 1 && reply.outcome === "waiting") {
+        const sent = await sendStep(this.ctx, started, { id: row.run_id, user: row.user_id, type: row.type }, step, seq);
+        if ("accepted" in sent) {
+          runsOn = true;
+          return { started };
+        }
+        if (row.browser === 1 && sent.reply.outcome === "waiting") {
           await saveBrowserState(this.ctx).catch((error) => console.error(`run ${row.run_id}: browser state not saved before its container stopped: ${describeError(error)}`));
         }
-        return { started, reply };
+        return { started, reply: sent.reply };
       } finally {
-        await stopAgent(this.ctx);
+        if (!runsOn) await stopAgent(this.ctx);
       }
     } finally {
       // After the container is stopped: by the step above, or by startAgent
       // itself when it fails once the container has started.
-      await this.closeContainerRun(metered);
+      if (!runsOn) {
+        await this.closeContainerRun(metered);
+        sql.exec("UPDATE run_steps SET container_closed = 1 WHERE seq = ?", seq);
+      }
     }
   }
 
@@ -898,21 +1079,27 @@ export class Run extends DurableObject<RunEnv> {
     try {
       const { started, reply } = await this.inContainer(seq, { start: { text } }, () => undefined);
       prompts = started.prompts;
-      if (reply.outcome === "waiting") {
-        await this.parkOn(reply.waiting);
-        this.endStep(seq, "waiting", `${reply.waiting.name} ${reply.waiting.callId}`, prompts);
-      } else if (reply.outcome === "finished") {
-        this.endStep(seq, "finished", reply.text ?? null, prompts);
-        await this.finish();
-      } else {
-        this.endStep(seq, "failed", stepFailure(`${reply.error.kind}: ${reply.error.message}`), prompts);
-        await this.fail();
-      }
+      if (reply) await this.takeStartReply(seq, reply, prompts);
     } catch (error) {
       this.endStep(seq, "failed", describeError(error), prompts);
       if (this.held().state === "running") await this.fail();
     } finally {
       this.stepping = false;
+    }
+  }
+
+  // What a start's reply does: parks the run on the call it waits on,
+  // finishes it, or fails it.
+  private async takeStartReply(seq: number, reply: RunReply, prompts: string | null): Promise<void> {
+    if (reply.outcome === "waiting") {
+      await this.parkOn(reply.waiting);
+      this.endStep(seq, "waiting", `${reply.waiting.name} ${reply.waiting.callId}`, prompts);
+    } else if (reply.outcome === "finished") {
+      this.endStep(seq, "finished", reply.text ?? null, prompts);
+      await this.finish();
+    } else {
+      this.endStep(seq, "failed", stepFailure(`${reply.error.kind}: ${reply.error.message}`), prompts);
+      await this.fail();
     }
   }
 
@@ -925,36 +1112,97 @@ export class Run extends DurableObject<RunEnv> {
     let prompts: string | null = null;
     const resume: RunStep = { resume: { invocationId: wait.invocationId, callId: wait.callId, name: wait.name, response: wait.result! } };
     try {
-      let reply: RunReply;
+      let reply: RunReply | undefined;
       try {
         const done = await this.inContainer(seq, resume, () => this.resume());
         prompts = done.started.prompts;
         reply = done.reply;
-        if (reply.outcome === "failed") throw new Error(`${reply.error.kind}: ${reply.error.message}`);
       } catch (error) {
-        const why = stepFailure(describeError(error));
-        if (this.held().state === "running") this.park();
-        // Every model its task has saved is blocked by the user's settings:
-        // the step fails at once, and is not tried again by itself.
-        markDeliveryFailed(this.ctx.storage.sql, wait.callId, why, new Date(), !readBlockedNotice(why));
-        this.endStep(seq, "failed", why, prompts);
+        this.deliveryFailed(seq, wait, describeError(error), prompts);
         return;
       }
-      markDelivered(this.ctx.storage.sql, wait.callId, "resume", new Date());
-      try {
-        if (reply.outcome === "waiting") {
-          await this.parkOn(reply.waiting);
-          this.endStep(seq, "waiting", `${reply.waiting.name} ${reply.waiting.callId}`, prompts);
-        } else {
-          this.endStep(seq, "finished", reply.text ?? null, prompts);
-          await this.finish();
-        }
-      } catch (error) {
-        this.endStep(seq, "failed", describeError(error), prompts);
-        if (!isOver(this.held().state)) await this.fail();
-      }
+      if (reply) await this.takeDeliveryReply(seq, wait, reply, prompts);
     } finally {
       this.stepping = false;
+    }
+  }
+
+  private deliveryFailed(seq: number, wait: WaitRecord, words: string, prompts: string | null): void {
+    const why = stepFailure(words);
+    if (this.held().state === "running") this.park();
+    // Every model its task has saved is blocked by the user's settings:
+    // the step fails at once, and is not tried again by itself.
+    markDeliveryFailed(this.ctx.storage.sql, wait.callId, why, new Date(), !readBlockedNotice(why));
+    this.endStep(seq, "failed", why, prompts);
+  }
+
+  // What a delivery's reply does: a failed one parks the run to be tried
+  // again; otherwise the result was taken, and the run parks on the next
+  // call it waits on, or finishes.
+  private async takeDeliveryReply(seq: number, wait: WaitRecord, reply: RunReply, prompts: string | null): Promise<void> {
+    if (reply.outcome === "failed") {
+      this.deliveryFailed(seq, wait, `${reply.error.kind}: ${reply.error.message}`, prompts);
+      return;
+    }
+    markDelivered(this.ctx.storage.sql, wait.callId, "resume", new Date());
+    try {
+      if (reply.outcome === "waiting") {
+        await this.parkOn(reply.waiting);
+        this.endStep(seq, "waiting", `${reply.waiting.name} ${reply.waiting.callId}`, prompts);
+      } else {
+        this.endStep(seq, "finished", reply.text ?? null, prompts);
+        await this.finish();
+      }
+    } catch (error) {
+      this.endStep(seq, "failed", describeError(error), prompts);
+      if (!isOver(this.held().state)) await this.fail();
+    }
+  }
+
+  // A seam 2 step's reply, from its container over sessions.cos (steps.ts):
+  // taken as a seam 1 step's answer to /v1/run is, and its container stopped
+  // by the alarm set now. The same reply again, once the step has ended,
+  // changes nothing. A reply not in the step's seam version's shape fails
+  // the step with why.
+  async stepReplied(seq: number, body: unknown): Promise<{ recorded: boolean }> {
+    const step = this.readStep(seq);
+    if (!step) throw new Refusal(404, `no step ${seq}`);
+    if (step.ended_at !== null) return { recorded: false };
+    if (step.seam === null || !acceptsSeam(step.seam) || !stepRepliesLater(step.seam)) throw new Refusal(409, `step ${seq} answers on /v1/run, not here`);
+    // A step that ends before /v1/run's answer has reached this object: the
+    // image sends a 5xx-refused reply again a moment later.
+    if (this.stepping) throw new Refusal(503, `step ${seq} is still being started; send the reply again`);
+    this.stepping = true;
+    try {
+      const row = this.held();
+      let reply: RunReply;
+      try {
+        reply = decodeRunReply(step.seam, body);
+        if (reply.image !== row.image_tag) throw new SeamMismatch(`step sent to tag ${row.image_tag}, answered by ${reply.image}`);
+      } catch (error) {
+        if (!(error instanceof SeamMismatch)) throw error;
+        reply = { image: row.image_tag, prompts: "", outcome: "failed", error: { kind: "agent_error", message: describeError(error) } };
+      }
+      const prompts = reply.prompts || null;
+      if (step.kind === "start") {
+        await this.takeStartReply(seq, reply, prompts).catch(async (error) => {
+          this.endStep(seq, "failed", describeError(error), prompts);
+          if (this.held().state === "running") await this.fail();
+        });
+      } else {
+        const wait = step.call_id ? readWait(this.ctx.storage.sql, step.call_id) : undefined;
+        if (!wait) {
+          this.endStep(seq, "failed", `the step's wait ${step.call_id} is gone`, prompts);
+          if (!isOver(this.held().state)) await this.fail();
+        } else {
+          await this.takeDeliveryReply(seq, wait, reply, prompts);
+        }
+      }
+      wake(this.holders, `step ${seq}`);
+      return { recorded: true };
+    } finally {
+      this.stepping = false;
+      await this.scheduleNext();
     }
   }
 
@@ -971,18 +1219,23 @@ export class Run extends DurableObject<RunEnv> {
   // The every-minute sweep's (src/meter/container-runs.ts): ends this run's
   // container_runs row `id`, left open by a step whose object ended mid-step
   // or whose closing write failed. While a step is in its container the row
-  // stays open. Otherwise a container still running here belongs to no step,
-  // so it is stopped, and the row is closed at that moment; no other request
-  // reaches the object meanwhile, so no new step starts beside it. A failure
-  // is returned out of blockConcurrencyWhile, which would reset the object
-  // on a throw, and thrown to the sweep, which tries again a minute later.
+  // stays open: one this instance is starting, or a seam 2 step still open
+  // whose container runs. Otherwise a container still running here belongs to
+  // no step, so it is stopped, and the row is closed at that moment; no other
+  // request reaches the object meanwhile, so no new step starts beside it. A
+  // failure is returned out of blockConcurrencyWhile, which would reset the
+  // object on a throw, and thrown to the sweep, which tries again a minute
+  // later.
   async endStrandedContainerRun(id: number): Promise<StrandedEnd> {
     if (this.stepping) return "stepping";
+    const running = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM run_steps WHERE ended_at IS NULL AND container_run = ?", id).toArray()[0]!.n > 0;
+    if (running && this.ctx.container?.running) return "stepping";
     const row = this.held();
     const failed = await this.ctx.blockConcurrencyWhile(async () => {
       try {
         await stopAgent(this.ctx);
         await recordContainerStop(this.env.DB, { id, userId: row.user_id, runId: row.run_id }, new Date());
+        this.ctx.storage.sql.exec("UPDATE run_steps SET container_closed = 1 WHERE container_run = ?", id);
         return undefined;
       } catch (e) {
         return e instanceof Error ? e : new Error(String(e));
@@ -990,6 +1243,65 @@ export class Run extends DurableObject<RunEnv> {
     });
     if (failed) throw failed;
     return "ended";
+  }
+
+  // ----- the remote view (view.ts; src/objects/remote-view.ts) -----
+
+  // The run's Chrome can be shown now: a browser run with a step in its
+  // container.
+  private viewable(): boolean {
+    const row = this.row();
+    return !!row && row.browser === 1 && !isOver(row.state) && this.openStep() !== undefined && this.ctx.container?.running === true;
+  }
+
+  // A new single-use link to the run's Chrome, for its own user only.
+  async mintViewLink(userId: string, at: Date = new Date()): Promise<string> {
+    const row = this.held();
+    if (row.user_id !== userId) throw new Refusal(403, "that run is not yours");
+    if (!this.viewable()) throw new Refusal(409, "the run has no browser open now");
+    return mintViewLink(this.ctx.storage.sql, at);
+  }
+
+  // Opens a link once: the key for the page's one WebSocket, or why not.
+  async openViewLink(userId: string, token: string, at: Date = new Date()): Promise<{ key: string } | { refused: ViewRefusal | "no_browser" }> {
+    const row = this.held();
+    if (row.user_id !== userId) throw new Refusal(403, "that run is not yours");
+    if (!this.viewable()) return { refused: "no_browser" };
+    return openViewLink(this.ctx.storage.sql, token, at);
+  }
+
+  // The remote view's WebSocket (`fetch`, from src/objects/remote-view.ts,
+  // which has checked the signed-in user owns the run): spends the opened
+  // link's key, keeps the user's locale and time zone the first time their
+  // browser reports them (waking a step that waits for them), and forwards
+  // the socket to the container.
+  private async viewSocket(request: Request, at: Date = new Date()): Promise<Response> {
+    const url = new URL(request.url);
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("a WebSocket", { status: 426 });
+    if (!(await spendViewKey(this.ctx.storage.sql, url.searchParams.get("k") ?? "", at))) return new Response("this view's link was used or has ended", { status: 403 });
+    if (!this.viewable()) return new Response("the run has no browser open now", { status: 409 });
+    const settings = readBrowserSettings(url.searchParams.get("locale"), url.searchParams.get("tz"));
+    if (settings) {
+      await this.chief().keepBrowserSettings(this.held().user_id, settings, at);
+      wake(this.holders, "settings");
+    }
+    return forwardView(this.ctx, request);
+  }
+
+  // The remote view's Done: answers the record that holds the container for
+  // the user (the first sign-in's hold, the browser check's), as a reply
+  // would. Refused when nothing holds it.
+  async viewDone(userId: string, at: Date = new Date()): Promise<Answered> {
+    const row = this.held();
+    if (row.user_id !== userId) throw new Refusal(403, "that run is not yours");
+    const held = this.waits().find((w) => w.state === "open" && w.name === "ask_owner" && w.holdUntil !== null && Date.parse(w.holdUntil) > at.getTime());
+    if (!held) throw new Refusal(409, "nothing in this run is waiting for Done now");
+    return this.answer(held.callId, { status: "answered", answer: "done" }, "reply", at);
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    if (new URL(request.url).pathname === VIEW_SOCKET_PATH) return this.viewSocket(request);
+    return new Response("not found", { status: 404 });
   }
 
   // A live check of one agent image tag (src/agent/image-checks.ts), in an

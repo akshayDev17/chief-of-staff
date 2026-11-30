@@ -6,10 +6,18 @@
 //
 //   ACCEPTED_SEAMS                                    every version this Worker speaks
 //   decodeInfo(body) -> AgentInfo                      GET /v1/info, the readiness probe too
-//   encodeRunRequest(seam, run, step) -> body         POST /v1/run
-//   decodeRunReply(seam, body) -> RunReply
+//   encodeRunRequest(seam, run, step, seq) -> body    POST /v1/run
+//   decodeRunSent(seam, body) -> RunSent              its answer: the reply (seam 1), or accepted (seam 2)
+//   decodeRunReply(seam, body) -> RunReply            a step's reply
 //   encodeCheckRequest(seam) -> body                  POST /v1/check
 //   decodeCheckReply(seam, body) -> CheckReply
+//
+// Seam 1 (M3): /v1/run answers with the step's reply when the step ends.
+// Seam 2 (T27): /v1/info also names the image's Chrome version; a run request
+// names the step's number (`step`), and /v1/run answers `accepted` at once,
+// or a failed reply (`busy`) when a step is already running. The step's
+// reply then comes over sessions.cos (src/objects/steps.ts), so a step is not
+// bound to the alarm call that sent it.
 //
 // Every Worker release keeps every version an image it may still start
 // speaks: the previous image tag, and any tag a parked run started on (T22).
@@ -25,8 +33,11 @@
 // speak.
 import accepted from "./accepted-seams.json";
 
-export type SeamVersion = 1;
+export type SeamVersion = 1 | 2;
 export const ACCEPTED_SEAMS = accepted as readonly SeamVersion[];
+
+// The step's reply comes on sessions.cos, not as /v1/run's answer.
+export const stepRepliesLater = (seam: SeamVersion): boolean => seam >= 2;
 
 export class SeamMismatch extends Error {
   constructor(message: string) {
@@ -41,6 +52,9 @@ export interface AgentInfo {
   image: string;
   prompts: string;
   adk: string;
+  // The image's Chrome version (seam 2); null for a seam 1 image, which
+  // names none.
+  chrome: string | null;
 }
 
 export interface RunIdentity {
@@ -108,15 +122,30 @@ export function decodeInfo(body: unknown): AgentInfo {
   need(acceptsSeam(body.seam), `info: seam ${String(body.seam)} is not one this Worker speaks (${ACCEPTED_SEAMS.join(", ")})`);
   const { image, prompts } = said(body, body.seam, "info");
   need(isString(body.adk), "info: no ADK version");
-  return { seam: body.seam, image, prompts, adk: body.adk };
+  if (body.seam === 1) return { seam: 1, image, prompts, adk: body.adk, chrome: null };
+  need(isString(body.chrome) && body.chrome.length > 0, "info: no Chrome version");
+  return { seam: body.seam, image, prompts, adk: body.adk, chrome: body.chrome };
 }
 
-// Seam 1's run request: the run, and either a start or a resume.
-export function encodeRunRequest(seam: SeamVersion, run: RunIdentity, step: RunStep): Json {
+// The run request: the run, and either a start or a resume; from seam 2,
+// the step's number too, which its hold and reply name.
+export function encodeRunRequest(seam: SeamVersion, run: RunIdentity, step: RunStep, seq: number): Json {
   const identity = { id: run.id, user: run.user, type: run.type };
-  if ("start" in step) return { seam, run: identity, start: { text: step.start.text } };
+  const numbered = seam >= 2 ? { step: seq } : {};
+  if ("start" in step) return { seam, run: identity, ...numbered, start: { text: step.start.text } };
   const r = step.resume;
-  return { seam, run: identity, resume: { invocation_id: r.invocationId, call_id: r.callId, name: r.name, response: r.response } };
+  return { seam, run: identity, ...numbered, resume: { invocation_id: r.invocationId, call_id: r.callId, name: r.name, response: r.response } };
+}
+
+// What /v1/run answered: the step's reply (seam 1, or a step refused at
+// once), or that the image took the step and will reply later (seam 2).
+export type RunSent = { accepted: number } | { reply: RunReply };
+
+export function decodeRunSent(seam: SeamVersion, body: unknown): RunSent {
+  if (!stepRepliesLater(seam) || !isObject(body) || body.outcome !== "accepted") return { reply: decodeRunReply(seam, body) };
+  said(body, seam, "run accepted");
+  need(typeof body.step === "number" && Number.isInteger(body.step) && body.step >= 1, "run accepted: no step number");
+  return { accepted: body.step };
 }
 
 const FAILURE_KINDS: readonly FailureKind[] = ["bad_request", "model_refused", "busy", "agent_error"];

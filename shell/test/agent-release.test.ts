@@ -61,7 +61,8 @@ describe("a release's image map", () => {
 describe("every Worker release still speaks every kept image", () => {
   it("names the kept tags whose seam it does not speak", () => {
     expect(seamsRefused(kept, ACCEPTED_SEAMS)).toEqual([]);
-    expect(seamsRefused([...kept, { tag: "agent-v0.2.0-3", digest: `sha256:${"c".repeat(64)}`, seam: 2 }], ACCEPTED_SEAMS).map((k) => k.tag)).toEqual(["agent-v0.2.0-3"]);
+    expect(seamsRefused([...kept, { tag: "agent-v0.2.0-3", digest: `sha256:${"c".repeat(64)}`, seam: 2 }], ACCEPTED_SEAMS)).toEqual([]);
+    expect(seamsRefused([...kept, { tag: "agent-v0.3.0-1", digest: `sha256:${"c".repeat(64)}`, seam: 3 }], ACCEPTED_SEAMS).map((k) => k.tag)).toEqual(["agent-v0.3.0-1"]);
   });
 });
 

@@ -6,9 +6,10 @@
 //
 //   agentImage(ctx, tag) -> image                  refused for a tag the image map lacks
 //   startAgent(ctx, start) -> AgentStarted
-//   sendStep(ctx, started, run, step) -> RunReply
+//   sendStep(ctx, started, run, step, seq) -> RunSent   the reply (seam 1), or accepted (seam 2)
 //   saveBrowserState(ctx)       a browser run's container saves its state through files.cos
 //   restoreBrowserState(ctx)    a browser run's new container restores it from files.cos
+//   forwardView(ctx, request) -> Response           the remote view's WebSocket, to the image's /v1/view
 //   stopAgent(ctx)
 //   checkAgentImage(ctx, start) -> ImageCheck       a live check of one tag, start to stop
 //
@@ -21,6 +22,12 @@
 // The image's own /v1/info must then name the tag it was started as and a
 // seam version this Worker speaks; anything else stops it.
 //
+// Size and internet (design-v3 2.4; T27). A run with Chrome starts at
+// standard-1 (1/2 vCPU, 4 GiB): Chrome does not fit beside the agent in
+// basic's 1 GiB. A run without one stays at basic. The internet stays off for
+// both. `internet` is for T28, which turns it on only for a Chrome run that
+// goes out through the user's NodeMaven session; nothing else asks for it.
+//
 // Scale to zero: a step's container is stopped as soon as the step ends,
 // and Cloudflare stops it anyway once this object has been idle for
 // IDLE_STOP_MS (setInactivityTimeout). Nothing runs, and nothing is billed,
@@ -31,13 +38,13 @@ import { COS_NAMES, type CosName, type CosProps } from "./names";
 import {
   decodeCheckReply,
   decodeInfo,
-  decodeRunReply,
+  decodeRunSent,
   encodeCheckRequest,
   encodeRunRequest,
   SeamMismatch,
   type CheckReply,
   type RunIdentity,
-  type RunReply,
+  type RunSent,
   type RunStep,
   type SeamVersion,
 } from "./seam";
@@ -50,9 +57,12 @@ export const READY_TIMEOUT_MS = 90_000;
 export const IDLE_STOP_MS = 60_000;
 
 // Runs with no browser use the smallest size the agent fits (design-v3 2.4):
-// basic, 1/4 vCPU and 1 GiB. Runs with Chrome (T27) use standard-1.
+// basic, 1/4 vCPU and 1 GiB. Runs with Chrome (T27) use standard-1, 1/2 vCPU
+// and 4 GiB.
 export type AgentSize = "basic" | "standard-1";
 export const NO_BROWSER_SIZE: AgentSize = "basic";
+export const BROWSER_SIZE: AgentSize = "standard-1";
+export const sizeFor = (browser: boolean): AgentSize => (browser ? BROWSER_SIZE : NO_BROWSER_SIZE);
 
 export interface AgentStart {
   tag: string;
@@ -61,16 +71,20 @@ export interface AgentStart {
   // (names.ts cosFetchers).
   props: CosProps;
   fetchers: Record<CosName, Fetcher>;
+  // T28 only: true for a Chrome run that goes out through the user's
+  // NodeMaven session. Off for every other start.
+  internet?: boolean;
 }
 
 // What the run records on starting (A's `Run` fields): the tag it ran on,
-// its prompt label, the seam spoken, the image's ADK, and how long the
-// container took to start.
+// its prompt label, the seam spoken, the image's ADK and Chrome versions,
+// and how long the container took to start.
 export interface AgentStarted {
   tag: string;
   seam: SeamVersion;
   prompts: string;
   adk: string;
+  chrome: string | null;
   // Milliseconds from `container.start` to the image's first good /v1/info
   // answer, timed here by the Worker: Cloudflare's container API reports no
   // start or ready time (`start()` returns before the container is ready).
@@ -143,7 +157,7 @@ export async function startAgent(
   if (container.running) await container.destroy();
   for (const name of COS_NAMES) await container.interceptOutboundHttp(name, start.fetchers[name]);
   const requested = now();
-  container.start({ image, instance: start.size, enableInternet: false, labels: { run: start.props.run, tag: start.tag } });
+  container.start({ image, instance: start.size, enableInternet: start.internet === true, labels: { run: start.props.run, tag: start.tag } });
   await container.setInactivityTimeout(IDLE_STOP_MS);
   try {
     const answered = await readyInfo(container, opts.readyTimeoutMs ?? READY_TIMEOUT_MS, opts.sleep ?? pause);
@@ -153,7 +167,7 @@ export async function startAgent(
     opts.onAnswered?.(readyMs);
     const info = decodeInfo(answered);
     if (info.image !== start.tag) throw new SeamMismatch(`started tag ${start.tag}, but the image says it is ${info.image}`);
-    return { tag: start.tag, seam: info.seam, prompts: info.prompts, adk: info.adk, readyMs };
+    return { tag: start.tag, seam: info.seam, prompts: info.prompts, adk: info.adk, chrome: info.chrome, readyMs };
   } catch (e) {
     await stopAgent(ctx);
     throw e;
@@ -172,10 +186,17 @@ async function post(container: Container, path: string, body: unknown): Promise<
   return response.json();
 }
 
-export async function sendStep(ctx: DurableObjectState, started: AgentStarted, run: RunIdentity, step: RunStep): Promise<RunReply> {
-  const reply = decodeRunReply(started.seam, await post(containerOf(ctx), "/v1/run", encodeRunRequest(started.seam, run, step)));
-  if (reply.image !== started.tag) throw new SeamMismatch(`step sent to tag ${started.tag}, answered by ${reply.image}`);
-  return reply;
+// Sends step `seq`. Seam 1 answers with the step's reply when it ends; seam
+// 2 answers at once that it took the step (its reply comes later, over
+// sessions.cos), or with a reply that refuses it (busy).
+export async function sendStep(ctx: DurableObjectState, started: AgentStarted, run: RunIdentity, step: RunStep, seq: number): Promise<RunSent> {
+  const sent = decodeRunSent(started.seam, await post(containerOf(ctx), "/v1/run", encodeRunRequest(started.seam, run, step, seq)));
+  if ("accepted" in sent) {
+    if (sent.accepted !== seq) throw new SeamMismatch(`step ${seq} sent, step ${sent.accepted} accepted`);
+    return sent;
+  }
+  if (sent.reply.image !== started.tag) throw new SeamMismatch(`step sent to tag ${started.tag}, answered by ${sent.reply.image}`);
+  return sent;
 }
 
 // A browser run's state across a cold resume (design-v3 2.6): the image
@@ -188,6 +209,17 @@ export async function saveBrowserState(ctx: DurableObjectState): Promise<void> {
 
 export async function restoreBrowserState(ctx: DurableObjectState): Promise<void> {
   await post(containerOf(ctx), "/v1/browser-state/restore", {});
+}
+
+// The remote view (design-v3 3.6): the user's WebSocket, forwarded to the
+// image's /v1/view as Cloudflare's own example forwards one to a container
+// (containers/examples/websocket/: "Return the port response directly to
+// preserve the WebSocket upgrade"). The caller has checked the link and the
+// user it is bound to (src/objects/view.ts).
+export function forwardView(ctx: DurableObjectState, request: Request): Promise<Response> {
+  const forwarded = new Request(agentUrl("/v1/view"), request);
+  forwarded.headers.delete("host");
+  return containerOf(ctx).getTcpPort(AGENT_PORT).fetch(forwarded);
 }
 
 export async function stopAgent(ctx: DurableObjectState): Promise<void> {

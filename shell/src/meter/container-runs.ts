@@ -30,8 +30,11 @@ import type { MeterWindow, ContainerRunRow } from "./meter";
 export interface ContainerRunStart {
   userId: string;
   runId: string;
-  // The container's instance type, e.g. basic.
+  // The container's instance type, e.g. basic, or standard-1 for a run with
+  // Chrome.
   size: string;
+  // The site's main domain the run works on, or none (the column's default).
+  site?: string;
 }
 
 export interface OpenContainerRun {
@@ -44,7 +47,7 @@ export async function recordContainerStart(db: D1Database, start: ContainerRunSt
   const when = at.toISOString();
   const [, inserted] = await db.batch<{ id: number }>([
     db.prepare("UPDATE container_runs SET ended_at = max(started_at, ?3) WHERE user_id = ?1 AND run_id = ?2 AND ended_at IS NULL").bind(start.userId, start.runId, when),
-    db.prepare("INSERT INTO container_runs (user_id, run_id, size, started_at) VALUES (?1, ?2, ?3, ?4) RETURNING id").bind(start.userId, start.runId, start.size, when),
+    db.prepare("INSERT INTO container_runs (user_id, run_id, size, site, started_at) VALUES (?1, ?2, ?3, ?5, ?4) RETURNING id").bind(start.userId, start.runId, start.size, when, start.site ?? "none"),
   ]);
   const id = inserted?.results[0]?.id;
   if (typeof id !== "number") throw new Error("the meter's container run row was not written");

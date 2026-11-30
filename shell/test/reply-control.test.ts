@@ -371,6 +371,9 @@ describe("a step's container figures", () => {
     size: "basic",
     readyMs: 1234,
     refusal: null,
+    seam: 1,
+    adk: "2.15.0",
+    chrome: null,
     ...s,
   });
 

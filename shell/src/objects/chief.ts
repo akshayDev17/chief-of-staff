@@ -21,6 +21,13 @@
 // sitting, the stop rule and the learning record. Its one-request-at-a-time
 // turn is what makes "one sitting at a time" hold: a sitting's slot is taken
 // in the same synchronous write that checks it is free.
+//
+// It keeps the user's own locale and time zone for their browser (T27;
+// design-v3 4.3: "the same browser version, window size, locale and time zone
+// every time"). They are taken once, from the user's own browser, the first
+// time the user opens the remote view (src/objects/run.ts), and every sitting
+// starts Chrome with them. The app never changes them by itself: a later
+// remote view from another device changes nothing.
 
 import { DurableObject } from "cloudflare:workers";
 import { matchMail, type Mail, type MailExpect, type MailKind, type MailMatch } from "../mail/match";
@@ -56,6 +63,7 @@ import {
   type Sitting,
 } from "./linkedin";
 import { isOver, runObjectName, type Run, type RunRecord, type RunStart } from "./run";
+import type { BrowserSettings } from "./steps";
 import { appliedSteps, wakeStorage, type AppliedStep, type StorageStep } from "./storage";
 import type { WaitName } from "./waits";
 
@@ -138,7 +146,23 @@ export const CHIEF_STEPS: readonly StorageStep[] = [
     },
   },
   LINKEDIN_STEP,
+  {
+    name: "the user's browser locale and time zone",
+    apply(sql) {
+      sql.exec(`CREATE TABLE browser_settings (
+        only INTEGER PRIMARY KEY CHECK (only = 1),
+        locale TEXT NOT NULL,
+        time_zone TEXT NOT NULL,
+        taken_at TEXT NOT NULL
+      )`);
+    },
+  },
 ];
+
+// The user's browser settings and when they were taken from their browser.
+export interface KeptBrowserSettings extends BrowserSettings {
+  takenAt: string;
+}
 
 export const runStub = (env: ChiefEnv, userId: string, runId: string): DurableObjectStub<Run> => env.RUN.getByName(runObjectName(userId, runId));
 
@@ -380,6 +404,22 @@ export class Chief extends DurableObject<ChiefEnv> {
       this.unlistWait(userId, wait.runId, wait.callId);
     }
     return { woke: null, why: closest && !closest.matched ? `${closest.why} (from ${domainOf(mail.from)})` : "no waiting run took it" };
+  }
+
+  // The user's browser locale and time zone, or null before their first
+  // remote view.
+  browserSettings(userId: string): KeptBrowserSettings | null {
+    if (this.servedUser(userId) === undefined) return null;
+    const row = this.ctx.storage.sql.exec<{ locale: string; time_zone: string; taken_at: string }>("SELECT locale, time_zone, taken_at FROM browser_settings").toArray()[0];
+    return row ? { locale: row.locale, timeZone: row.time_zone, takenAt: row.taken_at } : null;
+  }
+
+  // Keeps the settings the user's browser reported, the first time only;
+  // returns what is kept, which later reports never change.
+  keepBrowserSettings(userId: string, settings: BrowserSettings, at: Date = new Date()): KeptBrowserSettings {
+    this.claim(userId, at);
+    this.ctx.storage.sql.exec("INSERT INTO browser_settings (only, locale, time_zone, taken_at) VALUES (1, ?, ?, ?) ON CONFLICT (only) DO NOTHING", settings.locale, settings.timeZone, at.toISOString());
+    return this.browserSettings(userId)!;
   }
 
   storageSteps(): AppliedStep[] {
