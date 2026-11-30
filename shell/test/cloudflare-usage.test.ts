@@ -88,6 +88,7 @@ describe("the query", () => {
     expect(q.startsWith("query ContainersUsage(")).toBe(true);
     expect(q).not.toMatch(/mutation|subscription/i);
     expect(q).toContain("containersUsageAdaptiveGroups(");
+    expect(q).toContain("dimensions { date applicationId }");
     expect(q).toContain('date_geq: "2026-11-01", date_leq: "2026-11-20"');
     expect(q).toContain("sum { cpuTimeSec allocatedMemory allocatedDisk }");
     expect(q).toContain("accounts(filter: {accountTag: $accountTag})");
@@ -120,7 +121,8 @@ describe("the query", () => {
 describe("Cloudflare's answer", () => {
   it("sums the saved docs response's days, in Cloudflare's price units", () => {
     const read = parseUsageAnswer(docsExample.response, "2026-04", "2026-04-21");
-    expect(read).toEqual({ ok: true, usage: { month: "2026-04", throughDay: "2026-04-21", ...DOCS_SUMS } });
+    // The docs' example is grouped by date only, so it names no application.
+    expect(read).toEqual({ ok: true, usage: { month: "2026-04", throughDay: "2026-04-21", ...DOCS_SUMS, byApplication: { "": DOCS_SUMS } } });
     const u = (read as { usage: CloudflareUsage }).usage;
     expect(cloudflareMemoryGiBHours(u)).toBeCloseTo(DOCS_SUMS.memoryByteSeconds / 2 ** 30 / 3600, 9);
     expect(cloudflareVcpuMinutes(u)).toBeCloseTo(7697.2 / 60, 9);
@@ -129,7 +131,7 @@ describe("Cloudflare's answer", () => {
 
   it("is nothing used when the month has no group, or a sum is null", () => {
     const empty = { data: { viewer: { accounts: [{ containersUsageAdaptiveGroups: [] }] } }, errors: null };
-    expect(parseUsageAnswer(empty, "2026-11", "2026-11-20")).toEqual({ ok: true, usage: { month: "2026-11", throughDay: "2026-11-20", memoryByteSeconds: 0, cpuSeconds: 0, diskByteSeconds: 0 } });
+    expect(parseUsageAnswer(empty, "2026-11", "2026-11-20")).toEqual({ ok: true, usage: { month: "2026-11", throughDay: "2026-11-20", memoryByteSeconds: 0, cpuSeconds: 0, diskByteSeconds: 0, byApplication: {} } });
     const nulls = { data: { viewer: { accounts: [{ containersUsageAdaptiveGroups: [{ dimensions: { date: "2026-11-01" }, sum: { cpuTimeSec: null, allocatedMemory: 10, allocatedDisk: null } }] }] } } };
     expect(parseUsageAnswer(nulls, "2026-11", "2026-11-20")).toMatchObject({ ok: true, usage: { memoryByteSeconds: 10, cpuSeconds: 0, diskByteSeconds: 0 } });
   });
@@ -163,8 +165,8 @@ describe("Admin · Users beside Cloudflare's figures", () => {
     await env.DB.prepare("INSERT INTO container_runs (user_id, run_id, size, started_at, ended_at) VALUES (?, ?, 'basic', '2026-11-19T09:00:00Z', '2026-11-19T11:00:00Z')").bind(owner, crypto.randomUUID()).run();
   });
 
-  const page = (fetcher: typeof fetch, now = NOW) =>
-    handleAdminUsers({ db: env.DB, viewerId: owner, now, cloudflare: { token: TOKEN, accountId: ACCOUNT, fetcher } }).then((r) => r.text());
+  const page = (fetcher: typeof fetch, now = NOW, applications?: string) =>
+    handleAdminUsers({ db: env.DB, viewerId: owner, now, cloudflare: { token: TOKEN, accountId: ACCOUNT, fetcher }, applications }).then((r) => r.text());
 
   it("shows the meter's total, Cloudflare's figures and the gap, per resource and in dollars", async () => {
     const html = await page(cloudflare(docsAnswer).fetcher);
@@ -183,6 +185,42 @@ describe("Admin · Users beside Cloudflare's figures", () => {
     expect(html).toContain(row("Disk", "GB-hours", units(8), units(cfDisk), `−${units(cfDisk - 8)}`));
     expect(html).toContain(row("Cost", "at Cloudflare's prices", meterMoney(meter.usd), meterMoney(cfUsd), `−${meterMoney(cfUsd - meter.usd)}`));
     expect(html).not.toContain("could not be read");
+  });
+
+  // The docs' response shape, grouped by application too: one day each of
+  // this app's containers, the sandbox's, and another app's.
+  const byApp = (id: string, memory: number, cpu: number, disk: number) => ({ dimensions: { date: "2026-11-19", applicationId: id }, sum: { allocatedMemory: memory, cpuTimeSec: cpu, allocatedDisk: disk } });
+  const threeApps = () =>
+    Response.json({
+      data: { viewer: { accounts: [{ containersUsageAdaptiveGroups: [byApp("app-real", 2 * 2 ** 30 * 3600, 1800, 8e9 * 3600), byApp("app-sandbox", 2 ** 30 * 3600, 60, 4e9 * 3600), byApp("app-other", 2 ** 30 * 3600, 0, 0)] }] } },
+      errors: null,
+    });
+
+  it("sets the meter beside this app's own containers, and the sandbox's and other apps' on their own lines", async () => {
+    const html = await page(cloudflare(threeApps).fetcher, NOW, "app-real=this,app-sandbox=sandbox");
+    expect(html).toContain("Cloudflare's Containers usage for this app's own containers, 1 November to 20 November (UTC days).");
+    // Two hours of basic in the meter; Cloudflare's for this app alone is the same memory and disk.
+    expect(html).toContain(`<tr><th scope="row">Memory<span class="u-sub unit">GiB-hours</span></th><td class="num">${units(2)}</td><td class="num">${units(2)}</td><td class="num">about 0</td></tr>`);
+    const { usdPerGiBSecond, usdPerVcpuSecond, usdPerGBSecond } = CLOUDFLARE_PRICES.rates;
+    const sandboxUsd = 3600 * usdPerGiBSecond + 60 * usdPerVcpuSecond + 4 * 3600 * usdPerGBSecond;
+    expect(html).toContain(`<tr><th scope="row">Sandbox<span class="u-sub">${units(1)} GiB-hours · ${units(1)} vCPU-minutes · ${units(4)} GB-hours</span></th><td class="num">${meterMoney(sandboxUsd)}</td></tr>`);
+    expect(html).toContain(`<tr><th scope="row">Other apps on the account<span class="u-sub">${units(1)} GiB-hours · ${units(0)} vCPU-minutes · ${units(0)} GB-hours</span>`);
+    expect(html).not.toContain("not told which of the account's containers");
+  });
+
+  it("always shows the sandbox's line, $0 included", async () => {
+    const realOnly = () => Response.json({ data: { viewer: { accounts: [{ containersUsageAdaptiveGroups: [byApp("app-real", 2 ** 30 * 3600, 60, 4e9 * 3600)] }] } }, errors: null });
+    const real = await page(cloudflare(realOnly).fetcher, NOW, "app-real=this");
+    expect(real).toContain(`<tr><th scope="row">Sandbox<span class="u-sub">${units(0)} GiB-hours · ${units(0)} vCPU-minutes · ${units(0)} GB-hours</span></th><td class="num">${meterMoney(0)}</td></tr>`);
+    expect(real).not.toContain("Other apps on the account");
+  });
+
+  it("says the figures are the whole account's, the sandbox's included, when the release named no application as this app's", async () => {
+    for (const applications of [undefined, "", "app-sandbox=sandbox", "app-real=mine", "app-sandbox=this,app-real=real", "app real=this"]) {
+      const html = await page(cloudflare(threeApps).fetcher, NOW, applications);
+      expect(html, String(applications)).toContain("for the whole Cloudflare account, 1 November to 20 November (UTC days). This version of the app was not told which of the account's containers are its own, so the sandbox's are in these figures.");
+      expect(html, String(applications)).not.toContain("Not this app's, not in the meter");
+    }
   });
 
   it("is a short note, never an error page, when Cloudflare's figures could not be read", async () => {

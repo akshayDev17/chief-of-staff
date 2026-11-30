@@ -22,3 +22,4 @@ The decision records of [design-v3](../design-v3.md), one file each, in the temp
 | [ADR-016](016-no-captcha-solved-in-v1.md) | No captcha solved in v1 | 3.7 |
 | [ADR-017](017-components-and-their-release-units-each.md) | Components and their release units, each stated where it is designed | 2.7 |
 | [ADR-018](018-openrouter-the-only-model-provider.md) | OpenRouter, the only model provider: Connect OpenRouter through OpenRouter's own consent page, the key in the user's vault, tokens and cost from OpenRouter's reply. Supersedes ADR-001 | 1.9 |
+| [ADR-019](019-a-sandbox-deployment-every-change-walked.md) | A sandbox deployment: the same code at its own address with its own data, where every change is walked live before it merges | 2.4 |

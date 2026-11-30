@@ -2,3 +2,5 @@ node_modules/
 .wrangler/
 # Written by each release: wrangler.jsonc with the agent image map (scripts/agent-images.mjs).
 wrangler.release.json
+# Written by each sandbox deploy: wrangler.jsonc with the sandbox's own keys (scripts/sandbox-config.mjs).
+wrangler.sandbox.json

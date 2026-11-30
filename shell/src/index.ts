@@ -29,6 +29,7 @@ import { checkDueCalls } from "./proxy/checks";
 import { handleUsageCheck, isUsageCheckPath } from "./agent/usage-check";
 import { handleNodeMaven, isNodeMavenPath } from "./nodemaven/page";
 import { vaultItems } from "./vault";
+import { markDeployment } from "./deployment-mark";
 
 // The Durable Object classes, declared in wrangler.jsonc's `exports` map.
 export { Chief } from "./objects/chief";
@@ -64,6 +65,11 @@ export interface Env extends ProvidersEnv {
   // production environment's CLOUDFLARE_ACCOUNT_ID.
   CF_ANALYTICS_TOKEN?: string;
   CF_ACCOUNT_ID?: string;
+  // Whose each of the account's container applications is, as each release
+  // reads it (scripts/container-applications.mjs): `<id>=this|sandbox`
+  // pairs, so Admin · Users sets the meter beside this app's own containers
+  // and shows the sandbox's on its own line (README "The sandbox").
+  CONTAINER_APPLICATIONS?: string;
 }
 
 const json =(body: unknown, status = 200): Response =>
@@ -74,132 +80,13 @@ const json =(body: unknown, status = 200): Response =>
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const url = new URL(request.url);
     // The route `<domain>/chief-of-staff*` also matches sibling paths such as
     // `/chief-of-staff.html`; they are the origin's, passed on untouched (a
     // Worker's subrequest to its own zone goes to the origin, not back here).
-    if (!isAppPath(url.pathname)) return fetch(request);
-    // No path under the prefix is served without the owner's sign-in.
-    const claims = await readAccessIdentity(request, env);
-    if (!claims) return accessDenied();
-    if (url.pathname === HEALTH_PATH && request.method === "GET") {
-      return json({ status: "ok" });
-    }
-    // The app's home. The only screens so far are Models › Setup, so it
-    // opens the first of them until the dashboard has a home screen.
-    if (isHomePath(url.pathname) && request.method === "GET") {
-      return Response.redirect(`${url.origin}${PROVIDERS_PATH}`, 302);
-    }
-    // The signed-in user's own budgets; a token naming no person is refused.
-    if (url.pathname === BUDGETS_PATH && (request.method === "GET" || request.method === "POST")) {
-      const now = new Date();
-      const user = await userFromAccess(env.DB, claims, now);
-      if (!user) return accessDenied();
-      return handleBudgets(request, env.DB, user.id, now, { secrets: vaultSecrets(env.DB, env), plugins: await readProviderPlugins(env, env.DB) });
-    }
-    // Models › Setup › Providers, for the signed-in user. Access lets only
-    // the owner in until invitations bring friends (T45), so every viewer
-    // is the owner for now.
-    if (isProvidersPath(url.pathname)) {
-      const now = new Date();
-      const user = await userFromAccess(env.DB, claims, now);
-      if (!user) return accessDenied();
-      return handleProviders(request, {
-        db: env.DB,
-        plugins: await readProviderPlugins(env, env.DB),
-        readPlugins: () => readProviderPlugins(env, env.DB),
-        secrets: vaultSecrets(env.DB, env),
-        userId: user.id,
-        viewer: "owner",
-        appOrigin: readAppOrigin(env),
-        now,
-      });
-    }
-    // The old Models › Setup › Add a model page: models are chosen on each
-    // provider's Connect screen now, so it leads there.
-    if (url.pathname === ADD_MODEL_PATH && request.method === "GET") {
-      const provider = url.searchParams.get("provider");
-      return Response.redirect(`${url.origin}${PROVIDERS_PATH}${provider && /^[a-z]+$/.test(provider) ? `?provider=${provider}` : ""}`, 303);
-    }
-    // Models › Setup › Model for each task, for the signed-in user (T18);
-    // every viewer is the owner until invitations bring friends (T45).
-    if (isTaskModelsPath(url.pathname)) {
-      const now = new Date();
-      const user = await userFromAccess(env.DB, claims, now);
-      if (!user) return accessDenied();
-      return handleTaskModels(request, { db: env.DB, plugins: await readProviderPlugins(env, env.DB), userId: user.id, viewer: "owner", now });
-    }
-    // Models › Usage, for the signed-in user: the month's OpenRouter spend
-    // against the budget, per model and per task, from the ledger.
-    if (isUsagePath(url.pathname) && request.method === "GET") {
-      const now = new Date();
-      const user = await userFromAccess(env.DB, claims, now);
-      if (!user) return accessDenied();
-      return handleUsage({ db: env.DB, userId: user.id, now, secrets: vaultSecrets(env.DB, env), plugins: await readProviderPlugins(env, env.DB) });
-    }
-    // Platform Usage, the owner's own tab: the signed-in user's owner-cost
-    // meter (T23). Every viewer is the owner until invitations bring
-    // friends (T45), who never get this tab.
-    if (isPlatformUsagePath(url.pathname) && request.method === "GET") {
-      const now = new Date();
-      const user = await userFromAccess(env.DB, claims, now);
-      if (!user) return accessDenied();
-      return handlePlatformUsage({ db: env.DB, userId: user.id, now });
-    }
-    // Owner only, behind the Access check above: Admin · Users' meter
-    // readout, every account's owner-cost meter and their total (T23),
-    // beside Cloudflare's own figures for the month.
-    if (isAdminUsersPath(url.pathname) && request.method === "GET") {
-      const now = new Date();
-      const user = await userFromAccess(env.DB, claims, now);
-      if (!user) return accessDenied();
-      return handleAdminUsers({ db: env.DB, viewerId: user.id, now, cloudflare: { token: env.CF_ANALYTICS_TOKEN, accountId: env.CF_ACCOUNT_ID, fetcher: fetch } });
-    }
-    // Owner only, behind the Access check above: Admin · NodeMaven (T28),
-    // the owner's NodeMaven connection, its state, traffic and proxy cost,
-    // the app's own NodeMaven key in the signed-in owner's vault.
-    if (isNodeMavenPath(url.pathname)) {
-      const now = new Date();
-      const user = await userFromAccess(env.DB, claims, now);
-      if (!user) return accessDenied();
-      return handleNodeMaven(request, { db: env.DB, vault: vaultItems(env.DB, env), userId: user.id, now });
-    }
-    // Owner only, behind the Access check above: M3 step 10 on the deployed
-    // Worker, on a made-up test user's own Run object (T21).
-    if (url.pathname === STORAGE_CHECK_PATH) {
-      return handleStorageCheck(request, env);
-    }
-    // Owner only, behind the Access check above: M3's reply control (T22),
-    // the signed-in user's own proof runs, their answers and their records.
-    if (url.pathname === REPLY_CONTROL_PATH) {
-      const user = await userFromAccess(env.DB, claims, new Date());
-      if (!user) return accessDenied();
-      return handleReplyControl(request, env, { userId: user.id });
-    }
-    // Owner only, behind the Access check above: M3 step 12, a usage check
-    // run for the signed-in user, its calls on their own OpenRouter key (T118).
-    if (isUsageCheckPath(url.pathname)) {
-      const user = await userFromAccess(env.DB, claims, new Date());
-      if (!user) return accessDenied();
-      return handleUsageCheck(request, { DB: env.DB, CHIEF: env.CHIEF, RUN: env.RUN, plugins: () => readProviderPlugins(env, env.DB) }, user.id);
-    }
-    // Owner only: behind the Cloudflare Access check above (T15).
-    if (url.pathname === PRICE_TABLE_PATH && request.method === "GET") {
-      const snapshot = await currentSnapshot(env.DB);
-      const rows = snapshot ? await readSnapshotRows(env.DB, snapshot.id) : [];
-      const catalog = snapshot ? await readStoredCatalog(env.DB, snapshot.id) : undefined;
-      const html = renderPriceTablePage({
-        snapshot,
-        rows,
-        alerts: await recentAlerts(env.DB),
-        sort: parseSort(url.searchParams),
-        strength: await readStrength(env.DB, snapshot, { rows, ...(catalog ? { catalog } : {}) }),
-        hosts: await readHostsWaiting(env.DB),
-        outputBounds: await readOutputBounds(env.DB),
-      });
-      return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
-    }
-    return json({ error: "not found" }, 404);
+    if (!isAppPath(new URL(request.url).pathname)) return fetch(request);
+    // Every page the sandbox serves says so; the real app's are untouched
+    // (src/deployment-mark.ts).
+    return markDeployment(await answerAppRequest(request, env));
   },
 
   // Two Cron Triggers (wrangler.jsonc): the daily refresh, and every minute
@@ -244,3 +131,135 @@ export default {
     await takeRoutedMail(message, env);
   },
 } satisfies ExportedHandler<Env>;
+
+// A request under the app's prefix, answered.
+async function answerAppRequest(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  // No path under the prefix is served without the owner's sign-in.
+  const claims = await readAccessIdentity(request, env);
+  if (!claims) return accessDenied();
+  if (url.pathname === HEALTH_PATH && request.method === "GET") {
+    return json({ status: "ok" });
+  }
+  // The app's home. The only screens so far are Models › Setup, so it
+  // opens the first of them until the dashboard has a home screen.
+  if (isHomePath(url.pathname) && request.method === "GET") {
+    return Response.redirect(`${url.origin}${PROVIDERS_PATH}`, 302);
+  }
+  // The signed-in user's own budgets; a token naming no person is refused.
+  if (url.pathname === BUDGETS_PATH && (request.method === "GET" || request.method === "POST")) {
+    const now = new Date();
+    const user = await userFromAccess(env.DB, claims, now);
+    if (!user) return accessDenied();
+    return handleBudgets(request, env.DB, user.id, now, { secrets: vaultSecrets(env.DB, env), plugins: await readProviderPlugins(env, env.DB) });
+  }
+  // Models › Setup › Providers, for the signed-in user. Access lets only
+  // the owner in until invitations bring friends (T45), so every viewer
+  // is the owner for now.
+  if (isProvidersPath(url.pathname)) {
+    const now = new Date();
+    const user = await userFromAccess(env.DB, claims, now);
+    if (!user) return accessDenied();
+    return handleProviders(request, {
+      db: env.DB,
+      plugins: await readProviderPlugins(env, env.DB),
+      readPlugins: () => readProviderPlugins(env, env.DB),
+      secrets: vaultSecrets(env.DB, env),
+      userId: user.id,
+      viewer: "owner",
+      appOrigin: readAppOrigin(env),
+      now,
+    });
+  }
+  // The old Models › Setup › Add a model page: models are chosen on each
+  // provider's Connect screen now, so it leads there.
+  if (url.pathname === ADD_MODEL_PATH && request.method === "GET") {
+    const provider = url.searchParams.get("provider");
+    return Response.redirect(`${url.origin}${PROVIDERS_PATH}${provider && /^[a-z]+$/.test(provider) ? `?provider=${provider}` : ""}`, 303);
+  }
+  // Models › Setup › Model for each task, for the signed-in user (T18);
+  // every viewer is the owner until invitations bring friends (T45).
+  if (isTaskModelsPath(url.pathname)) {
+    const now = new Date();
+    const user = await userFromAccess(env.DB, claims, now);
+    if (!user) return accessDenied();
+    return handleTaskModels(request, { db: env.DB, plugins: await readProviderPlugins(env, env.DB), userId: user.id, viewer: "owner", now });
+  }
+  // Models › Usage, for the signed-in user: the month's OpenRouter spend
+  // against the budget, per model and per task, from the ledger.
+  if (isUsagePath(url.pathname) && request.method === "GET") {
+    const now = new Date();
+    const user = await userFromAccess(env.DB, claims, now);
+    if (!user) return accessDenied();
+    return handleUsage({ db: env.DB, userId: user.id, now, secrets: vaultSecrets(env.DB, env), plugins: await readProviderPlugins(env, env.DB) });
+  }
+  // Platform Usage, the owner's own tab: the signed-in user's owner-cost
+  // meter (T23). Every viewer is the owner until invitations bring
+  // friends (T45), who never get this tab.
+  if (isPlatformUsagePath(url.pathname) && request.method === "GET") {
+    const now = new Date();
+    const user = await userFromAccess(env.DB, claims, now);
+    if (!user) return accessDenied();
+    return handlePlatformUsage({ db: env.DB, userId: user.id, now });
+  }
+  // Owner only, behind the Access check above: Admin · Users' meter
+  // readout, every account's owner-cost meter and their total (T23),
+  // beside Cloudflare's own figures for the month.
+  if (isAdminUsersPath(url.pathname) && request.method === "GET") {
+    const now = new Date();
+    const user = await userFromAccess(env.DB, claims, now);
+    if (!user) return accessDenied();
+    return handleAdminUsers({
+      db: env.DB,
+      viewerId: user.id,
+      now,
+      cloudflare: { token: env.CF_ANALYTICS_TOKEN, accountId: env.CF_ACCOUNT_ID, fetcher: fetch },
+      applications: env.CONTAINER_APPLICATIONS,
+    });
+  }
+  // Owner only, behind the Access check above: Admin · NodeMaven (T28),
+  // the owner's NodeMaven connection, its state, traffic and proxy cost,
+  // the app's own NodeMaven key in the signed-in owner's vault.
+  if (isNodeMavenPath(url.pathname)) {
+    const now = new Date();
+    const user = await userFromAccess(env.DB, claims, now);
+    if (!user) return accessDenied();
+    return handleNodeMaven(request, { db: env.DB, vault: vaultItems(env.DB, env), userId: user.id, now });
+  }
+  // Owner only, behind the Access check above: M3 step 10 on the deployed
+  // Worker, on a made-up test user's own Run object (T21).
+  if (url.pathname === STORAGE_CHECK_PATH) {
+    return handleStorageCheck(request, env);
+  }
+  // Owner only, behind the Access check above: M3's reply control (T22),
+  // the signed-in user's own proof runs, their answers and their records.
+  if (url.pathname === REPLY_CONTROL_PATH) {
+    const user = await userFromAccess(env.DB, claims, new Date());
+    if (!user) return accessDenied();
+    return handleReplyControl(request, env, { userId: user.id });
+  }
+  // Owner only, behind the Access check above: M3 step 12, a usage check
+  // run for the signed-in user, its calls on their own OpenRouter key (T118).
+  if (isUsageCheckPath(url.pathname)) {
+    const user = await userFromAccess(env.DB, claims, new Date());
+    if (!user) return accessDenied();
+    return handleUsageCheck(request, { DB: env.DB, CHIEF: env.CHIEF, RUN: env.RUN, plugins: () => readProviderPlugins(env, env.DB) }, user.id);
+  }
+  // Owner only: behind the Cloudflare Access check above (T15).
+  if (url.pathname === PRICE_TABLE_PATH && request.method === "GET") {
+    const snapshot = await currentSnapshot(env.DB);
+    const rows = snapshot ? await readSnapshotRows(env.DB, snapshot.id) : [];
+    const catalog = snapshot ? await readStoredCatalog(env.DB, snapshot.id) : undefined;
+    const html = renderPriceTablePage({
+      snapshot,
+      rows,
+      alerts: await recentAlerts(env.DB),
+      sort: parseSort(url.searchParams),
+      strength: await readStrength(env.DB, snapshot, { rows, ...(catalog ? { catalog } : {}) }),
+      hosts: await readHostsWaiting(env.DB),
+      outputBounds: await readOutputBounds(env.DB),
+    });
+    return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
+  }
+  return json({ error: "not found" }, 404);
+}

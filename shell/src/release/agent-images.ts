@@ -3,6 +3,8 @@
 // the deployed D1 and the registry.
 //
 //   releaseConfig(raw, kept, accountId) -> config   wrangler.jsonc with the image map
+//   agentContainer(raw) -> name | undefined          the container `Run` objects start
+//   imageRepository(container) -> repository         where that container's images are pushed
 //   seamsRefused(kept, accepted) -> KeptImage[]      kept tags this Worker would not speak
 //   previousRelease(pointers) -> tag | null          a rollback's target
 //   tagsToRetire(kept, pointers, inUse) -> tags      kept tags nothing needs any more
@@ -17,16 +19,13 @@
 // previous image and any tag a parked run started on, and a new tag becomes
 // startable with the Worker version its own pipeline deploys.
 
-export const AGENT_CONTAINER = "agent";
-export const AGENT_REPOSITORY = "chief-of-staff-agent";
-
 export interface KeptImage {
   tag: string;
   digest: string;
   seam: number;
 }
 
-type Raw = Record<string, unknown> & { containers?: Array<Record<string, unknown>> };
+type Raw = Record<string, unknown> & { containers?: Array<Record<string, unknown>>; exports?: Record<string, { container?: unknown }> };
 
 const TAG = /^agent-v\d+\.\d+\.\d+-\d+$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -36,24 +35,40 @@ export const isImageTag = (tag: string): boolean => TAG.test(tag);
 // A pipeline run's own URL, the `by` of a row it writes.
 export const isRunUrl = (url: string): boolean => /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/actions\/runs\/\d+(\/attempts\/\d+)?$/.test(url);
 
-export const imageRef = (accountId: string, digest: string): string => `registry.cloudflare.com/${accountId}/${AGENT_REPOSITORY}@${digest}`;
+// The agent container: the one `exports.Run.container` names, so the one each
+// Run object starts. `agent` in wrangler.jsonc; the sandbox's is its own
+// (wrangler.sandbox.jsonc), since a container application's name is unique in
+// the account.
+export const agentContainer = (raw: Raw): string | undefined => {
+  const name = raw.exports?.Run?.container;
+  return typeof name === "string" && (raw.containers ?? []).some((c) => c.name === name) ? name : undefined;
+};
+
+// Each container's images have their own registry repository:
+// `chief-of-staff-agent` for the real app's `agent`, and
+// `chief-of-staff-sandbox-agent` for the sandbox's, so a sandbox image never
+// lands under a tag of the real app's (a tag never moves).
+export const imageRepository = (container: string): string => `chief-of-staff-${container}`;
+
+export const imageRef = (accountId: string, container: string, digest: string): string => `registry.cloudflare.com/${accountId}/${imageRepository(container)}@${digest}`;
 
 // The config a release deploys: the repository's, with the agent container's
 // image map set to every kept tag. A config with no agent container yet is
 // returned as it is.
 export function releaseConfig(raw: Raw, kept: KeptImage[], accountId: string): Raw {
   const containers = raw.containers ?? [];
-  if (!containers.some((c) => c.name === AGENT_CONTAINER)) return raw;
+  const agent = agentContainer(raw);
+  if (agent === undefined) return raw;
   if (kept.length && !ACCOUNT.test(accountId)) throw new Error("CLOUDFLARE_ACCOUNT_ID is not an account id");
   const images: Record<string, { image: string }> = {};
   for (const k of kept) {
     if (!isImageTag(k.tag) || !DIGEST.test(k.digest)) throw new Error(`agent_images holds a row that is no image: ${JSON.stringify(k)}`);
-    images[k.tag] = { image: imageRef(accountId, k.digest) };
+    images[k.tag] = { image: imageRef(accountId, agent, k.digest) };
   }
   return {
     ...raw,
     containers: containers.map((c) => {
-      if (c.name !== AGENT_CONTAINER) return c;
+      if (c.name !== agent) return c;
       const { images: _, ...rest } = c;
       return kept.length ? { ...rest, images } : rest;
     }),

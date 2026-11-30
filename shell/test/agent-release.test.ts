@@ -10,7 +10,12 @@ const kept: KeptImage[] = [
   { tag: "agent-v0.1.0-1", digest: `sha256:${"a".repeat(64)}`, seam: 1 },
   { tag: "agent-v0.1.0-2", digest: `sha256:${"b".repeat(64)}`, seam: 1 },
 ];
-const raw = { name: "chief-of-staff-shell", containers: [{ name: "agent", scheduling_policy: "durable_object" }], vars: { APP_ORIGIN: "https://example.com" } };
+const raw = {
+  name: "chief-of-staff-shell",
+  containers: [{ name: "agent", scheduling_policy: "durable_object" }],
+  exports: { Run: { type: "durable-object", storage: "sqlite", container: "agent" } },
+  vars: { APP_ORIGIN: "https://example.com" },
+};
 
 describe("a release's image map", () => {
   it("holds every kept tag, each pinned by digest in the account's registry", () => {
@@ -32,6 +37,18 @@ describe("a release's image map", () => {
     expect(releaseConfig({ ...raw, containers: [{ name: "agent", images: { old: {} } }] }, [], ACCOUNT).containers).toEqual([{ name: "agent" }]);
     const none = { name: "x" };
     expect(releaseConfig(none, kept, ACCOUNT)).toBe(none);
+  });
+
+  it("maps the container Run starts, from its own registry repository", () => {
+    const sandbox = {
+      ...raw,
+      containers: [{ name: "sandbox-agent", scheduling_policy: "durable_object" }],
+      exports: { Run: { type: "durable-object", storage: "sqlite", container: "sandbox-agent" } },
+    };
+    expect(releaseConfig(sandbox, kept, ACCOUNT).containers?.[0]?.images).toEqual({
+      "agent-v0.1.0-1": { image: `registry.cloudflare.com/${ACCOUNT}/chief-of-staff-sandbox-agent@sha256:${"a".repeat(64)}` },
+      "agent-v0.1.0-2": { image: `registry.cloudflare.com/${ACCOUNT}/chief-of-staff-sandbox-agent@sha256:${"b".repeat(64)}` },
+    });
   });
 
   it("refuses a row that is not an image, or no account id", () => {

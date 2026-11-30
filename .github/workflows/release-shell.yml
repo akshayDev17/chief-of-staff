@@ -192,13 +192,25 @@ jobs:
           echo "container=$(echo "$out" | jq -r .container)" >> "$GITHUB_OUTPUT"
           echo "Agent image tags in this release's map: $(echo "$out" | jq -r '.tags | join(", ") | if . == "" then "none" else . end')" >> "$GITHUB_STEP_SUMMARY"
 
+      # Whose each container application on the account is (this app's own,
+      # the sandbox's), so Admin · Users sets the meter beside this app's
+      # containers only and shows the sandbox's on its own line
+      # (scripts/container-applications.mjs; README "The sandbox"). That read
+      # never stops a release: when it fails, the Worker is deployed without
+      # the map and Admin · Users says its figures are the whole account's.
       - name: Deploy the Worker as a tagged version
         if: steps.gate.outputs.go == 'true'
         env:
           TAG: ${{ steps.gate.outputs.tag }}
           ACCESS_TEAM_DOMAIN: ${{ vars.ACCESS_TEAM_DOMAIN }}
           ACCESS_AUD: ${{ vars.ACCESS_AUD }}
-        run: scripts/release-deploy.sh
+        run: |
+          if ! CONTAINER_APPLICATIONS="$(node scripts/container-applications.mjs)"; then
+            echo "::warning::The cost-line map of container applications could not be read: this release is deployed without CONTAINER_APPLICATIONS, so Admin · Users compares with the whole account until the next release."
+            CONTAINER_APPLICATIONS=""
+          fi
+          export CONTAINER_APPLICATIONS
+          scripts/release-deploy.sh
 
       # The release's live proof that it still starts what runs use: the tag
       # new runs start on, and the release before it (a rollback's target,

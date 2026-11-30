@@ -175,38 +175,43 @@ jobs:
       # sandbox Worker does not exist yet, or holds no VAULT_KEY, 32 fresh
       # random bytes are written to a file only this step reads, passed to
       # `wrangler deploy --secrets-file`, and deleted. It is never printed
-      # and never the real app's. Any other answer from the secrets listing
-      # stops the deploy rather than replace a key the sandbox already has.
+      # and never the real app's. Which case it is comes from Cloudflare's
+      # API answer for the Worker's secrets (their names only), by status and
+      # JSON: 200 with the list, or 404 with error code 10007 (no such
+      # Worker). Any other answer stops the deploy rather than replace a key
+      # the sandbox already has. The token goes to curl on stdin, never in
+      # its arguments, and the answer is never printed.
       - name: Deploy the Worker as a tagged version
         env:
           TAG: ${{ steps.tags.outputs.worker }}
         run: |
           set -euo pipefail
+          worker="$(jq -r .name wrangler.release.json)"
+          answer="$RUNNER_TEMP/worker-secrets.json"
+          status="$(curl -sS -K - -o "$answer" -w "%{http_code}" "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/workers/scripts/${worker}/secrets" <<<"header = \"Authorization: Bearer ${CLOUDFLARE_API_TOKEN}\"")" || true
+          vault_key="$(jq -rs --arg status "$status" '
+            if length != 1 then error("not one JSON value") else .[0] end
+            | if $status == "200" and .success == true and (.result | type) == "array" and all(.result[]; type == "object" and (.name | type) == "string")
+              then (if any(.result[]; .name == "VAULT_KEY") then "held" else "none" end)
+              elif $status == "404" and any(.errors[]; .code == 10007)
+              then "none"
+              else error("not an answer this step knows") end' "$answer" 2>/dev/null)" || vault_key=""
           secrets_file=""
-          if listing="$(npx wrangler secret list --config wrangler.release.json --format json 2>"$RUNNER_TEMP/secret-list.err")"; then
-            held=0
-            jq -es 'if length == 1 and (.[0] | type) == "array" and all(.[0][]; type == "object" and (.name | type) == "string") then any(.[0][]; .name == "VAULT_KEY") else error("not one JSON array of named secrets") end' <<<"$listing" >/dev/null || held=$?
-            case "$held" in
-              0) ;;
-              1) secrets_file="new" ;;
-              *)
-                echo "::error::The sandbox's secrets listing could not be read as one JSON array of named secrets (jq exit ${held}). Nothing was deployed, and no vault key was replaced."
-                exit 1
-                ;;
-            esac
-          elif grep -qF '[code: 10007]' "$RUNNER_TEMP/secret-list.err"; then
-            secrets_file="new"
-          else
-            cat "$RUNNER_TEMP/secret-list.err" >&2
-            exit 1
-          fi
-          if [ "$secrets_file" = "new" ]; then
-            secrets_file="$(umask 077 && mktemp "$RUNNER_TEMP/vault.XXXXXX")"
-            trap 'rm -f "$secrets_file"' EXIT
-            node -e 'process.stdout.write(JSON.stringify({ VAULT_KEY: require("node:crypto").randomBytes(32).toString("base64") }))' > "$secrets_file"
-            echo "The sandbox has no vault key yet: this version sets its own."
-          fi
-          # Whose each container application is, as for the real app's release.
+          case "$vault_key" in
+            held) ;;
+            none)
+              secrets_file="$(umask 077 && mktemp "$RUNNER_TEMP/vault.XXXXXX")"
+              trap 'rm -f "$secrets_file"' EXIT
+              node -e 'process.stdout.write(JSON.stringify({ VAULT_KEY: require("node:crypto").randomBytes(32).toString("base64") }))' > "$secrets_file"
+              echo "The sandbox has no vault key yet: this version sets its own."
+              ;;
+            *)
+              echo "::error::The sandbox Worker's secrets could not be read from Cloudflare (HTTP status ${status}). Nothing was deployed, and no vault key was made."
+              exit 1
+              ;;
+          esac
+          # Prints an empty line for the sandbox's config (SHELL_CONFIG), so
+          # the sandbox's deploy passes no CONTAINER_APPLICATIONS.
           CONTAINER_APPLICATIONS="$(node scripts/container-applications.mjs)"
           export CONTAINER_APPLICATIONS
           SECRETS_FILE="$secrets_file" scripts/release-deploy.sh
@@ -215,6 +220,11 @@ jobs:
         env:
           TAG: ${{ steps.tags.outputs.image }}
           WORKER_TAG: ${{ steps.tags.outputs.worker }}
+          # Twenty minutes, not the script's five: the every-minute cron
+          # answers the check, and Cloudflare can take up to 15 minutes to
+          # start a new or changed Cron Trigger, as on the sandbox Worker's
+          # first deploy (about ten minutes on 2026-11-30).
+          CHECK_TIMEOUT_S: 1200
         run: |
           by="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           node scripts/agent-images.mjs check "$TAG" "$by" "$WORKER_TAG"

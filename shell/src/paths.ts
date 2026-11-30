@@ -6,9 +6,13 @@
 // go to the origin untouched (index.ts).
 //
 // Every absolute path the Worker serves or renders is built from BASE_PATH
-// here, so the prefix is written once.
+// here, so the prefix is written once. Its value is the deployment's, written
+// into the Worker when it is built: `define.COS_BASE_PATH` in wrangler.jsonc
+// (`/chief-of-staff`, which the tests use too), and `/sandbox/chief-of-staff`
+// in the sandbox (wrangler.sandbox.jsonc; README "The sandbox").
 
-export const BASE_PATH = "/chief-of-staff";
+declare const COS_BASE_PATH: string;
+export const BASE_PATH = COS_BASE_PATH;
 
 // `/chief-of-staff` itself or anything under `/chief-of-staff/`; never a
 // sibling such as `/chief-of-staffx`.
