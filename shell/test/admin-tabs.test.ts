@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { adminHead } from "../src/admin-tabs";
 import { renderMain, renderNodeMavenPage } from "../src/nodemaven/page";
-import { TAB_PRERENDER, TITLE_ROW_STYLE } from "../src/providers/page-style";
+import { TITLE_ROW_STYLE } from "../src/providers/page-style";
 
 describe("the Admin heading row", () => {
   it("links every Admin page but the current one, in the order Runs, Users, NodeMaven", () => {
@@ -22,18 +22,11 @@ describe("the Admin heading row", () => {
     expect(renderMain({ view: {}, flash: {} }).startsWith(adminHead("Admin · NodeMaven", "/chief-of-staff/admin/nodemaven"))).toBe(true);
     const html = renderNodeMavenPage({ view: {}, flash: {} });
     expect(html).toContain("@view-transition { navigation: auto; }");
-    expect(html).toContain(TAB_PRERENDER);
   });
 
   it("draws Runs and Users on the Models sheet's ground and row, with the cross-page switch", () => {
     expect(TITLE_ROW_STYLE).toContain("body { background: var(--ground); }");
     expect(TITLE_ROW_STYLE).toContain(".title-row { view-transition-name: title-row; }");
     expect(TITLE_ROW_STYLE).toContain(".subtabs .on { view-transition-name: tab-on; }");
-  });
-
-  it("prerenders a tab only once it is pressed, never on hover alone", () => {
-    expect(JSON.parse(TAB_PRERENDER.replace(/^<script type="speculationrules">|<\/script>$/g, ""))).toEqual({
-      prerender: [{ where: { selector_matches: ".subtabs a" }, eagerness: "conservative" }],
-    });
   });
 });

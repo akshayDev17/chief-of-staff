@@ -78,11 +78,6 @@ export function tabHead(title: string, label: string, tabs: readonly Tab[], curr
   return `<div class="title-row"><h1>${title}</h1><nav class="subtabs" aria-label="${label}">${items}</nav></div>`;
 }
 
-// For each tab page's <head>: a tab pressed starts loading at once (on
-// pointer or touch down, never on hover alone, so no page is fetched that
-// is not opened), so the switch is ready by the time the press ends.
-export const TAB_PRERENDER = `<script type="speculationrules">{"prerender":[{"where":{"selector_matches":".subtabs a"},"eagerness":"conservative"}]}</script>`;
-
 export const PAGE_STYLE = `${tokens(":root")}
 *, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }

@@ -78,7 +78,7 @@ import type { Provider } from "../prices/types";
 import { PROVIDERS_PATH, TASK_MODELS_PATH, USAGE_PATH } from "../paths";
 import { ICON, priceText, rowAnchor, viewQuery } from "../providers/models-table";
 import { removedText } from "../providers/check";
-import { PAGE_STYLE, TAB_PRERENDER } from "../providers/page-style";
+import { PAGE_STYLE } from "../providers/page-style";
 import type { Viewer } from "../providers/page";
 import type { Link, PluginRegistry } from "../proxy/plugin";
 import { PROVIDER_NAMES } from "../proxy/proxy";
@@ -587,7 +587,6 @@ export function renderPickerPage(input: PickerPageInput): string {
 <link rel="icon" href="data:,">
 <script>document.documentElement.className += " js";</script>
 <style>${PAGE_STYLE}${CSS}</style>
-${TAB_PRERENDER}
 </head>
 <body>
 <main class="screen" id="screen">

@@ -69,7 +69,7 @@ import { TEST_TASK } from "../proxy/proxy";
 import { MAKER_CHIPS_HTML, MAKER_FILTER_CSS, MAKER_FILTER_HTML, MAKER_FILTER_JS, makerKey, makerRowAttrs, nameMakers } from "./maker-filter";
 import { readKeySpend, readMonthChecks, type KeySpend, type MonthChecks } from "../proxy/checks";
 import { modelsHead } from "./setup-tabs";
-import { TAB_PRERENDER, TITLE_ROW_STYLE } from "../providers/page-style";
+import { TITLE_ROW_STYLE } from "../providers/page-style";
 import { taskById } from "./tasks";
 import { readMonthUsage, type MonthUsage, type UsageLine } from "./usage";
 import { CHECKS_CSS, renderChecksCard } from "./usage-checks";
@@ -323,7 +323,6 @@ export function renderUsagePage(input: UsagePageInput): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Models · Usage · Chief of staff</title>
 <style>${PAGE_CSS}${CONTROLS_CSS}${BAR_CSS}${MAKER_FILTER_CSS}${CSS}${CHECKS_CSS}${TITLE_ROW_STYLE}</style>
-${TAB_PRERENDER}
 </head>
 <body>
 <main class="screen">

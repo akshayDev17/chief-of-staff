@@ -14,7 +14,6 @@ import { CATALOG_VERSION } from "../src/prices/openrouter";
 import { writeSnapshot } from "../src/prices/store";
 import { disconnectProvider } from "../src/providers/check";
 import { handleProviders } from "../src/providers/page";
-import { TAB_PRERENDER } from "../src/providers/page-style";
 import { setBudget } from "../src/proxy/budgets";
 import { handleBudgets } from "../src/proxy/budgets-page";
 import { writeConnection } from "../src/proxy/connections";
@@ -184,7 +183,6 @@ describe("the page", () => {
     // The Setup look only: no pill tabs, and the cross-page switch on.
     expect(html).not.toMatch(/\.subtabs > span, \.subtabs > a \{[^}]*999px/);
     expect(html).toContain("@view-transition { navigation: auto; }");
-    expect(html).toContain(TAB_PRERENDER);
     await connect();
     const plugins = { openrouter: testPlugin() };
     const setup = [
@@ -195,7 +193,6 @@ describe("the page", () => {
     for (const s of setup) {
       expect(s).toContain(`<div class="title-row"><h1>Models</h1><nav class="subtabs" aria-label="Models"><span class="on" aria-current="page">Setup</span><a href="${USAGE_PATH}">Usage</a></nav></div>`);
       expect(s).toContain("@view-transition { navigation: auto; }");
-      expect(s).toContain(TAB_PRERENDER);
     }
   });
 });
