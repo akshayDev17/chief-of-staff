@@ -102,7 +102,7 @@ export function disconnectNodeMaven(deps: ConnectDeps): Promise<Outcome> {
       if (!revoked.ok && ![401, 404].includes(revoked.refusal.status)) {
         const { status, message } = revoked.refusal;
         const details = status ? { details: `${status}: ${message}` } : {};
-        if (status === 403) return { problem: `NodeMaven refused to revoke the app's key, so it is still connected. Delete the key named ${APP_KEY_NAME} in NodeMaven's dashboard, under Profile, then API key.`, ...details, openNodeMaven: true };
+        if (status === 403) return { problem: `NodeMaven refused to revoke the app's key, so it is still connected. Delete the key named ${APP_KEY_NAME} in NodeMaven's dashboard.`, ...details, openNodeMaven: true };
         return { problem: status === 0 ? "NodeMaven didn't answer, so the app's key is still connected. Try again." : "NodeMaven didn't revoke the app's key, so it is still connected. Try again.", ...details };
       }
     }

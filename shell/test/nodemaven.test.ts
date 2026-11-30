@@ -421,7 +421,7 @@ describe("Disconnect and Connect a different NodeMaven account", () => {
     const refused = await post("disconnect");
     expect(refused.status).toBe(400);
     const card = await main(refused);
-    expect(text(card.main)).toContain("NodeMaven refused to revoke the app's key, so it is still connected. Delete the key named chief-of-staff in NodeMaven's dashboard, under Profile, then API key.");
+    expect(text(card.main)).toContain("NodeMaven refused to revoke the app's key, so it is still connected. Delete the key named chief-of-staff in NodeMaven's dashboard.");
     expect(card.main).toContain('href="https://dashboard.nodemaven.com/"');
     expect(await readLink(env.DB, vault())).toBeDefined();
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM vault_items").first<{ n: number }>())?.n).toBeGreaterThan(0);
