@@ -415,9 +415,18 @@ describe("Disconnect and Connect a different NodeMaven account", () => {
     expect(await readLink(env.DB, vault())).toBeUndefined();
   });
 
-  it("keeps the connection and the key when NodeMaven refuses the revoke (403), with a link to delete it there", async () => {
+  it("forgets a key NodeMaven answers 403 for on the revoke and on a second read, since the key is dead", async () => {
     await connectAndChoose();
     nm.keys.clear();
+    const j = await main(await post("disconnect"));
+    expect(text(j.main)).toContain("Disconnected. NodeMaven no longer knew the app's key, so there was nothing to revoke.");
+    expect(await readLink(env.DB, vault())).toBeUndefined();
+    expect(nm.calls.filter((c) => c.method === "GET" && c.path === "/account/").length).toBeGreaterThan(0);
+  });
+
+  it("keeps the connection and the key when NodeMaven refuses the revoke (403) for a key it still accepts, with a link to delete it there", async () => {
+    await connectAndChoose();
+    nm.state.fail.revoke = { status: 403, body: { error: { code: "forbidden", message: "Forbidden", retryable: false } } };
     const refused = await post("disconnect");
     expect(refused.status).toBe(400);
     const card = await main(refused);

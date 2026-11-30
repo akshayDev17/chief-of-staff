@@ -50,10 +50,12 @@ be revoked without touching the owner's own key.
 state and every sub-user record. A key NodeMaven answers 401 or 404 for is
 already gone there and is forgotten too; any other failure keeps the
 connection and says so, so the key is never left valid at NodeMaven while the
-card says Disconnected. A 403 is such a failure: the card says NodeMaven
-refused the revoke and links to NodeMaven to delete the key named
-`chief-of-staff` there. Disconnect forgets the sub-user records only;
-nothing is deleted at NodeMaven for them. **Connect a different NodeMaven
+card says Disconnected. A 403 may mean the key is dead or that it may not
+revoke itself, so the app reads `GET /account/` once with that key: refused
+again (401 or 403), the key is dead and is forgotten too; answered, the key
+is live, so the card says NodeMaven refused the revoke and links to NodeMaven
+to delete the key named `chief-of-staff` there. Disconnect forgets the
+sub-user records only; nothing is deleted at NodeMaven for them. **Connect a different NodeMaven
 account** is Disconnect followed by Connect: in v1 everything tied to the old
 account is lost, its sub-users and their usage included.
 
@@ -111,7 +113,7 @@ for an account whose per-sub-user figures are missing, needs the browser
 ## Not documented by NodeMaven
 
 - Whether a sub-key may revoke itself (`DELETE /api-keys/{id}` with that same
-  key); the app holds no other key. A 403 there keeps the connection.
+  key); the app holds no other key. A 403 there is told apart by one `GET /account/`.
 - The status `POST /api-keys` answers for a key NodeMaven does not accept;
   `GET /users/me` documents 403. The card treats 401 and 403 as that.
 - Whether a GB in NodeMaven's price is 1000³ or 1024³ bytes; the cost uses

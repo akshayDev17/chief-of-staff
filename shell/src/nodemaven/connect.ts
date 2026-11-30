@@ -14,7 +14,7 @@
 // "Connect a different NodeMaven account" disconnects first.
 
 import { AppNotConfigured } from "../app-config";
-import { APP_KEY_NAME, mintAppKey, readIndianStates, revokeAppKey, type IndianState } from "./api";
+import { APP_KEY_NAME, mintAppKey, readAccountStatus, readIndianStates, revokeAppKey, type IndianState } from "./api";
 import { checkVaultOpens, clearLink, readConnectionOwner, readLink, saveAppKey, saveState, type OwnerVault } from "./store";
 
 export interface ConnectDeps {
@@ -85,11 +85,20 @@ export function chooseState(deps: ConnectDeps, code: string, now: Date): Promise
   });
 }
 
+// One read with the key itself: refused again (401, 403) means NodeMaven no
+// longer accepts it.
+async function keyRefused(appKey: string, fetcher?: typeof fetch): Promise<boolean> {
+  const probe = await readAccountStatus(appKey, fetcher);
+  return !probe.ok && (probe.refusal.status === 401 || probe.refusal.status === 403);
+}
+
 // Revokes the app's key at NodeMaven first; only then is it forgotten. A key
 // NodeMaven answers 401 or 404 for is already gone there, so it is forgotten
-// too. Any other failure, a 403 included (the key may be refused the right to
-// revoke itself), keeps the connection as it is, with the problem, so the key
-// is never left valid at NodeMaven while the card says Disconnected.
+// too. A 403 may mean the key is dead or that it may not revoke itself, so the
+// key is probed once (GET /account/): refused again (401, 403) it is dead and
+// forgotten; answered, it is live and the connection stays. Any other failure
+// keeps the connection as it is, with the problem, so the key is never left
+// valid at NodeMaven while the card says Disconnected.
 export function disconnectNodeMaven(deps: ConnectDeps): Promise<Outcome> {
   return inVault(async (): Promise<Outcome> => {
     const owner = await readConnectionOwner(deps.db);
@@ -98,12 +107,15 @@ export function disconnectNodeMaven(deps: ConnectDeps): Promise<Outcome> {
     let alreadyGone = !link;
     if (link) {
       const revoked = await revokeAppKey(link.appKey.secret, link.appKey.id, deps.fetcher);
-      alreadyGone = !revoked.ok;
-      if (!revoked.ok && ![401, 404].includes(revoked.refusal.status)) {
+      if (!revoked.ok) {
         const { status, message } = revoked.refusal;
-        const details = status ? { details: `${status}: ${message}` } : {};
-        if (status === 403) return { problem: `NodeMaven refused to revoke the app's key, so it is still connected. Delete the key named ${APP_KEY_NAME} in NodeMaven's dashboard.`, ...details, openNodeMaven: true };
-        return { problem: status === 0 ? "NodeMaven didn't answer, so the app's key is still connected. Try again." : "NodeMaven didn't revoke the app's key, so it is still connected. Try again.", ...details };
+        const deadKey = status === 403 && (await keyRefused(link.appKey.secret, deps.fetcher));
+        alreadyGone = status === 401 || status === 404 || deadKey;
+        if (!alreadyGone) {
+          const details = status ? { details: `${status}: ${message}` } : {};
+          if (status === 403) return { problem: `NodeMaven refused to revoke the app's key, so it is still connected. Delete the key named ${APP_KEY_NAME} in NodeMaven's dashboard.`, ...details, openNodeMaven: true };
+          return { problem: status === 0 ? "NodeMaven didn't answer, so the app's key is still connected. Try again." : "NodeMaven didn't revoke the app's key, so it is still connected. Try again.", ...details };
+        }
       }
     }
     await clearLink(deps.db, deps.vault, { ownerUserId: owner });
