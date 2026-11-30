@@ -65,7 +65,7 @@ describe("the reply control", () => {
     expect(response.status).toBe(200);
     const html = await response.text();
     expect(html).toContain("<title>Runs · Admin · Chief of staff</title>");
-    expect(html).toContain(`<div class="title-row"><h1>Admin · Runs</h1><nav class="subtabs" aria-label="Admin"><span class="on" aria-current="page">Runs</span><a href="/chief-of-staff/admin/users">Users</a><a href="/chief-of-staff/admin/nodemaven">NodeMaven</a></nav></div>`);
+    expect(html).toContain(`<div class="title-row"><h1>Admin</h1><nav class="subtabs" aria-label="Admin"><span class="on" aria-current="page">Runs</span><a href="/chief-of-staff/admin/users">Users</a><a href="/chief-of-staff/admin/nodemaven">NodeMaven</a></nav></div>`);
     expect(html).toContain("@view-transition { navigation: auto; }");
     expect(html).toContain("Start a proof run");
     expect(html).toContain("Hold the container open for my answer for 10 minutes first");

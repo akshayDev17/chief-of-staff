@@ -176,7 +176,7 @@ export function renderAdminUsersPage(input: AdminUsersInput): string {
 </head>
 <body>
 <main class="screen">
-${adminHead("Admin · Users", ADMIN_USERS_PATH)}
+${adminHead(ADMIN_USERS_PATH)}
 <section class="card lead" aria-labelledby="meter-h"><h2 id="meter-h">What every account costs you this month</h2>
 <p class="fig"><span class="big">${meterMoney(all.usd)}</span><span class="of">at Cloudflare's prices</span></p>
 <p class="small muted">Container time since ${dayMonth(input.from)}, for every account and the agent image's checks, as of ${hhmm(input.now)}. Today: ${meterMoney(allToday.usd)}.</p>

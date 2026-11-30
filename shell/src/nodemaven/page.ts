@@ -236,7 +236,7 @@ function bannerPart(flash: Flash): string {
 }
 
 export function renderMain(state: CardState): string {
-  return `${adminHead("Admin · NodeMaven", ADMIN_NODEMAVEN_PATH)}
+  return `${adminHead(ADMIN_NODEMAVEN_PATH)}
 <div data-part="banner">${bannerPart(state.flash)}</div>
 <section class="block" aria-labelledby="h-nm">
 <div class="block-head"><h2 id="h-nm">Home internet addresses</h2><p class="sub">Every user's LinkedIn and portal browsers go out through your NodeMaven account.</p></div>

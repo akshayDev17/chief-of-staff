@@ -7,19 +7,20 @@ import { renderMain, renderNodeMavenPage } from "../src/nodemaven/page";
 import { TITLE_ROW_STYLE } from "../src/providers/page-style";
 
 describe("the Admin heading row", () => {
-  it("links every Admin page but the current one, in the order Runs, Users, NodeMaven", () => {
-    expect(adminHead("Admin · NodeMaven", "/chief-of-staff/admin/nodemaven")).toBe(
-      `<div class="title-row"><h1>Admin · NodeMaven</h1><nav class="subtabs" aria-label="Admin"><a href="/chief-of-staff/admin/runs">Runs</a><a href="/chief-of-staff/admin/users">Users</a><span class="on" aria-current="page">NodeMaven</span></nav></div>`,
+  it("links every Admin page but the current one, in the order Runs, Users, NodeMaven, under the one heading Admin", () => {
+    expect(adminHead("/chief-of-staff/admin/nodemaven")).toBe(
+      `<div class="title-row"><h1>Admin</h1><nav class="subtabs" aria-label="Admin"><a href="/chief-of-staff/admin/runs">Runs</a><a href="/chief-of-staff/admin/users">Users</a><span class="on" aria-current="page">NodeMaven</span></nav></div>`,
     );
+    for (const path of ["/chief-of-staff/admin/runs", "/chief-of-staff/admin/users", ""]) expect(adminHead(path)).toContain("<h1>Admin</h1>");
   });
 
   it("links all three from a page that is none of them, such as one run's page", () => {
-    expect(adminHead("Admin · Runs", "")).not.toContain("aria-current");
-    expect(adminHead("Admin · Runs", "").match(/<a href=/g)).toHaveLength(3);
+    expect(adminHead("")).not.toContain("aria-current");
+    expect(adminHead("").match(/<a href=/g)).toHaveLength(3);
   });
 
   it("opens the NodeMaven card's main, so the in-page swap keeps it, and the page has the cross-page switch", () => {
-    expect(renderMain({ view: {}, flash: {} }).startsWith(adminHead("Admin · NodeMaven", "/chief-of-staff/admin/nodemaven"))).toBe(true);
+    expect(renderMain({ view: {}, flash: {} }).startsWith(adminHead("/chief-of-staff/admin/nodemaven"))).toBe(true);
     const html = renderNodeMavenPage({ view: {}, flash: {} });
     expect(html).toContain("@view-transition { navigation: auto; }");
   });

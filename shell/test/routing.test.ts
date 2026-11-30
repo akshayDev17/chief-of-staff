@@ -90,7 +90,8 @@ describe("under /chief-of-staff", () => {
     const response = await signedIn("/chief-of-staff/admin/nodemaven");
     expect(response.status).toBe(200);
     const html = await response.text();
-    expect(html).toContain("<h1>Admin · NodeMaven</h1>");
+    expect(html).toContain("<title>Admin · NodeMaven · Chief of staff</title>");
+    expect(html).toContain(`<h1>Admin</h1><nav class="subtabs" aria-label="Admin">`);
     expect(html).toContain('action="/chief-of-staff/admin/nodemaven/connect"');
     expect((await signedIn("/chief-of-staff/admin/nodemaven/elsewhere")).status).toBe(404);
   });

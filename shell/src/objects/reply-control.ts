@@ -318,7 +318,7 @@ table.stackable td.mono::before { font: 600 .75rem/1.45 Georgia, "Iowan Old Styl
 </head>
 <body>
 <main class="screen">
-${adminHead("Admin · Runs", title === "Runs" ? REPLY_CONTROL_PATH : "")}
+${adminHead(title === "Runs" ? REPLY_CONTROL_PATH : "")}
 ${body}
 </main>
 ${IN_PAGE_SCRIPT}
