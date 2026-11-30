@@ -17,7 +17,7 @@
 // (post-redirect-get), any problem in a flash cookie shown once. The owner's
 // key is never echoed back: its field is always empty.
 
-import { adminTabs } from "../admin-tabs";
+import { ADMIN_HEAD_CSS, adminHead } from "../admin-tabs";
 import { ADMIN_NODEMAVEN_PATH } from "../paths";
 import { esc, nbDate } from "../prices/page";
 import { PAGE_STYLE } from "../providers/page-style";
@@ -236,7 +236,7 @@ function bannerPart(flash: Flash): string {
 }
 
 export function renderMain(state: CardState): string {
-  return `<div class="title-row"><h1>Admin · NodeMaven</h1>${adminTabs(ADMIN_NODEMAVEN_PATH)}</div>
+  return `${adminHead("Admin · NodeMaven", ADMIN_NODEMAVEN_PATH)}
 <div data-part="banner">${bannerPart(state.flash)}</div>
 <section class="block" aria-labelledby="h-nm">
 <div class="block-head"><h2 id="h-nm">Home internet addresses</h2><p class="sub">Every user's LinkedIn and portal browsers go out through your NodeMaven account.</p></div>
@@ -350,7 +350,7 @@ export function renderNodeMavenPage(state: CardState): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Admin · NodeMaven · Chief of staff</title>
 <link rel="icon" href="data:,">
-<style>${PAGE_STYLE}${CSS}</style>
+<style>${PAGE_STYLE}${CSS}${ADMIN_HEAD_CSS}</style>
 </head>
 <body>
 <main class="screen" id="screen">
