@@ -257,7 +257,9 @@ included:
   one synchronous write; a second is refused while it runs, and none starts
   while the switch is off, a stop is open or LinkedIn work is paused. The
   slot is freed when the run ends (`Run.finish` or `fail` tells the Chief),
-  or, if that never reached the Chief, when the next sitting asks.
+  or, if that never reached the Chief, when the next sitting asks. A run with
+  no record yet may still be starting, so it keeps the slot for
+  `SITTING_START_SECONDS` (5 minutes) and is then closed as lost.
 - **The page gate.** Before every LinkedIn page load the sitting's
   container asks `POST /v1/linkedin/page` on sessions.cos; its `Run` object
   asks the Chief, naming its own run. A run that does not hold the slot, the
