@@ -7,7 +7,8 @@
 // The sandbox is the same code at its own address with its own data, so the
 // config it deploys is the real app's with the sandbox's own resources put
 // in. It refuses, naming what to change, whenever the result could reach one
-// of the real app's resources or would run differently from the real app.
+// of the real app's resources, take a request outside the sandbox's own
+// address, or would run differently from the real app.
 
 type Raw = Record<string, unknown>;
 type Entry = Record<string, unknown>;
@@ -21,6 +22,17 @@ type Entry = Record<string, unknown>;
 const TAKEN_AS_IS = new Set(["main", "compatibility_date", "workers_dev", "vars", "dev", "durable_objects", "triggers", "version_metadata"]);
 
 const PLACEHOLDER_ID = "00000000-0000-0000-0000-000000000000";
+
+// The sandbox's own address and container application. A branch is deployed
+// to the sandbox before anyone has reviewed it, so these are held here and
+// not read from wrangler.sandbox.jsonc. A route is one of these three
+// patterns and no other: a pattern on another host, with a wildcard host or
+// on a shorter or different path would take requests meant for the real app
+// or the site. The `*` form is the committed one, the only pattern that also
+// matches `/sandbox/chief-of-staff?<query>` (wrangler.jsonc, "routes").
+const SANDBOX_ADDRESS = "akshayprabhakant.com/sandbox/chief-of-staff";
+const SANDBOX_ROUTES = new Set([SANDBOX_ADDRESS, `${SANDBOX_ADDRESS}*`, `${SANDBOX_ADDRESS}/*`]);
+const SANDBOX_CONTAINER = "sandbox-agent";
 
 const entries = (value: unknown): Entry[] => (Array.isArray(value) ? value.filter((e): e is Entry => typeof e === "object" && e !== null) : []);
 const strings = (values: unknown[]): string[] => values.filter((v): v is string => typeof v === "string" && v !== "");
@@ -66,6 +78,18 @@ export function sandboxConfig(base: Raw, sandbox: Raw): Raw {
   }
   if (entries(sandbox.d1_databases).some((d) => d.database_id === PLACEHOLDER_ID)) {
     problems.push("wrangler.sandbox.jsonc still has the placeholder database_id: the sandbox's D1 database is not created yet (README \"The sandbox\")");
+  }
+  for (const route of "routes" in sandbox ? [sandbox.routes].flat() : []) {
+    const pattern = typeof route === "string" ? route : (route as Entry | null)?.pattern;
+    if (typeof pattern !== "string") problems.push("wrangler.sandbox.jsonc \"routes\" has a route with no pattern: the sandbox's route is written out, so it can be checked");
+    else if (!SANDBOX_ROUTES.has(pattern)) problems.push(`wrangler.sandbox.jsonc "routes" has ${pattern}, which is not the sandbox's own address: only ${[...SANDBOX_ROUTES].join(", ")}`);
+  }
+  for (const container of entries(sandbox.containers)) {
+    if (container.name !== SANDBOX_CONTAINER) problems.push(`wrangler.sandbox.jsonc "containers" names ${String(container.name)}, not the sandbox's own ${SANDBOX_CONTAINER}`);
+  }
+  for (const [cls, declared] of Object.entries((sandbox.exports as Record<string, Entry | null> | undefined) ?? {})) {
+    const container = declared?.container;
+    if (container !== undefined && container !== SANDBOX_CONTAINER) problems.push(`wrangler.sandbox.jsonc "exports" has ${cls} start the container ${String(container)}: the sandbox starts only its own, ${SANDBOX_CONTAINER}`);
   }
   if ("containers" in sandbox && withoutNames(sandbox.containers) !== withoutNames(base.containers)) {
     problems.push("wrangler.sandbox.jsonc \"containers\" differ from wrangler.jsonc's in more than their names");

@@ -5,8 +5,9 @@
 // the sandbox's database id is the placeholder, writes the real app's config
 // with the sandbox's own Worker, path, route, database and container once it
 // is not, and refuses a resource the real app adds that the sandbox does not
-// replace, any of the real app's own names, and a sandbox that would run
-// other classes. It also runs scripts/container-applications.mjs with a
+// replace, any of the real app's own names, a sandbox that would run other
+// classes, a route that could match a path outside the sandbox's own, and a
+// class that would start any container but the sandbox's own. It also runs scripts/container-applications.mjs with a
 // stand-in `npx`: on the real app's config it names this app's and the
 // sandbox's applications and no other, and on the sandbox's config it prints
 // nothing and reads nothing. These check the scripts' rules only: that the
@@ -93,6 +94,40 @@ try {
   refused("the real app's container", run(base, { ...created, containers: base.containers }), '"containers" names agent');
   refused("a binding only the sandbox has", run(base, { ...created, kv_namespaces: [{ binding: "KV", id: "x" }] }), 'sets "kv_namespaces", which wrangler.jsonc does not have');
   refused("other classes", run(base, { ...created, exports: { Chief: base.exports.Chief } }), '"exports" declare other classes');
+
+  // A branch is deployed to the sandbox before anyone has reviewed it, so
+  // its route may match nothing outside the sandbox's own path, and its
+  // classes may start no container but the sandbox's own.
+  const address = "akshayprabhakant.com/sandbox/chief-of-staff";
+  const routed = (routes) => run(base, { ...created, routes });
+  const zoned = (pattern) => [{ pattern, zone_name: "akshayprabhakant.com" }];
+  for (const pattern of [address, `${address}/*`]) {
+    const result = routed(zoned(pattern));
+    if (result.status !== 0) fail(`the sandbox's own route ${pattern} was refused: ${result.stderr}`);
+    expect(`the route ${pattern}`, JSON.parse(readFileSync(out, "utf8")).routes.map((r) => r.pattern), [pattern]);
+  }
+  const elsewhere = [
+    "akshayprabhakant.com/chief-of-staff/*",
+    "akshayprabhakant.com/*",
+    "akshayprabhakant.com/sandbox/*",
+    "akshayprabhakant.com/sandbox/chief*",
+    `${address}-2*`,
+    `*${address}*`,
+    `*.${address}*`,
+    "example.com/sandbox/chief-of-staff*",
+  ];
+  for (const pattern of elsewhere) refused(`the route ${pattern}`, routed(zoned(pattern)), `"routes" has ${pattern}, which is not the sandbox's own address`);
+  refused("a route outside the sandbox beside its own", routed([...created.routes, ...zoned("akshayprabhakant.com/*")]), '"routes" has akshayprabhakant.com/*, which is not the sandbox\'s own address');
+  refused("a route written as a string", routed(["akshayprabhakant.com/*"]), '"routes" has akshayprabhakant.com/*, which is not the sandbox\'s own address');
+  refused("a route with no pattern", routed([{ zone_name: "akshayprabhakant.com" }]), '"routes" has a route with no pattern');
+  const starting = (cls, container) => ({ ...created.exports, [cls]: { ...created.exports[cls], container } });
+  refused("Run starting the real app's container", run(base, { ...created, exports: starting("Run", base.exports.Run.container) }), '"exports" has Run start the container agent');
+  refused("another class starting the real app's container", run(base, { ...created, exports: starting("Chief", base.exports.Run.container) }), '"exports" has Chief start the container agent');
+  refused(
+    "a container application that is not the sandbox's",
+    run(base, { ...created, containers: created.containers.map((c) => ({ ...c, name: "other-agent" })), exports: starting("Run", "other-agent") }),
+    '"containers" names other-agent, not the sandbox\'s own sandbox-agent',
+  );
   console.log("check-sandbox-config: ok");
 } finally {
   rmSync(dir, { recursive: true, force: true });
