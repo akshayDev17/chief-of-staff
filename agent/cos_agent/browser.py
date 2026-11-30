@@ -121,8 +121,9 @@ def launch_options(proxy: Proxy | None) -> dict[str, Any]:
     With the user's NodeMaven session (T28), Chrome's traffic stays on it
     (the owner's option A, 2026-11-30):
       - the session is Chrome's only proxy, with no direct fallback: Chrome
-        fails a request the gateway refuses rather than going direct (only
-        loopback, the container's own pages, is never proxied);
+        fails a request the gateway refuses rather than going direct, and
+        every request, loopback included, goes to the gateway, so the
+        container's own pages are not reachable in a session run;
       - WebRTC sends no UDP outside the proxy
         (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`);
       - Chrome resolves no host name itself but the gateway's: every other
