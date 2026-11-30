@@ -42,7 +42,12 @@ ARG COS_IMAGE_TAG=unreleased
 # LITELLM_LOCAL_MODEL_COST_MAP: LiteLLM otherwise fetches its model price
 # list from the internet at import, which the container cannot reach; the
 # app's own price table is the shell's (design-v3 1.3).
+# HOME=/tmp: the agent user has no home directory, and Chrome's crash
+# reporter wants a writable one. Without it, on a native amd64 host, Chrome
+# died at launch with SIGTRAP ("chrome_crashpad_handler: --database is
+# required"). /tmp is the one place the container may write.
 ENV PATH=/opt/venv/bin:$PATH \
+    HOME=/tmp \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     LITELLM_LOCAL_MODEL_COST_MAP=True \
