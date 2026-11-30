@@ -91,13 +91,12 @@ const gap = (n: number, show: (n: number) => string): string => (Math.abs(n) < 0
 
 // The rest of the account's container usage, each on its own line, so the
 // sandbox's spend (README "The sandbox") never hides in this app's figures.
-// The other deployment's line is always shown, $0 included; other apps only
-// when they used anything.
-function elsewhere(lines: Record<"sandbox" | "real" | "other", ContainerSums>, roles: Map<string, ApplicationRole>): string {
-  const isSandbox = [...roles.values()].includes("real");
+// The sandbox's line is always shown, $0 included; other apps only when
+// they used anything.
+function elsewhere(lines: Record<"sandbox" | "other", ContainerSums>): string {
   const used = (s: ContainerSums) => s.memoryByteSeconds + s.cpuSeconds + s.diskByteSeconds > 0;
   const shown: [string, ContainerSums][] = [
-    isSandbox ? ["Real app", lines.real] : ["Sandbox", lines.sandbox],
+    ["Sandbox", lines.sandbox],
     ...(used(lines.other) ? [["Other apps on the account", lines.other] as [string, ContainerSums]] : []),
   ];
   const row = ([name, s]: [string, ContainerSums]) =>
@@ -138,7 +137,7 @@ function besideCloudflare(all: MeterLine, cf: UsageRead, unfinished: string, rol
 ${rows.map(([what, unit, meter, theirs, show]) => `<tr><th scope="row">${what}<span class="u-sub${unit.includes(" ") ? "" : " unit"}">${unit}</span></th><td class="num">${show(meter)}</td><td class="num">${show(theirs)}</td><td class="num">${gap(meter - theirs, show)}</td></tr>`).join("\n")}
 </tbody>
 </table></div>
-${lines && roles ? elsewhere(lines, roles) : ""}`;
+${lines ? elsewhere(lines) : ""}`;
   } else {
     body = `<p class="small">Cloudflare's figures could not be read: ${USAGE_FAILURE_TEXT[cf.failure]}. Compare the total above with the Containers usage on the Cloudflare dashboard.</p>`;
   }

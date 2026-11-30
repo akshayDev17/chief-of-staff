@@ -208,18 +208,15 @@ describe("Admin · Users beside Cloudflare's figures", () => {
     expect(html).not.toContain("not told which of the account's containers");
   });
 
-  it("always shows the sandbox's line on the real app, $0 included, and the real app's line on the sandbox", async () => {
+  it("always shows the sandbox's line, $0 included", async () => {
     const realOnly = () => Response.json({ data: { viewer: { accounts: [{ containersUsageAdaptiveGroups: [byApp("app-real", 2 ** 30 * 3600, 60, 4e9 * 3600)] }] } }, errors: null });
     const real = await page(cloudflare(realOnly).fetcher, NOW, "app-real=this");
     expect(real).toContain(`<tr><th scope="row">Sandbox<span class="u-sub">${units(0)} GiB-hours · ${units(0)} vCPU-minutes · ${units(0)} GB-hours</span></th><td class="num">${meterMoney(0)}</td></tr>`);
     expect(real).not.toContain("Other apps on the account");
-    const sandbox = await page(cloudflare(threeApps).fetcher, NOW, "app-sandbox=this,app-real=real");
-    expect(sandbox).toContain(`<tr><th scope="row">Real app<span class="u-sub">${units(2)} GiB-hours`);
-    expect(sandbox).not.toContain(`<tr><th scope="row">Sandbox`);
   });
 
   it("says the figures are the whole account's, the sandbox's included, when the release named no application as this app's", async () => {
-    for (const applications of [undefined, "", "app-sandbox=sandbox", "app-real=mine", "app real=this"]) {
+    for (const applications of [undefined, "", "app-sandbox=sandbox", "app-real=mine", "app-sandbox=this,app-real=real", "app real=this"]) {
       const html = await page(cloudflare(threeApps).fetcher, NOW, applications);
       expect(html, String(applications)).toContain("for the whole Cloudflare account, 1 November to 20 November (UTC days). This version of the app was not told which of the account's containers are its own, so the sandbox's are in these figures.");
       expect(html, String(applications)).not.toContain("Not this app's, not in the meter");

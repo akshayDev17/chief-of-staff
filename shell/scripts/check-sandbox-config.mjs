@@ -6,11 +6,14 @@
 // with the sandbox's own Worker, path, route, database and container once it
 // is not, and refuses a resource the real app adds that the sandbox does not
 // replace, any of the real app's own names, and a sandbox that would run
-// other classes. This checks the merge rule only: that the deployed sandbox
-// shares nothing with the real app is shown live (README "The sandbox"). No
-// account is touched.
+// other classes. It also runs scripts/container-applications.mjs with a
+// stand-in `npx`: on the real app's config it names this app's and the
+// sandbox's applications and no other, and on the sandbox's config it prints
+// nothing and reads nothing. These check the scripts' rules only: that the
+// deployed sandbox shares nothing with the real app is shown live (README
+// "The sandbox"). No account is touched.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -63,6 +66,25 @@ try {
   expect("containers", config.containers.map((c) => c.name), ["sandbox-agent"]);
   expect("Run's container", config.exports.Run.container, "sandbox-agent");
   for (const key of ["main", "compatibility_date", "vars", "triggers", "durable_objects", "version_metadata"]) expect(key, config[key], base[key]);
+
+  // Whose each container application is: the real app's deploy names its
+  // own and the sandbox's; the sandbox's deploy passes none and lists none.
+  const listed = join(dir, "npx-called");
+  const apps = [{ id: "a1b2", name: base.exports.Run.container }, { id: "c3d4", name: config.exports.Run.container }, { id: "e5f6", name: "another-app" }];
+  writeFileSync(join(dir, "npx"), `#!/usr/bin/env bash\ntouch "${listed}"\ncat <<'JSON'\n${JSON.stringify(apps)}\nJSON\n`);
+  chmodSync(join(dir, "npx"), 0o755);
+  const applications = (env) => {
+    rmSync(listed, { force: true });
+    const { SHELL_CONFIG: _, ...rest } = process.env;
+    return spawnSync("node", [join(shell, "scripts", "container-applications.mjs")], { cwd: dir, encoding: "utf8", env: { ...rest, PATH: `${dir}:${process.env.PATH}`, ...env } });
+  };
+  const real = applications({});
+  if (real.status !== 0) fail(`the real app's container applications were not read: ${real.stderr}`);
+  expect("the real app's container applications", real.stdout, "a1b2=this,c3d4=sandbox\n");
+  const none = applications({ SHELL_CONFIG: out });
+  if (none.status !== 0) fail(`the sandbox's container applications failed: ${none.stderr}`);
+  expect("the sandbox's container applications", none.stdout, "\n");
+  if (existsSync(listed)) fail("the sandbox's deploy listed the account's container applications");
 
   refused("an R2 bucket only the real app names", run({ ...base, r2_buckets: [{ binding: "FILES", bucket_name: "chief-of-staff-files" }] }, created), '"r2_buckets" and wrangler.sandbox.jsonc does not replace it');
   refused("the real app's database", run(base, { ...created, d1_databases: base.d1_databases }), "names chief-of-staff, the real app's own");

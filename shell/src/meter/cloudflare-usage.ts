@@ -92,11 +92,11 @@ export function parseUsageAnswer(json: unknown, month: string, today: string): U
 // Which Cloudflare container application is whose, as each release tells the
 // Worker in CONTAINER_APPLICATIONS (scripts/container-applications.mjs):
 // `<application id>=<role>` pairs, comma-separated. `this` is this Worker's
-// own; `sandbox` and `real` are the other deployment's (README "The
-// sandbox"). Undefined when it is not set, not in that form, or names no
-// `this`: then the Worker cannot tell its own containers from the rest.
-export type ApplicationRole = "this" | "sandbox" | "real";
-const ROLES: readonly string[] = ["this", "sandbox", "real"];
+// own; `sandbox` is the sandbox's (README "The sandbox"). Undefined when it
+// is not set, not in that form, or names no `this`: then the Worker cannot
+// tell its own containers from the rest.
+export type ApplicationRole = "this" | "sandbox";
+const ROLES: readonly string[] = ["this", "sandbox"];
 
 export function readContainerApplications(value: string | undefined): Map<string, ApplicationRole> | undefined {
   const pairs = (value ?? "").split(",").map((p) => p.trim()).filter(Boolean);
@@ -109,8 +109,8 @@ export function readContainerApplications(value: string | undefined): Map<string
   return [...roles.values()].includes("this") ? roles : undefined;
 }
 
-// The month's usage split by whose it is: this app's own, the other
-// deployment's, and every other application on the account (`other`), so
+// The month's usage split by whose it is: this app's own, the sandbox's,
+// and every other application on the account (`other`), so
 // each sits on its own line and none hides in another's.
 export type UsageLine = ApplicationRole | "other";
 
@@ -118,7 +118,6 @@ export function usageByRole(usage: CloudflareUsage, roles: Map<string, Applicati
   const lines: Record<UsageLine, ContainerSums> = {
     this: { memoryByteSeconds: 0, cpuSeconds: 0, diskByteSeconds: 0 },
     sandbox: { memoryByteSeconds: 0, cpuSeconds: 0, diskByteSeconds: 0 },
-    real: { memoryByteSeconds: 0, cpuSeconds: 0, diskByteSeconds: 0 },
     other: { memoryByteSeconds: 0, cpuSeconds: 0, diskByteSeconds: 0 },
   };
   for (const [id, sums] of Object.entries(usage.byApplication)) {

@@ -186,7 +186,9 @@ agent image (below), it runs in the GitHub environment
    `CLOUDFLARE_ACCOUNT_ID` as `CF_ACCOUNT_ID`, the account whose Containers
    usage Admin · Users reads, and `CONTAINER_APPLICATIONS`, whose each of
    the account's container applications is (this app's, the sandbox's;
-   `shell/scripts/container-applications.mjs`). A deploy keeps the Worker's secrets but replaces
+   `shell/scripts/container-applications.mjs`). When that list cannot be
+   read, the release logs a warning and deploys without the variable, and
+   Admin · Users says its figures are the whole account's. A deploy keeps the Worker's secrets but replaces
    its variables, so a variable set only in the Cloudflare dashboard is gone
    after the next release: set them in the `production` environment;
 7. checks the current and the previous agent image tag live on the new
@@ -416,8 +418,11 @@ container. `node scripts/sandbox-config.mjs wrangler.sandbox.json` (in
 `shell/`) writes `wrangler.jsonc` with each of those top-level keys put in
 place (`src/release/sandbox-config.ts`). It refuses, naming what to change:
 
-- a key in `wrangler.jsonc` that names a resource or an address and that
-  the sandbox file does not replace;
+- a key in `wrangler.jsonc` that the sandbox file does not replace, other
+  than the ones it takes as they are today (`main`, `compatibility_date`,
+  `workers_dev`, `vars`, `dev`, `durable_objects`, `triggers`,
+  `version_metadata`): a key the real app adds later is refused until it is
+  replaced or added to that list;
 - any of the real app's own names;
 - other Durable Object classes or containers than the real app's;
 - the placeholder database id.
@@ -505,7 +510,8 @@ meter beside Cloudflare's figures for the real app's own containers only.
 The sandbox's container spend sits on its own "Sandbox" line below, read
 from the same Cloudflare dataset by container application, so it never
 hides in the real numbers (`shell/src/meter/README.md`, "Whose
-containers").
+containers"). The sandbox's own deploy passes no such map: the line is
+the real app's page's only.
 
 **Removing it** removes only its own resources:
 

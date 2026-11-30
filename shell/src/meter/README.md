@@ -83,15 +83,17 @@ the same rates, and the gap, the meter minus Cloudflare.
 - **Whose containers.** Each release reads the account's container
   applications (`scripts/container-applications.mjs`, `wrangler containers
   list`) and passes the Worker `CONTAINER_APPLICATIONS`: this app's own
-  application as `this`, and the other deployment's as `sandbox` or `real`
-  (README "The sandbox"). The meter is then set beside this app's own
+  application as `this`, and the sandbox's as `sandbox` (README "The
+  sandbox"). The meter is then set beside this app's own
   containers only. Below it, "Not this app's, not in the meter" gives the
   sandbox's usage on its own line, always shown, $0 included, so sandbox
   spend never hides in the real numbers. Any other application on the
-  account gets its own line too, shown only when it used anything. On the
-  sandbox's own page the other line is the real app's. Without the
-  variable, or when it names no `this`, the page compares with the whole
-  account and says the sandbox's containers are in those figures.
+  account gets its own line too, shown only when it used anything. Without
+  the variable, or when it names no `this`, the page compares with the
+  whole account and says the sandbox's containers are in those figures.
+  That is so when a release could not read the list (it logs a warning and
+  deploys without the variable), and on the sandbox's own deployment,
+  whose deploy passes none.
 - **The units.** Memory byte-seconds are divided by 2^30 (GiB) and disk
   byte-seconds by 10^9 (GB), the units Cloudflare's prices are in; CPU
   seconds are vCPU-seconds.

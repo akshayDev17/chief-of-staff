@@ -13,25 +13,12 @@ type Raw = Record<string, unknown>;
 type Entry = Record<string, unknown>;
 
 // What the sandbox takes from wrangler.jsonc as it is: the code and how it
-// runs, nothing that names a resource or an address. Every other key in
-// wrangler.jsonc must be replaced by wrangler.sandbox.jsonc, so a resource the
-// real app adds later (an R2 bucket, a queue, a binding to another Worker)
-// stops the sandbox's deploy until the sandbox has its own.
-const TAKEN_AS_IS = new Set([
-  "$schema",
-  "main",
-  "compatibility_date",
-  "compatibility_flags",
-  "workers_dev",
-  "vars",
-  "dev",
-  "durable_objects",
-  "triggers",
-  "version_metadata",
-  "observability",
-  "limits",
-  "placement",
-]);
+// runs, nothing that names a resource or an address. Only the keys
+// wrangler.jsonc has today; one is added here when it first appears. Every
+// other key in wrangler.jsonc must be replaced by wrangler.sandbox.jsonc, so
+// anything the real app adds later (an R2 bucket, a queue, a binding to
+// another Worker) stops the sandbox's deploy until the sandbox has its own.
+const TAKEN_AS_IS = new Set(["main", "compatibility_date", "workers_dev", "vars", "dev", "durable_objects", "triggers", "version_metadata"]);
 
 const PLACEHOLDER_ID = "00000000-0000-0000-0000-000000000000";
 
@@ -45,7 +32,6 @@ const NAMES: Record<string, (value: unknown) => string[]> = {
   routes: (v) => strings((Array.isArray(v) ? v : []).map((r) => (typeof r === "string" ? r : (r as Entry | null)?.pattern))),
   d1_databases: (v) => strings(entries(v).flatMap((d) => [d.database_id, d.database_name, d.preview_database_id])),
   r2_buckets: (v) => strings(entries(v).flatMap((b) => [b.bucket_name, b.preview_bucket_name])),
-  kv_namespaces: (v) => strings(entries(v).flatMap((k) => [k.id, k.preview_id])),
   containers: (v) => strings(entries(v).map((c) => c.name)),
   define: (v) => strings([(v as Entry | null)?.COS_BASE_PATH]),
 };

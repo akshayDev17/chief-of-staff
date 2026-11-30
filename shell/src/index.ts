@@ -65,7 +65,7 @@ export interface Env extends ProvidersEnv {
   CF_ANALYTICS_TOKEN?: string;
   CF_ACCOUNT_ID?: string;
   // Whose each of the account's container applications is, as each release
-  // reads it (scripts/container-applications.mjs): `<id>=this|sandbox|real`
+  // reads it (scripts/container-applications.mjs): `<id>=this|sandbox`
   // pairs, so Admin · Users sets the meter beside this app's own containers
   // and shows the sandbox's on its own line (README "The sandbox").
   CONTAINER_APPLICATIONS?: string;

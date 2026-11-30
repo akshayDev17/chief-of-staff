@@ -42,9 +42,10 @@ secrets=()
 if [ -n "${SECRETS_FILE:-}" ]; then secrets=(--secrets-file "$SECRETS_FILE"); fi
 
 # Whose each container application on the account is
-# (scripts/container-applications.mjs), read by the step before. Empty when
-# none of this app's is created yet: the Worker then says it cannot tell
-# its own containers from the rest.
+# (scripts/container-applications.mjs), read by the pipeline. Empty on the
+# sandbox's deploy, when the release could not read it, and when none of
+# this app's is created yet: the Worker then says it cannot tell its own
+# containers from the rest.
 applications=()
 if [ -n "${CONTAINER_APPLICATIONS:-}" ]; then applications=(--var "CONTAINER_APPLICATIONS:${CONTAINER_APPLICATIONS}"); fi
 
