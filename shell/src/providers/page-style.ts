@@ -43,8 +43,11 @@ ${scope} {
 `;
 
 // The page width and the heading row: the page's title on the left, its tab
-// control on the right.
+// control on the right. The scrollbar's space is kept on every tab page,
+// so the row is in one place whether the tab under it scrolls or fits
+// (where scrollbars take space: Windows, Linux, a Mac set to show them).
 const TITLE_ROW = `
+html { scrollbar-gutter: stable; }
 .screen { max-width: 1200px; margin: 0 auto; padding: 32px 24px 96px; }
 .title-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .title-row h1 { font-size: var(--fs-title); line-height: 32px; font-weight: 700; margin: 0; }
