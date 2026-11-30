@@ -380,6 +380,132 @@ it; its pages do not say how the Worker's email handler is billed, and
 counted as a Worker request, a few test mails would sit far inside Workers
 Paid's 10 million requests a month.
 
+### The sandbox
+
+The sandbox (T120, design-v3 2.4, ADR-019) is a second deployment of the
+same code at `https://akshayprabhakant.com/sandbox/chief-of-staff`, where
+every change is walked live as a user before its PR is offered to merge.
+Automated tests are not that walk. The real app is still deployed only from
+`main`, by the two release pipelines above.
+
+**What is its own.** It shares no data with the real app:
+
+| | Real app | Sandbox |
+| --- | --- | --- |
+| Address | `/chief-of-staff` | `/sandbox/chief-of-staff` |
+| Access application (the portfolio-app tool's, owner only) | `chief-of-staff (/chief-of-staff)` | `chief-of-staff (/sandbox/chief-of-staff)` |
+| Worker (and so its Durable Objects) | `chief-of-staff-shell` | `chief-of-staff-shell-sandbox` |
+| D1 database | `chief-of-staff` | `chief-of-staff-sandbox` |
+| Container application | `agent` | `sandbox-agent` |
+| Registry repository | `chief-of-staff-agent` | `chief-of-staff-sandbox-agent` |
+| `VAULT_KEY` | set by the owner | its own, set by the sandbox's first deploy |
+| GitHub environment | `production` | `sandbox` |
+
+The sandbox starts with no OpenRouter or NodeMaven account connected, and has
+no `CF_ANALYTICS_TOKEN`, so its Admin · Users says Cloudflare's figures could
+not be read. Each paid service or outside account in the sandbox (OpenRouter,
+NodeMaven, Chrome containers, R2, any LinkedIn use) is named with its
+purpose and price, and the owner decides before it is enabled.
+
+**Its config.** `shell/wrangler.sandbox.jsonc` holds only the sandbox's own
+values: its Worker name, its path (`define.COS_BASE_PATH`, which
+`shell/src/paths.ts` builds every path from), its route, its database, its
+container. `node scripts/sandbox-config.mjs wrangler.sandbox.json` (in
+`shell/`) writes `wrangler.jsonc` with each of those top-level keys put in
+place (`src/release/sandbox-config.ts`). It refuses, naming what to change:
+
+- a key in `wrangler.jsonc` that names a resource or an address and that
+  the sandbox file does not replace;
+- any of the real app's own names;
+- other Durable Object classes or containers than the real app's;
+- the placeholder database id.
+
+So when the real app first binds an R2 bucket, the sandbox's deploy stops
+until `wrangler.sandbox.jsonc` names the sandbox's own bucket, made that day
+with `npx wrangler r2 bucket create <name>`. The release scripts work on the
+config `SHELL_CONFIG` names (unset: `wrangler.jsonc`), and read its database
+and agent container from it.
+
+**Setting it up, once.**
+
+1. The portfolio-app tool makes the sandbox's Access application and D1
+   database, and writes the database id into `shell/wrangler.sandbox.jsonc`.
+   Run it from a clone whose `origin` is this GitHub repository:
+   `portfolio-app bootstrap --repo akshayDev17/chief-of-staff --path /sandbox/chief-of-staff --d1 chief-of-staff-sandbox --wrangler shell/wrangler.sandbox.jsonc --apply`.
+   Never pass `--access-vars` here: it writes `ACCESS_AUD` into
+   `production`, the real app's environment.
+2. The GitHub environment `sandbox` gets the secrets
+   `CLOUDFLARE_API_TOKEN` (the same narrow deploy token) and
+   `CLOUDFLARE_ACCOUNT_ID`, and the variables `ACCESS_AUD` (the AUD tag the
+   tool prints for the sandbox's Access application) and
+   `ACCESS_TEAM_DOMAIN`.
+3. The first deploy below makes the sandbox's Worker, container
+   application and registry repository, and sets its own `VAULT_KEY`. When
+   the Worker has none, 32 fresh random bytes go up with that version
+   (`wrangler deploy --secrets-file`), never printed and never the real
+   app's.
+
+**Deploying a branch.** Run "Deploy to the sandbox" on the branch
+(`.github/workflows/sandbox.yml`; Actions, Run workflow, or
+`gh workflow run sandbox.yml --ref <branch>`). It runs by hand only. It runs
+both components' checks and tests, builds and smoke-runs the branch's agent
+image, and pushes it to the sandbox's repository. Then, in the release
+order:
+
+1. the branch's migrations, applied to the sandbox's database;
+2. the image, recorded as kept there;
+3. the Worker, deployed as `sandbox-v<version>-<run>` with that image in its
+   map;
+4. the image, checked live on that Worker version;
+5. new runs, pointed at it.
+
+The run's summary names the branch, commit, tags and migrations. There is
+one sandbox, so the last run wins. To deploy again, run it again: a re-run
+of the same run is refused when it records its image.
+
+**The walk.** Open the sandbox's address in a real browser, sign in, and
+walk the ticket's live checks as a user, on a phone and a desktop width,
+with screenshots, recorded on the ticket. Then the PR is offered to the
+owner to merge, and after the merge the walk is repeated briefly on the real
+app.
+
+**What it does not prove.** The sandbox starts empty. It proves the branch's
+code at its own address, on its own data. It does not prove anything about
+the real app's existing records, secrets or route. A branch's migrations
+stay applied to the sandbox's database after another branch is deployed.
+Each is expand-only, so the next branch still runs, but the sandbox's schema
+can hold tables from a branch that never merged.
+
+**What it costs to run.** Docs figures. Every included amount is the
+account's, shared with the real app.
+
+- Workers Paid adds no plan fee: "10 million included per month" requests,
+  "30 million CPU milliseconds included per month"
+  (developers.cloudflare.com/workers/platform/pricing/, modified
+  2026-11-18). The sandbox runs the real app's two Cron Triggers, about
+  43,200 calls a month.
+- Durable Objects: "1 million / month" requests and "400,000 GB-s / month"
+  included (same page).
+- D1: the first 25 billion rows read, 50 million rows written and 5 GB a
+  month are included (developers.cloudflare.com/d1/platform/pricing/,
+  modified 2026-10-30).
+- Containers: a few seconds of `basic` per deploy and per walked step,
+  inside the included hours ("What it costs to run" above).
+- GitHub Actions: free on this public repository.
+
+R2 and Chrome containers cost only once the owner enables them in the
+sandbox.
+
+**Removing it** removes only its own resources:
+
+- `npx wrangler delete --name chief-of-staff-shell-sandbox`, with its
+  container application `sandbox-agent`;
+- the `chief-of-staff-sandbox-agent` images
+  (`wrangler containers images delete`);
+- `npx wrangler d1 delete chief-of-staff-sandbox`;
+- the sandbox's Access application;
+- the GitHub environment `sandbox`.
+
 ### Secret scan
 
 [gitleaks](https://github.com/gitleaks/gitleaks) 8.30.1 scans the history

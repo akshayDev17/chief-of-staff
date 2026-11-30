@@ -4,7 +4,7 @@
 // CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; run in shell/.
 //
 //   node scripts/agent-images.mjs release-config <out>
-//       Writes the config a Worker release deploys: wrangler.jsonc with every
+//       Writes the config a Worker release deploys: SHELL_CONFIG with every
 //       kept tag in the agent container's image map. Refuses when a kept tag
 //       speaks a seam this Worker does not (src/agent/accepted-seams.json).
 //       Prints {"container": bool, "tags": [...]}.
@@ -12,6 +12,10 @@
 //       Records a pushed image as kept. Refuses a seam this Worker does not
 //       speak. Recording the same image again (a re-run) changes nothing; a
 //       different image under a kept tag is refused.
+//   node scripts/agent-images.mjs repository
+//       Prints the registry repository the agent container's images are
+//       pushed to (imageRepository): chief-of-staff-agent, or the sandbox's
+//       chief-of-staff-sandbox-agent.
 //   node scripts/agent-images.mjs point <tag> release|rollback <run url>
 //       Points new runs at a kept tag.
 //   node scripts/agent-images.mjs current | previous
@@ -30,20 +34,29 @@
 //
 // `wrangler d1 execute` takes no bound parameters, so every value written
 // into SQL is first checked against its exact form.
+//
+// The deployment it works on is the one SHELL_CONFIG names: wrangler.jsonc
+// (the real app) when unset, or the sandbox's wrangler.sandbox.json
+// (scripts/sandbox-config.mjs). Its D1 database (binding DB) and its agent
+// container come from that file.
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { experimental_readRawConfig } from "wrangler";
-import { isImageTag, isRunUrl, previousRelease, releaseConfig, seamsRefused, tagsToRetire } from "../src/release/agent-images.ts";
+import { agentContainer, imageRepository, isImageTag, isRunUrl, previousRelease, releaseConfig, seamsRefused, tagsToRetire } from "../src/release/agent-images.ts";
 
-const DATABASE = "chief-of-staff";
-const accepted = JSON.parse(readFileSync(new URL("../src/agent/accepted-seams.json", import.meta.url), "utf8"));
-const wrangler = (args) => execFileSync("npx", ["wrangler", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
-const query = (sql) => JSON.parse(wrangler(["d1", "execute", DATABASE, "--remote", "--json", "--command", sql])).at(-1).results;
 const fail = (message) => {
   console.error(`agent-images: ${message}`);
   process.exit(1);
 };
 const need = (ok, what) => ok || fail(what);
+
+const CONFIG = process.env.SHELL_CONFIG || "wrangler.jsonc";
+const { rawConfig } = experimental_readRawConfig({ config: CONFIG });
+const DATABASE = (rawConfig.d1_databases ?? []).find((d) => d.binding === "DB")?.database_name;
+need(DATABASE, `${CONFIG} has no D1 database bound as DB`);
+const accepted = JSON.parse(readFileSync(new URL("../src/agent/accepted-seams.json", import.meta.url), "utf8"));
+const wrangler = (args) => execFileSync("npx", ["wrangler", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
+const query = (sql) => JSON.parse(wrangler(["d1", "execute", DATABASE, "--config", CONFIG, "--remote", "--json", "--command", sql])).at(-1).results;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const keptImages = () => query("SELECT tag, digest, seam FROM agent_images WHERE retired_at IS NULL ORDER BY pushed_at, tag");
@@ -55,10 +68,9 @@ const commands = {
     const kept = keptImages();
     const refused = seamsRefused(kept, accepted);
     need(!refused.length, `this Worker speaks seams ${accepted.join(", ")}, but kept tags speak others: ${refused.map((k) => `${k.tag} (seam ${k.seam})`).join(", ")}`);
-    const { rawConfig } = experimental_readRawConfig({ config: "wrangler.jsonc" });
     const config = releaseConfig(rawConfig, kept, process.env.CLOUDFLARE_ACCOUNT_ID ?? "");
     writeFileSync(out, `${JSON.stringify(config, null, 2)}\n`);
-    const container = (config.containers ?? []).some((c) => c.name === "agent");
+    const container = agentContainer(config) !== undefined;
     console.log(JSON.stringify({ container, tags: container ? kept.map((k) => k.tag) : [] }));
   },
 
@@ -84,6 +96,12 @@ const commands = {
     need(keptImages().some((k) => k.tag === tag), `${tag} is not a kept tag`);
     query(`INSERT INTO agent_image_releases (tag, kind, at, by) VALUES ('${tag}', '${kind}', '${new Date().toISOString()}', '${by}')`);
     console.log(`new runs now start on ${tag} (${kind})`);
+  },
+
+  repository: () => {
+    const container = agentContainer(rawConfig);
+    need(container, `${CONFIG} declares no container for Run`);
+    console.log(imageRepository(container));
   },
 
   current: () => console.log(releases()[0]?.tag ?? ""),

@@ -21,6 +21,12 @@
 # Foundry and Vertex AI plug-ins read are no longer passed, so a release
 # clears them from the Worker. `make release-deploy-check` runs this with a
 # stand-in for npx.
+#
+# The sandbox pipeline (.github/workflows/sandbox.yml) runs it too, on the
+# sandbox's release config, from its own GitHub environment `sandbox`. On the
+# sandbox's first deploy it also sets SECRETS_FILE, a file holding the
+# sandbox's own new VAULT_KEY, which goes up with that version
+# (`--secrets-file`, added to the Worker's secrets, never removing one).
 set -euo pipefail
 
 if [ ! -f wrangler.release.json ]; then
@@ -28,9 +34,13 @@ if [ ! -f wrangler.release.json ]; then
   exit 1
 fi
 if [ -z "${CLOUDFLARE_ACCOUNT_ID:-}" ]; then
-  echo "release-deploy: CLOUDFLARE_ACCOUNT_ID is not set; set it in the production environment" >&2
+  echo "release-deploy: CLOUDFLARE_ACCOUNT_ID is not set; set it in the GitHub environment" >&2
   exit 1
 fi
 
+secrets=()
+if [ -n "${SECRETS_FILE:-}" ]; then secrets=(--secrets-file "$SECRETS_FILE"); fi
+
 exec npx wrangler deploy --config wrangler.release.json --tag "$TAG" --message "$TAG from ${GITHUB_SHA}" \
-  --var "ACCESS_TEAM_DOMAIN:${ACCESS_TEAM_DOMAIN}" --var "ACCESS_AUD:${ACCESS_AUD}" --var "CF_ACCOUNT_ID:${CLOUDFLARE_ACCOUNT_ID}"
+  --var "ACCESS_TEAM_DOMAIN:${ACCESS_TEAM_DOMAIN}" --var "ACCESS_AUD:${ACCESS_AUD}" --var "CF_ACCOUNT_ID:${CLOUDFLARE_ACCOUNT_ID}" \
+  ${secrets[@]+"${secrets[@]}"}

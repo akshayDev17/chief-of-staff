@@ -5,8 +5,9 @@
 // release config (the one with the agent image map), the tag, the message,
 // the two Access variables and the account id, and none of the removed
 // provider plug-ins' variables even when the environment still holds them;
-// and that it refuses to deploy without the release config or the account
-// id. No account is touched.
+// that a secrets file (the sandbox's first deploy) is passed on; and that it
+// refuses to deploy without the release config or the account id. No account
+// is touched.
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -67,6 +68,9 @@ try {
     const got = deploy(env);
     if (!isDeepStrictEqual(got, DEPLOY_ARGS)) fail(`${name}: wrangler got ${JSON.stringify(got)}`);
   }
+  // The sandbox's first deploy: its own vault key goes up with the version.
+  const withSecrets = deploy({ SECRETS_FILE: "/tmp/vault.json" });
+  if (!isDeepStrictEqual(withSecrets, [...DEPLOY_ARGS, "--secrets-file", "/tmp/vault.json"])) fail(`with a secrets file: wrangler got ${JSON.stringify(withSecrets)}`);
 
   // Without the account id, unset or empty as a missing GitHub secret is, it
   // deploys nothing, rather than a Worker that cannot read Cloudflare's figures.
@@ -81,7 +85,7 @@ try {
     if (noId.status === 0 || !noId.stderr.includes("CLOUDFLARE_ACCOUNT_ID is not set")) fail(`it deployed with CLOUDFLARE_ACCOUNT_ID ${name}`);
     if (existsSync(record)) fail(`it called npx with CLOUDFLARE_ACCOUNT_ID ${name}`);
   }
-  console.log(`check-release-deploy: ${cases.length + 1 + noIds.length} cases passed`);
+  console.log(`check-release-deploy: ${cases.length + 2 + noIds.length} cases passed`);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

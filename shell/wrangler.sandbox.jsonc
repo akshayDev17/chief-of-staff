@@ -1,0 +1,45 @@
+// The sandbox's own settings (T120, ADR-017): a second deployment of the
+// same shell Worker, at its own address behind its own Access sign-in, with
+// its own D1 database, Durable Objects, container app and vault key. It
+// shares no data with the real app.
+//
+// This file is not a Wrangler config on its own. The sandbox pipeline
+// (.github/workflows/sandbox.yml) writes wrangler.sandbox.json:
+// wrangler.jsonc with each top-level key below put in place of the same key
+// there (scripts/sandbox-config.mjs). That script refuses to write it when
+// wrangler.jsonc names a resource this file does not replace (a D1
+// database, an R2 bucket, a route, a container app, a binding to another
+// Worker), so the sandbox can never reach one of the real app's.
+//
+// No account or secrets here. Its variables come from the GitHub environment
+// `sandbox` (README "The sandbox"); its vault key is its own, set once by
+// the sandbox pipeline and never copied from the real app.
+{
+  // Its own Worker, so its Durable Object namespaces are its own too.
+  "name": "chief-of-staff-shell-sandbox",
+  // Every path the sandbox serves sits under this prefix (src/paths.ts), so
+  // the real app's route and Access application never match it.
+  "define": { "COS_BASE_PATH": "\"/sandbox/chief-of-staff\"" },
+  "routes": [{ "pattern": "akshayprabhakant.com/sandbox/chief-of-staff*", "zone_name": "akshayprabhakant.com" }],
+  // Its own D1 database, created by the portfolio-app tool, which writes its
+  // id here (README "The sandbox"). The sandbox pipeline refuses to run with
+  // the all-zero placeholder.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "chief-of-staff-sandbox",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // A container application's name is unique in the account, so the
+  // sandbox's is its own, and so is the registry repository its images go
+  // to (src/release/agent-images.ts imageRepository). The same classes as
+  // wrangler.jsonc; Run starts the sandbox's container.
+  "containers": [{ "name": "sandbox-agent", "scheduling_policy": "durable_object" }],
+  "exports": {
+    "Chief": { "type": "durable-object", "storage": "sqlite" },
+    "Run": { "type": "durable-object", "storage": "sqlite", "container": "sandbox-agent" },
+    "Owner": { "type": "durable-object", "storage": "sqlite" }
+  }
+}

@@ -1,0 +1,77 @@
+#!/usr/bin/env node
+// `make release-deploy-check` (part of `make test`): runs
+// scripts/sandbox-config.mjs for real on copies of the repository's own
+// wrangler.jsonc and wrangler.sandbox.jsonc, and checks that it refuses while
+// the sandbox's database id is the placeholder, writes the real app's config
+// with the sandbox's own Worker, path, route, database and container once it
+// is not, and refuses a resource the real app adds that the sandbox does not
+// replace, any of the real app's own names, and a sandbox that would run
+// other classes. This checks the merge rule only: that the deployed sandbox
+// shares nothing with the real app is shown live (README "The sandbox"). No
+// account is touched.
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { experimental_readRawConfig } from "wrangler";
+
+const shell = join(dirname(fileURLToPath(import.meta.url)), "..");
+const script = join(shell, "scripts", "sandbox-config.mjs");
+const fail = (message) => {
+  console.error(`check-sandbox-config: ${message}`);
+  process.exit(1);
+};
+
+const base = experimental_readRawConfig({ config: join(shell, "wrangler.jsonc") }).rawConfig;
+const sandbox = experimental_readRawConfig({ config: join(shell, "wrangler.sandbox.jsonc") }).rawConfig;
+const created = {
+  ...sandbox,
+  d1_databases: sandbox.d1_databases.map((d) => ({ ...d, database_id: "22222222-2222-2222-2222-222222222222" })),
+};
+
+const dir = mkdtempSync(join(tmpdir(), "cos-sandbox-config-"));
+try {
+  const out = join(dir, "wrangler.sandbox.json");
+  const run = (baseConfig, sandboxConfig) => {
+    writeFileSync(join(dir, "wrangler.jsonc"), JSON.stringify(baseConfig));
+    writeFileSync(join(dir, "wrangler.sandbox.jsonc"), JSON.stringify(sandboxConfig));
+    rmSync(out, { force: true });
+    return spawnSync("node", [script, out], { cwd: dir, encoding: "utf8" });
+  };
+  const refused = (what, result, words) => {
+    if (result.status === 0 || !result.stderr.includes(words)) fail(`${what} was not refused with "${words}": ${result.stderr}`);
+    if (existsSync(out)) fail(`${what}: it wrote a config anyway`);
+  };
+
+  // The repository's own files, as they are.
+  writeFileSync(join(dir, "wrangler.jsonc"), readFileSync(join(shell, "wrangler.jsonc")));
+  writeFileSync(join(dir, "wrangler.sandbox.jsonc"), readFileSync(join(shell, "wrangler.sandbox.jsonc")));
+  const asCommitted = spawnSync("node", [script, out], { cwd: dir, encoding: "utf8" });
+  const placeholder = sandbox.d1_databases.some((d) => d.database_id === "00000000-0000-0000-0000-000000000000");
+  if (placeholder) refused("the committed placeholder database id", asCommitted, "placeholder database_id");
+  else if (asCommitted.status !== 0) fail(`the committed files were refused: ${asCommitted.stderr}`);
+
+  const written = run(base, created);
+  if (written.status !== 0) fail(`a created sandbox database was refused: ${written.stderr}`);
+  const config = JSON.parse(readFileSync(out, "utf8"));
+  const expect = (what, got, want) => JSON.stringify(got) === JSON.stringify(want) || fail(`${what} is ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
+  expect("name", config.name, "chief-of-staff-shell-sandbox");
+  expect("define", config.define, { COS_BASE_PATH: '"/sandbox/chief-of-staff"' });
+  expect("routes", config.routes.map((r) => r.pattern), ["akshayprabhakant.com/sandbox/chief-of-staff*"]);
+  expect("database", config.d1_databases.map((d) => d.database_name), ["chief-of-staff-sandbox"]);
+  expect("containers", config.containers.map((c) => c.name), ["sandbox-agent"]);
+  expect("Run's container", config.exports.Run.container, "sandbox-agent");
+  for (const key of ["main", "compatibility_date", "vars", "triggers", "durable_objects", "version_metadata"]) expect(key, config[key], base[key]);
+
+  refused("an R2 bucket only the real app names", run({ ...base, r2_buckets: [{ binding: "FILES", bucket_name: "chief-of-staff-files" }] }, created), '"r2_buckets" and wrangler.sandbox.jsonc does not replace it');
+  refused("the real app's database", run(base, { ...created, d1_databases: base.d1_databases }), "names chief-of-staff, the real app's own");
+  refused("the real app's route", run(base, { ...created, routes: base.routes }), '"routes" names akshayprabhakant.com/chief-of-staff*');
+  refused("the real app's path", run(base, { ...created, define: base.define }), '"define" names "/chief-of-staff"');
+  refused("the real app's container", run(base, { ...created, containers: base.containers }), '"containers" names agent');
+  refused("a binding only the sandbox has", run(base, { ...created, kv_namespaces: [{ binding: "KV", id: "x" }] }), 'sets "kv_namespaces", which wrangler.jsonc does not have');
+  refused("other classes", run(base, { ...created, exports: { Chief: base.exports.Chief } }), '"exports" declare other classes');
+  console.log("check-sandbox-config: ok");
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}

@@ -28,23 +28,36 @@ const row = (tag, hex, seam) => ({ tag, digest: `sha256:${hex.repeat(64)}`, seam
 const dir = mkdtempSync(join(tmpdir(), "cos-agent-images-"));
 try {
   const sqlLog = join(dir, "sql");
+  const argsLog = join(dir, "args");
   const rows = join(dir, "rows.json");
   // The stand-in npx: `wrangler d1 execute ... --command <sql>` answers with
-  // rows.json and logs the SQL; nothing else is expected.
+  // rows.json and logs the SQL, and every call's arguments; nothing else is
+  // expected.
   writeFileSync(
     join(dir, "npx"),
-    `#!/usr/bin/env bash\nfor a in "$@"; do last="$a"; done\nprintf '%s\\n' "$last" >> "${sqlLog}"\nprintf '[{"results": %s, "success": true}]' "$(cat "${rows}")"\n`,
+    `#!/usr/bin/env bash\nfor a in "$@"; do last="$a"; done\nprintf '%s\\n' "$last" >> "${sqlLog}"\nprintf '%s\\n' "\${*:1:6}" >> "${argsLog}"\nprintf '[{"results": %s, "success": true}]' "$(cat "${rows}")"\n`,
   );
   chmodSync(join(dir, "npx"), 0o755);
-  // A config as wrangler.jsonc will be once the agent container is declared.
-  writeFileSync(join(dir, "wrangler.jsonc"), `// test\n{ "name": "x", "main": "src/index.ts", "containers": [{ "name": "agent", "scheduling_policy": "durable_object" }] }\n`);
-  const run = (args, kept) => {
+  // A config as wrangler.jsonc is, and one as the sandbox's
+  // wrangler.sandbox.json is (scripts/sandbox-config.mjs).
+  const config = (name, database, container) =>
+    `// test\n${JSON.stringify({
+      name,
+      main: "src/index.ts",
+      d1_databases: [{ binding: "DB", database_name: database, database_id: "11111111-1111-1111-1111-111111111111" }],
+      containers: [{ name: container, scheduling_policy: "durable_object" }],
+      exports: { Run: { type: "durable-object", storage: "sqlite", container } },
+    })}\n`;
+  writeFileSync(join(dir, "wrangler.jsonc"), config("x", "chief-of-staff", "agent"));
+  writeFileSync(join(dir, "wrangler.sandbox.json"), config("x-sandbox", "chief-of-staff-sandbox", "sandbox-agent"));
+  const run = (args, kept, env = {}) => {
     writeFileSync(rows, JSON.stringify(kept));
     rmSync(sqlLog, { force: true });
+    rmSync(argsLog, { force: true });
     return spawnSync("node", [script, ...args], {
       cwd: dir,
       encoding: "utf8",
-      env: { PATH: `${dir}:${process.env.PATH}`, CLOUDFLARE_ACCOUNT_ID: ACCOUNT },
+      env: { PATH: `${dir}:${process.env.PATH}`, CLOUDFLARE_ACCOUNT_ID: ACCOUNT, ...env },
     });
   };
 
@@ -52,10 +65,19 @@ try {
   const done = run(["release-config", "wrangler.release.json"], kept);
   if (done.status !== 0) fail(`release-config failed: ${done.stderr}`);
   if (JSON.parse(done.stdout.trim().split("\n").at(-1)).tags.join() !== "agent-v0.1.0-1,agent-v0.1.0-2") fail(`release-config printed ${done.stdout}`);
-  const config = JSON.parse(readFileSync(join(dir, "wrangler.release.json"), "utf8"));
-  const images = config.containers[0].images;
+  const images = JSON.parse(readFileSync(join(dir, "wrangler.release.json"), "utf8")).containers[0].images;
   if (Object.keys(images).join() !== "agent-v0.1.0-1,agent-v0.1.0-2") fail(`the map holds ${Object.keys(images)}`);
   if (images["agent-v0.1.0-1"].image !== `registry.cloudflare.com/${ACCOUNT}/chief-of-staff-agent@sha256:${"a".repeat(64)}`) fail(`the map pins ${images["agent-v0.1.0-1"].image}`);
+  if (readFileSync(argsLog, "utf8").trim() !== "wrangler d1 execute chief-of-staff --config wrangler.jsonc") fail(`it read ${readFileSync(argsLog, "utf8")}`);
+
+  // The sandbox: its own database and its own registry repository, never the
+  // real app's.
+  const sandbox = run(["release-config", "wrangler.release.json"], kept, { SHELL_CONFIG: "wrangler.sandbox.json" });
+  if (sandbox.status !== 0) fail(`the sandbox's release-config failed: ${sandbox.stderr}`);
+  if (readFileSync(argsLog, "utf8").trim() !== "wrangler d1 execute chief-of-staff-sandbox --config wrangler.sandbox.json") fail(`the sandbox read ${readFileSync(argsLog, "utf8")}`);
+  const sandboxed = JSON.parse(readFileSync(join(dir, "wrangler.release.json"), "utf8"));
+  if (sandboxed.name !== "x-sandbox" || sandboxed.containers[0].name !== "sandbox-agent") fail(`the sandbox's config is ${JSON.stringify(sandboxed)}`);
+  if (sandboxed.containers[0].images["agent-v0.1.0-1"].image !== `registry.cloudflare.com/${ACCOUNT}/chief-of-staff-sandbox-agent@sha256:${"a".repeat(64)}`) fail(`the sandbox's map pins ${sandboxed.containers[0].images["agent-v0.1.0-1"].image}`);
 
   rmSync(join(dir, "wrangler.release.json"));
   const refused = run(["release-config", "wrangler.release.json"], [...kept, row("agent-v0.2.0-3", "c", 2)]);
