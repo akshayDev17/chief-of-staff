@@ -60,6 +60,9 @@ const DAY_SECONDS = 24 * 60 * 60;
 // L19: how long LinkedIn work pauses after a security check or captcha the
 // user solved in the remote view (design-v3 13.5).
 export const L19_PAUSE_SECONDS = 1 * DAY_SECONDS;
+// How long a claimed sitting slot is left alone while its run has no record
+// yet (its `Run.begin` may be in flight); after that the sitting is lost.
+export const SITTING_START_SECONDS = 5 * 60;
 
 // Every kind of page a sitting loads, as the signal row counts them.
 export const PAGE_KINDS = ["search", "job", "easy_apply_step", "profile", "messaging", "invitations", "sign_in", "other"] as const;

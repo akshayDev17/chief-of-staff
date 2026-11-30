@@ -8,7 +8,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { runStub } from "../src/objects/chief";
-import { alertTitle, L19_PAUSE_SECONDS, localTime, readEventReport, readSignalReport, summarizeLearning, type LinkedInEvent, type Sitting } from "../src/objects/linkedin";
+import { alertTitle, claimSitting, L19_PAUSE_SECONDS, localTime, SITTING_START_SECONDS, readEventReport, readSignalReport, summarizeLearning, type LinkedInEvent, type Sitting } from "../src/objects/linkedin";
 import type { Run } from "../src/objects/run";
 import { addUser, at, refusal } from "./objects-fixture";
 import { TAG } from "./run-fixture";
@@ -69,6 +69,21 @@ describe("one LinkedIn sitting at a time", () => {
     expect(second.runId).not.toBe(first.runId);
     const old = (await chiefOf(userId).linkedinRecord(userId)).sittings.find((s) => s.runId === first.runId);
     expect(old).toMatchObject({ endedAt: at(5).toISOString(), endedHow: "finished" });
+  });
+
+  it("keeps the slot of a sitting whose run is still starting, and frees it as lost only after the start bound", async () => {
+    const userId = await addUser();
+    const startingRun = crypto.randomUUID();
+    // The first start has claimed the slot and its Run.begin has not written the run yet.
+    await runInDurableObject(chiefOf(userId), (_, state) => claimSitting(state.storage.sql, startingRun, at(0)));
+    expect(await runStub(env, userId, startingRun).record()).toBeNull();
+    expect(await refusal(startSitting(userId, at(1)))).toBe(`a LinkedIn sitting is already running (run ${startingRun}); one sitting at a time uses the LinkedIn browser`);
+    expect(await chiefOf(userId).linkedin(userId, at(1))).toMatchObject({ sittingRun: startingRun });
+    const late = new Date(at(0).getTime() + (SITTING_START_SECONDS + 1) * 1000);
+    const next = await startSitting(userId, late);
+    const lost = (await chiefOf(userId).linkedinRecord(userId)).sittings.find((s) => s.runId === startingRun);
+    expect(lost).toMatchObject({ endedHow: "lost" });
+    expect(await chiefOf(userId).linkedin(userId, late)).toMatchObject({ sittingRun: next.runId });
   });
 
   it("takes no slot for a sitting its Run object refuses", async () => {

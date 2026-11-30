@@ -35,11 +35,13 @@ import {
   readEvent,
   readEvents,
   readLessons,
+  readSitting,
   readSittings,
   readState,
   recordEvent,
   recordSignals,
   setSwitch,
+  SITTING_START_SECONDS,
   sittingCounts,
   sittingHolder,
   unclaimSitting,
@@ -217,12 +219,18 @@ export class Chief extends DurableObject<ChiefEnv> {
   }
 
   // A slot still held by a run that has ended (its Run object's end did not
-  // reach this Chief) is freed, its sitting closed at the run's own end.
+  // reach this Chief) is freed, its sitting closed at the run's own end. A
+  // holder with no run record yet may still be starting (its `Run.begin` is in
+  // flight); it keeps the slot for `SITTING_START_SECONDS`, then is lost.
   private async freeEndedSitting(userId: string, at: Date): Promise<void> {
     const holder = sittingHolder(this.ctx.storage.sql);
     if (holder === null) return;
     const record = await runStub(this.env, userId, holder).record();
     if (record && !isOver(record.state)) return;
+    if (!record) {
+      const started = readSitting(this.ctx.storage.sql, holder)?.startedAt;
+      if (started && at.getTime() - Date.parse(started) < SITTING_START_SECONDS * 1000) return;
+    }
     await this.closeSitting(holder, record ? record.state : "lost", record ? new Date(record.updatedAt) : at);
   }
 
