@@ -449,8 +449,10 @@ and agent container from it.
 
 **Deploying a branch.** Run "Deploy to the sandbox" on the branch
 (`.github/workflows/sandbox.yml`; Actions, Run workflow, or
-`gh workflow run sandbox.yml --ref <branch>`). It runs by hand only. It runs
-both components' checks and tests, builds and smoke-runs the branch's agent
+`gh workflow run sandbox.yml --ref <branch>`). It runs by hand only, and on
+any branch but `main`: run on `main`, it stops before checking anything out.
+One deploy runs at a time; a second waits and never cancels one in
+progress. It runs both components' checks and tests, builds and smoke-runs the branch's agent
 image, and pushes it to the sandbox's repository. Then, in the release
 order:
 
