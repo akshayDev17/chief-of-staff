@@ -63,7 +63,7 @@ try {
   const config = JSON.parse(readFileSync(out, "utf8"));
   const expect = (what, got, want) => JSON.stringify(got) === JSON.stringify(want) || fail(`${what} is ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
   expect("name", config.name, "chief-of-staff-shell-sandbox");
-  expect("define", config.define, { COS_BASE_PATH: '"/sandbox/chief-of-staff"' });
+  expect("define", config.define, { COS_BASE_PATH: '"/sandbox/chief-of-staff"', COS_DEPLOYMENT_LABEL: '"Sandbox"' });
   expect("routes", config.routes.map((r) => r.pattern), ["akshayprabhakant.com/sandbox/chief-of-staff*"]);
   expect("database", config.d1_databases.map((d) => d.database_name), ["chief-of-staff-sandbox"]);
   expect("containers", config.containers.map((c) => c.name), ["sandbox-agent"]);
@@ -94,6 +94,10 @@ try {
   refused("the real app's route", run(base, { ...created, routes: base.routes }), '"routes" names akshayprabhakant.com/chief-of-staff*');
   refused("the real app's path", run(base, { ...created, define: base.define }), '"define" names "/chief-of-staff"');
   refused("the real app's container", run(base, { ...created, containers: base.containers }), '"containers" names agent');
+  // Every sandbox page says it is the sandbox's (src/deployment-mark.ts).
+  for (const label of ['""', '"  "', "Sandbox", "undefined"]) {
+    refused(`a sandbox label of ${label}`, run(base, { ...created, define: { ...created.define, COS_DEPLOYMENT_LABEL: label } }), "gives no COS_DEPLOYMENT_LABEL");
+  }
   refused("a binding only the sandbox has", run(base, { ...created, kv_namespaces: [{ binding: "KV", id: "x" }] }), 'sets "kv_namespaces", which wrangler.jsonc does not have');
   // The sandbox file restates nothing it takes as it is: its own
   // `durable_objects` could bind the real app's objects.

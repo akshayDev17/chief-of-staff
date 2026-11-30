@@ -18,8 +18,10 @@
   // Its own Worker, so its Durable Object namespaces are its own too.
   "name": "chief-of-staff-shell-sandbox",
   // Every path the sandbox serves sits under this prefix (src/paths.ts), so
-  // the real app's route and Access application never match it.
-  "define": { "COS_BASE_PATH": "\"/sandbox/chief-of-staff\"" },
+  // the real app's route and Access application never match it. Every page
+  // it serves carries the "Sandbox" banner and a "Sandbox · " title prefix
+  // (src/deployment-mark.ts), so it is never mistaken for the real app.
+  "define": { "COS_BASE_PATH": "\"/sandbox/chief-of-staff\"", "COS_DEPLOYMENT_LABEL": "\"Sandbox\"" },
   "routes": [{ "pattern": "akshayprabhakant.com/sandbox/chief-of-staff*", "zone_name": "akshayprabhakant.com" }],
   // Its own D1 database, created by the portfolio-app tool, which writes its
   // id here (README "The sandbox"). The sandbox pipeline refuses to run with

@@ -61,6 +61,19 @@ const classes = (value: unknown): string =>
       .sort(([a], [b]) => String(a).localeCompare(String(b))),
   );
 
+// COS_DEPLOYMENT_LABEL's text: the define value is a JavaScript string
+// literal, so a value that is not a JSON string reads as no label.
+const deploymentLabel = (define: unknown): string => {
+  const literal = (define as Entry | null | undefined)?.COS_DEPLOYMENT_LABEL;
+  if (typeof literal !== "string") return "";
+  try {
+    const text: unknown = JSON.parse(literal);
+    return typeof text === "string" ? text.trim() : "";
+  } catch {
+    return "";
+  }
+};
+
 export function sandboxConfig(base: Raw, sandbox: Raw): Raw {
   const problems: string[] = [];
 
@@ -102,6 +115,10 @@ export function sandboxConfig(base: Raw, sandbox: Raw): Raw {
   const defined = (value: unknown): string => JSON.stringify(Object.keys((value as Entry | undefined) ?? {}).sort());
   if ("define" in sandbox && defined(sandbox.define) !== defined(base.define)) {
     problems.push("wrangler.sandbox.jsonc \"define\" names other constants than wrangler.jsonc's: give the sandbox its own value for each");
+  }
+  // The sandbox's every page says it is the sandbox (src/deployment-mark.ts).
+  if (deploymentLabel(sandbox.define) === "") {
+    problems.push("wrangler.sandbox.jsonc \"define\" gives no COS_DEPLOYMENT_LABEL: the sandbox's pages must say they are the sandbox's");
   }
   if ("exports" in sandbox && classes(sandbox.exports) !== classes(base.exports)) {
     problems.push("wrangler.sandbox.jsonc \"exports\" declare other classes than wrangler.jsonc, or the same ones differently: only the container a class starts may differ");
