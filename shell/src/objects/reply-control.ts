@@ -35,6 +35,7 @@
 // served from the user's own sealed files. The switch and "solved" act in
 // place, with no page reload; without script they post and come back.
 
+import { adminTabs } from "../admin-tabs";
 import { readFileStore } from "../agent/cos";
 import { NoImageReleased, startAgentRun } from "../agent/start-run";
 import { getUserFile } from "../files";
@@ -317,6 +318,7 @@ table.stackable td.mono::before { font: 600 .75rem/1.45 Georgia, "Iowan Old Styl
 <body>
 <main class="screen">
 <h1>Admin</h1>
+${adminTabs(title === "Runs" ? REPLY_CONTROL_PATH : "")}
 ${body}
 </main>
 ${IN_PAGE_SCRIPT}

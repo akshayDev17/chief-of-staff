@@ -22,6 +22,7 @@ export const isAppPath = (pathname: string): boolean => pathname === BASE_PATH |
 export const isHomePath = (pathname: string): boolean => pathname === BASE_PATH || pathname === `${BASE_PATH}/`;
 
 export const HEALTH_PATH = `${BASE_PATH}/health`;
+export const ADMIN_PATH = `${BASE_PATH}/admin`;
 export const PRICE_TABLE_PATH = `${BASE_PATH}/admin/price-table`;
 export const STORAGE_CHECK_PATH = `${BASE_PATH}/admin/checks/run-storage`;
 export const REPLY_CONTROL_PATH = `${BASE_PATH}/admin/runs`;

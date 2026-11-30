@@ -18,6 +18,7 @@
 // (cloudflare-usage.ts), which writes nothing. A Cloudflare read that fails
 // is a short note on the page, never an error.
 
+import { adminTabs } from "../admin-tabs";
 import { NO_BROWSER_SIZE } from "../agent/container";
 import { ADMIN_USERS_PATH, PLATFORM_USAGE_PATH } from "../paths";
 import { CONTROLS_CSS, esc, PAGE_CSS } from "../prices/page";
@@ -175,6 +176,7 @@ export function renderAdminUsersPage(input: AdminUsersInput): string {
 <body>
 <main class="screen">
 <h1>Admin · Users</h1>
+${adminTabs(ADMIN_USERS_PATH)}
 <section class="card lead" aria-labelledby="meter-h"><h2 id="meter-h">What every account costs you this month</h2>
 <p class="fig"><span class="big">${meterMoney(all.usd)}</span><span class="of">at Cloudflare's prices</span></p>
 <p class="small muted">Container time since ${dayMonth(input.from)}, for every account and the agent image's checks, as of ${hhmm(input.now)}. Today: ${meterMoney(allToday.usd)}.</p>

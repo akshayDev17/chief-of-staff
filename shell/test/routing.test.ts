@@ -43,6 +43,15 @@ describe("under /chief-of-staff", () => {
     }
   });
 
+  it("opens Admin · Runs from /chief-of-staff/admin and /chief-of-staff/admin/", async () => {
+    for (const path of ["/chief-of-staff/admin", "/chief-of-staff/admin/"]) {
+      const response = await signedIn(path);
+      expect(response.status, path).toBe(302);
+      expect(response.headers.get("location"), path).toBe(`${APP_ORIGIN}/chief-of-staff/admin/runs`);
+    }
+    expect((await send(new Request(`${APP_ORIGIN}/chief-of-staff/admin`))).status).toBe(403);
+  });
+
   it("refuses the home and an API path without a valid Access token", async () => {
     for (const path of ["/chief-of-staff", "/chief-of-staff/health"]) {
       expect((await send(new Request(`${APP_ORIGIN}${path}`))).status, path).toBe(403);
