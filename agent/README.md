@@ -140,9 +140,10 @@ make smoke TAG=...    # the image on an internal network with no internet,
                       # beside a stand-in for the five names (smoke/run.sh):
                       # every step accepted and its reply sent, model calls,
                       # waits that park and resume, an answer during the
-                      # hold, the email wait, and the browser check in the
+                      # hold, the email wait, the browser check in the
                       # image's real Chrome through the remote view
-                      # (SMOKE_OUT=<dir> keeps its last frame)
+                      # (SMOKE_OUT=<dir> keeps its last frame), and that
+                      # Chrome with a session sends no WebRTC UDP
 ```
 
 Releasing, rolling back and what it costs to run: the repository README,

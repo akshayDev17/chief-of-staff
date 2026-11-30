@@ -124,11 +124,13 @@ def launch_options(proxy: Proxy | None) -> dict[str, Any]:
         fails a request the gateway refuses rather than going direct, and
         every request, loopback included, goes to the gateway, so the
         container's own pages are not reachable in a session run;
-      - WebRTC sends no UDP outside the proxy
-        (`--force-webrtc-ip-handling-policy=disable_non_proxied_udp`);
       - Chrome resolves no host name itself but the gateway's: every other
         lookup fails (`--host-resolver-rules`), so page names are resolved by
         the gateway, never by the container.
+    WebRTC sends no UDP outside the proxy either, in every launch: that is
+    the image's Chrome policy (Dockerfile), not a launch argument, because
+    the switch for it changed nothing in this Chrome
+    (smoke/webrtc_probe.py checks the built image).
     T28's exit check proves this before every start. Without a session the
     container's internet is off, and Chrome is launched plainly.
     """
@@ -139,10 +141,7 @@ def launch_options(proxy: Proxy | None) -> dict[str, Any]:
     if not gateway:
         raise ValueError(f"the session's proxy names no gateway host: {proxy.server!r}")
     options["proxy"] = {"server": proxy.server, "username": proxy.username, "password": proxy.password}
-    options["args"] = [
-        "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
-        f"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE {gateway}",
-    ]
+    options["args"] = [f"--host-resolver-rules=MAP * ~NOTFOUND , EXCLUDE {gateway}"]
     return options
 
 

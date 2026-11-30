@@ -37,6 +37,15 @@ RUN apt-get update \
     && /opt/venv/bin/playwright install --with-deps --no-shell chromium \
     && rm -rf /var/lib/apt/lists/* \
     && chmod -R a+rX /opt/ms-playwright
+# Chrome's managed policy: WebRTC sends no UDP outside a proxy, so a page
+# cannot learn the container's own address around the user's NodeMaven
+# session (T28; cos_agent/browser.py). It is a policy file because the
+# command-line switch for it (--force-webrtc-ip-handling-policy) changed
+# nothing in this Chrome: with it, Chrome still sent STUN requests over UDP.
+# This directory is the one Chrome for Testing reads. smoke/webrtc_probe.py
+# checks it in the built image.
+RUN mkdir -p /etc/opt/chrome_for_testing/policies/managed \
+    && echo '{"WebRtcIPHandling": "disable_non_proxied_udp"}' > /etc/opt/chrome_for_testing/policies/managed/webrtc.json
 COPY cos_agent /app/cos_agent
 ARG COS_IMAGE_TAG=unreleased
 # LITELLM_LOCAL_MODEL_COST_MAP: LiteLLM otherwise fetches its model price

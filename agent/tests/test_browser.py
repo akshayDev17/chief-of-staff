@@ -221,10 +221,7 @@ def test_with_a_session_chrome_keeps_its_traffic_on_it():
     assert options["proxy"] == {"server": "http://gate.nodemaven.com:8080", "username": "cos_user_1-country-in-region-maharashtra-sid-abc", "password": "made-up"}
     assert "bypass" not in options["proxy"], "no host goes around the session"
     flags = dict(arg.removeprefix("--").split("=", 1) for arg in options["args"])
-    assert flags == {
-        "force-webrtc-ip-handling-policy": "disable_non_proxied_udp",
-        "host-resolver-rules": "MAP * ~NOTFOUND , EXCLUDE gate.nodemaven.com",
-    }
+    assert flags == {"host-resolver-rules": "MAP * ~NOTFOUND , EXCLUDE gate.nodemaven.com"}
 
 
 def test_a_session_whose_proxy_names_no_gateway_is_refused():
