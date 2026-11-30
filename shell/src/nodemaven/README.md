@@ -31,8 +31,7 @@ can tell them apart in NodeMaven's dashboard:
 Both are written into the Worker when it is built, as
 `define.COS_NODEMAVEN_KEY_NAME` and `define.COS_NODEMAVEN_SUBUSER_PREFIX`
 in `shell/wrangler.jsonc` and `shell/wrangler.sandbox.jsonc`. The sandbox's
-config is refused when either is missing or the real app's, or when a
-prefix is not letters, digits and underscores ending in an underscore
+config is refused when either is missing or the real app's
 (`src/release/sandbox-config.ts`). Below, "the app's key" is the
 deployment's own key, under its own name. Each deployment revokes only the
 key it minted, by the id it keeps, and forgets only its own records.

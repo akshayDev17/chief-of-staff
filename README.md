@@ -447,9 +447,7 @@ route, its database, its container.
 - other Durable Object classes or containers than the real app's;
 - the placeholder database id;
 - a NodeMaven key name or sub-user prefix (`define.COS_NODEMAVEN_KEY_NAME`,
-  `define.COS_NODEMAVEN_SUBUSER_PREFIX`) that is missing or the real app's,
-  or a prefix that is not letters, digits and underscores ending in an
-  underscore.
+  `define.COS_NODEMAVEN_SUBUSER_PREFIX`) that is missing or the real app's.
 
 So when the real app first binds an R2 bucket, the sandbox's deploy stops
 until `wrangler.sandbox.jsonc` names the sandbox's own bucket, made that day

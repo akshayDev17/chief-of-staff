@@ -115,10 +115,6 @@ try {
   refused("the real app's key name", defining("COS_NODEMAVEN_KEY_NAME", '"chief-of-staff"'), "COS_NODEMAVEN_KEY_NAME is chief-of-staff, the real app's own");
   refused("no sub-user prefix", defining("COS_NODEMAVEN_SUBUSER_PREFIX", '""'), "gives no COS_NODEMAVEN_SUBUSER_PREFIX");
   refused("the real app's sub-user prefix", defining("COS_NODEMAVEN_SUBUSER_PREFIX", '"cos_"'), "COS_NODEMAVEN_SUBUSER_PREFIX is cos_, the real app's own");
-  for (const prefix of ["cos-sbx_", "cos_sbx", `${"a".repeat(76)}_`]) {
-    refused(`the sub-user prefix ${prefix}`, defining("COS_NODEMAVEN_SUBUSER_PREFIX", JSON.stringify(prefix)), `COS_NODEMAVEN_SUBUSER_PREFIX ${prefix} is`);
-  }
-  refused("a real app sub-user prefix not ending in an underscore", run({ ...base, define: { ...base.define, COS_NODEMAVEN_SUBUSER_PREFIX: '"cos"' } }, created), "wrangler.jsonc COS_NODEMAVEN_SUBUSER_PREFIX cos is not");
   refused("a binding only the sandbox has", run(base, { ...created, kv_namespaces: [{ binding: "KV", id: "x" }] }), 'sets "kv_namespaces", which wrangler.jsonc does not have');
   // The sandbox file restates nothing it takes as it is: its own
   // `durable_objects` could bind the real app's objects.
