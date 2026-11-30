@@ -54,7 +54,7 @@ import { TITLE_ROW_STYLE } from "../providers/page-style";
 import type { ProvidersEnv } from "../providers/index";
 import type { Chief, KeptBrowserSettings, LinkedInRecord, RunListing } from "./chief";
 import { alertTitle, countName, EVENT_NAMES, localTime, summarizeLearning, type LinkedInEvent, type LinkedInState, type PageCounts, type Sitting } from "./linkedin";
-import { isOver, MIN_WAIT_TIMEOUT_SECONDS, RUN_STEPS, runObjectName, type Run, type RunMove, type RunRecord, type RunStepRecord } from "./run";
+import { isOver, MIN_WAIT_TIMEOUT_SECONDS, RUN_STEPS, runObjectName, type Run, type RunMove, type RunRecord, type RunStepRecord, type ViewNow } from "./run";
 import type { AppliedStep } from "./storage";
 import { HOLD_SECONDS, LONGEST_WAIT_SECONDS, WAIT_POLICIES, type WaitRecord } from "./waits";
 
@@ -70,6 +70,8 @@ export interface ReplyControlEnv extends Pick<ProvidersEnv, "VAULT_KEY"> {
 // The proof runs' types, as the agent image names them (agent/cos_agent/runs.py).
 export const PROOF_TYPES = { ask: "proof", hot: "proof_hot", email: "proof_email", browser: "browser_check" } as const;
 export const BROWSER_START_TEXT = "Check the browser.";
+// What the run's page and the remote view say until a step's browser can be shown.
+export const VIEW_STARTING = "Browser starting…";
 
 export const DEFAULT_QUESTION = "Notice period?";
 export const DEFAULT_FACTS = ["Used SQL daily for 4 years", "Speaks French"];
@@ -108,6 +110,8 @@ export interface RunView {
   // The user's browser locale and time zone (chief.ts), or null before
   // their first remote view.
   browserSettings: KeptBrowserSettings | null;
+  // Whether the run's Chrome can be shown in the remote view now.
+  viewNow: ViewNow;
 }
 
 export class Refused extends Error {}
@@ -127,7 +131,7 @@ export async function readRunView(env: ReplyControlEnv, userId: string, runId: s
   const stub = runStubFor(env, userId, runId);
   const record = await stub.record();
   if (!record) throw new Refused("That run holds nothing yet.");
-  const [waits, steps, moves, storageSteps, calls, browserSettings] = await Promise.all([
+  const [waits, steps, moves, storageSteps, calls, browserSettings, viewNow] = await Promise.all([
     stub.waits(),
     stub.steps(),
     stub.moves(),
@@ -137,8 +141,9 @@ export async function readRunView(env: ReplyControlEnv, userId: string, runId: s
       .all<ModelCallRow>()
       .then((r) => r.results),
     record.browser ? env.CHIEF.getByName(userId).browserSettings(userId) : Promise.resolve(null),
+    stub.viewNow(),
   ]);
-  return { record, waits, steps, moves, calls, storageSteps, browserSettings };
+  return { record, waits, steps, moves, calls, storageSteps, browserSettings, viewNow };
 }
 
 // "Storage step 4 of 4, the last applied at …": the object's own storage
@@ -224,15 +229,18 @@ async function deliverRunAgain(env: ReplyControlEnv, userId: string, form: FormD
 }
 
 // A new single-use link to the run's Chrome (view.ts): the remote view's page
-// opens with it. With no browser open, back to the run's page, which says so.
+// opens with it. With no browser open, back to the run's page, which says so;
+// with one still starting, back to the run's page, whose remote view card
+// says that.
 async function viewLink(env: ReplyControlEnv, userId: string, form: FormData): Promise<string> {
   const runId = textField(form.get("run"));
   await ownRun(env, userId, runId);
   try {
     const token = await runStubFor(env, userId, runId).mintViewLink(userId);
     return `${REMOTE_VIEW_PATH}?run=${encodeURIComponent(runId)}&t=${encodeURIComponent(token)}`;
-  } catch {
-    return `${REPLY_CONTROL_PATH}?run=${encodeURIComponent(runId)}&said=no-browser`;
+  } catch (error) {
+    const starting = (error instanceof Error ? error.message : String(error)).includes("browser is starting");
+    return `${REPLY_CONTROL_PATH}?run=${encodeURIComponent(runId)}${starting ? "" : "&said=no-browser"}`;
   }
 }
 
@@ -416,14 +424,17 @@ function renderStartForms(addresses: string[]): string {
   return `<section class="card"><h2>Start a proof run</h2><div class="starts">${ask}${email}${browser}</div></section>`;
 }
 
-// A browser run with a step in its container: the way into its Chrome.
-function renderViewCard(record: RunRecord, steps: RunStepRecord[], waits: WaitRecord[], kept: KeptBrowserSettings | null): string {
-  if (!record.browser || record.state !== "running" || steps.at(-1)?.endedAt !== null) return "";
+// A browser run with a step in its container: the way into its Chrome. Until
+// the image has accepted the step the action is shown disabled; the page's
+// refresh while a step is under way turns it live.
+function renderViewCard(record: RunRecord, waits: WaitRecord[], kept: KeptBrowserSettings | null, now: ViewNow): string {
+  if (now === "none") return "";
+  const open = now === "open";
   const held = waits.find((w) => w.state === "open" && w.name === "ask_owner" && w.holdUntil !== null && Date.parse(w.holdUntil) > Date.now());
   // A first sitting's Chrome starts once the view gives it the user's locale and time zone.
-  const what = held ? `It waits for you: “${esc(String(held.args.question ?? ""))}”` : kept ? "Its browser is open." : "Its browser starts when you open the remote view.";
+  const what = !open ? VIEW_STARTING : held ? `It waits for you: “${esc(String(held.args.question ?? ""))}”` : kept ? "Its browser is open." : "Its browser starts when you open the remote view.";
   return `<section class="card"><h2>Remote view</h2><p>${what}</p>
-<form method="post"><input type="hidden" name="action" value="view-link"><input type="hidden" name="run" value="${esc(record.runId)}"><button type="submit" class="btn">Open the remote view</button></form>
+<form method="post"><input type="hidden" name="action" value="view-link"><input type="hidden" name="run" value="${esc(record.runId)}"><button type="submit" class="btn"${open ? "" : " disabled"}>Open the remote view</button></form>
 <p class="small muted">Each link works once and ends within minutes.</p></section>`;
 }
 
@@ -688,7 +699,7 @@ function renderAnswerForm(runId: string, w: WaitRecord): string {
 }
 
 function renderRun(view: RunView, addresses: string[], sitting = ""): string {
-  const { record, waits, steps, moves, calls, storageSteps, browserSettings } = view;
+  const { record, waits, steps, moves, calls, storageSteps, browserSettings, viewNow } = view;
   const runId = record.runId;
   const open = waits.filter((w) => w.state === "open");
   const lastStep = steps.at(-1);
@@ -707,7 +718,7 @@ function renderRun(view: RunView, addresses: string[], sitting = ""): string {
           : waits.some((w) => w.state !== "open" && !w.deliveredAt && w.nextDeliveryAt)
             ? banner("Parked: what it waited on came, and it resumes in a new container next.", "ok")
             : banner("Parked: what it waited on came, but could not be delivered to it.", "warn");
-  const viewCard = renderViewCard(record, steps, waits, browserSettings);
+  const viewCard = renderViewCard(record, waits, browserSettings, viewNow);
   const asks = open
     .map((w) => {
       // A browser run's held question is answered in its remote view (Done).

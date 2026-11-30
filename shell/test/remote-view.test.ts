@@ -4,13 +4,14 @@
 // remote view while its step runs; a link opens once, for its own user only,
 // and a used one offers a new link; Done answers the record holding the
 // container; the socket forwards only for the run's own user.
-import { env } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
 import { BROWSER_START_TEXT, PROOF_TYPES } from "../src/objects/reply-control";
+import { mintViewLink } from "../src/objects/view";
 import { ENV, generateKey, serveCerts, signToken, type TestKey } from "./access-fixture";
 import { addUser } from "./objects-fixture";
-import { runWith, stepRunning, TAG, type Agent } from "./run-fixture";
+import { acceptsLater, runWith, stepRunning, TAG, viewOpen, type Agent } from "./run-fixture";
 import { userFor } from "./test-plugin";
 
 const RUNS = "https://shell.test/chief-of-staff/admin/runs";
@@ -37,16 +38,18 @@ const form = (url: string, fields: Record<string, string>) =>
 
 const accepts: Agent = (body, _run, path) => (path === "/v1/run" ? { seam: 2, outcome: "accepted", step: body.step } : {});
 
-// A browser run of the signed-in user, its first step running in its
-// (stand-in) container, which answers the view's socket.
-async function browserRun(owner = userId) {
+// A browser run of the signed-in user, its first step in its (stand-in)
+// container, which answers the view's socket: accepted by its image, or,
+// with an `agent` that holds its answer, still being started.
+async function browserRun(owner = userId, agent?: Agent) {
   const runId = crypto.randomUUID();
   const views: Request[] = [];
-  const { stub } = await runWith(accepts, { browser: true }, { userId: owner, runId, container: { seam: 2, view: (r) => (views.push(r), new Response("view", { status: 200 })) } });
+  const { stub } = await runWith(agent ?? accepts, { browser: true }, { userId: owner, runId, container: { seam: 2, view: (r) => (views.push(r), new Response("view", { status: 200 })) } });
   const uuid = vi.spyOn(crypto, "randomUUID").mockReturnValue(runId as ReturnType<typeof crypto.randomUUID>);
   await env.CHIEF.getByName(owner).startRun({ userId: owner, type: PROOF_TYPES.browser, imageTag: TAG, text: BROWSER_START_TEXT, browser: true });
   uuid.mockRestore();
   await stepRunning(stub);
+  if (!agent) await viewOpen(stub);
   return { runId, stub, views };
 }
 
@@ -82,6 +85,36 @@ describe("a browser run's page", () => {
     expect(html).toContain("Its browser starts when you open the remote view.");
     expect(html).toContain("seam 2 · ADK 2.15.0 · Chrome 159.0.8154.6");
     expect(html).toContain("It drives Chrome at standard-1, with your locale and time zone, taken from your browser when you first open the remote view.");
+  });
+
+  it("shows the remote view's action disabled under Browser starting… until the image has accepted the step, with no link made or spent meanwhile", async () => {
+    const image = acceptsLater();
+    const { runId, stub } = await browserRun(userId, image.agent);
+    try {
+      const starting = await (await send(`${RUNS}?run=${runId}`)).text();
+      expect(starting).toContain("<p>Browser starting…</p>");
+      expect(starting).toContain('<button type="submit" class="btn" disabled>Open the remote view</button>');
+      // The page's own refresh is what turns the action live.
+      expect(starting).toContain('<meta http-equiv="refresh" content="5">');
+      const minted = await form(RUNS, { action: "view-link", run: runId });
+      expect(minted.status).toBe(303);
+      expect(minted.headers.get("location")).toBe(`${RUNS}?run=${runId}`);
+      // A link from before this step: refused with the same line, and not used.
+      const link = `${VIEW}?run=${runId}&t=${await runInDurableObject(stub, (_, state) => mintViewLink(state.storage.sql, new Date()))}`;
+      const early = await send(link);
+      expect(early.status).toBe(409);
+      const refused = await early.text();
+      expect(refused).toContain('<div class="banner ok" role="status">Browser starting…</div>');
+      expect(refused).not.toContain('name="action" value="view-link"');
+      image.accept();
+      await viewOpen(stub);
+      const live = await (await send(`${RUNS}?run=${runId}`)).text();
+      expect(live).toContain('<button type="submit" class="btn">Open the remote view</button>');
+      expect(live).not.toContain("Browser starting…");
+      expect((await send(link)).status).toBe(200);
+    } finally {
+      image.accept();
+    }
   });
 
   it("sends a run with no browser open back to its page, which says so", async () => {

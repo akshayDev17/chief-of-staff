@@ -9,11 +9,11 @@
 import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { LONGEST_STEP_SECONDS, SETTINGS_HOLD_SECONDS } from "../src/objects/steps";
-import { VIEW_KEY_SECONDS, VIEW_LINK_SECONDS } from "../src/objects/view";
+import { mintViewLink, openViewLink, VIEW_KEY_SECONDS, VIEW_LINK_SECONDS } from "../src/objects/view";
 import { VIEW_SOCKET_PATH, type Run } from "../src/objects/run";
 import { CHROME } from "./fake-container";
 import { addUser, refusal } from "./objects-fixture";
-import { failed, finished, holdIn, openWaitIn, parked, replyIn, runWith, settingsIn, stepRunning, TAG, USER, type Agent } from "./run-fixture";
+import { acceptsLater, failed, finished, holdIn, openWaitIn, parked, replyIn, runWith, settingsIn, stepRunning, TAG, USER, viewOpen, type Agent } from "./run-fixture";
 
 beforeEach(async () => {
   await addUser(USER);
@@ -187,6 +187,7 @@ describe("the remote view's links", () => {
     const ran = await runWith(image.agent, { browser: true }, { userId, container: { seam: 2, view: (r) => (views.push(r), new Response("view", { status: 200 })) } });
     await ran.begin();
     await stepRunning(ran.stub);
+    await viewOpen(ran.stub);
     return { ...ran, views };
   }
 
@@ -197,6 +198,30 @@ describe("the remote view's links", () => {
     const plain = await runWith(acceptsAll().agent, {}, { container: { seam: 2 } });
     await plain.begin();
     expect(await refusal(plain.stub.mintViewLink(USER))).toContain("no browser open");
+  });
+
+  it("are not made, opened or spent while the step's browser is still starting, and work once its image has accepted the step", async () => {
+    const image = acceptsLater();
+    const views: Request[] = [];
+    const { stub, begin } = await runWith(image.agent, { browser: true }, { container: { seam: 2, view: (r) => (views.push(r), new Response("view", { status: 200 })) } });
+    await begin();
+    await stepRunning(stub);
+    try {
+      expect(await stub.viewNow()).toBe("starting");
+      expect(await refusal(stub.mintViewLink(USER))).toContain("browser is starting");
+      // A link, and an opened link's key, from before this step.
+      const token = await inRun(stub, (_, state) => mintViewLink(state.storage.sql, new Date()));
+      const spare = (await inRun(stub, async (_, state) => openViewLink(state.storage.sql, await mintViewLink(state.storage.sql, new Date()), new Date()))) as { key: string };
+      expect(await stub.openViewLink(USER, token)).toEqual({ refused: "starting" });
+      expect((await stub.fetch(upgrade(spare.key))).status).toBe(409);
+      expect(views).toHaveLength(0);
+      image.accept();
+      await viewOpen(stub);
+      expect(await stub.openViewLink(USER, token)).toEqual({ key: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) });
+      expect(await (await stub.fetch(upgrade(spare.key))).text()).toBe("view");
+    } finally {
+      image.accept();
+    }
   });
 
   it("open once, then never again, and end within minutes", async () => {

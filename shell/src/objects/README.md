@@ -193,7 +193,10 @@ for them on sessions.cos (`GET /v1/browser/settings`), held for up to the hold
 time while the user opens the remote view.
 
 **The remote view** (`remote-view.ts`, `view.ts`): while a browser run has a
-step in its container, its page offers "Open the remote view". That makes a
+step in its container, its page offers "Open the remote view". Until the
+step's image has accepted the step (`Run.viewNow`), the action is shown
+disabled under "Browser starting…", and no link is made, opened or spent; the
+page's own refresh turns it live. The action makes a
 single-use link, which opens once within 5 minutes and only for the run's own
 user, and its page's one WebSocket goes through the Worker to the `Run`
 object (`Run.fetch`) and on to the container's `/v1/view`. The view streams

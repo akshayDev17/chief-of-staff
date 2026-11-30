@@ -9,7 +9,10 @@
 //                                              run's `Run` object and on to the container's /v1/view
 //   POST REMOTE_VIEW_DONE_PATH  run=<id>       Done: answers the record holding the container
 //
-// The link comes from the run's page (Open the remote view, reply-control.ts).
+// The link comes from the run's page (Open the remote view, reply-control.ts),
+// once the step's image has accepted the step: until then the run's page
+// shows the action disabled under "Browser starting…", and a link opened then
+// says the same and stays unused.
 // A link opens once and ends within minutes. A used or ended one shows why,
 // with a button for a new one. The page sends the user's browser locale and
 // time zone with its WebSocket; the run keeps them the first time only, and
@@ -20,7 +23,7 @@
 
 import { REMOTE_VIEW_DONE_PATH, REMOTE_VIEW_PATH, REMOTE_VIEW_SOCKET_PATH, REPLY_CONTROL_PATH } from "../paths";
 import { CONTROLS_CSS, esc, PAGE_CSS } from "../prices/page";
-import { ownRun, Refused, runStubFor, type ReplyControlEnv } from "./reply-control";
+import { ownRun, Refused, runStubFor, VIEW_STARTING, type ReplyControlEnv } from "./reply-control";
 import { VIEW_SOCKET_PATH } from "./run";
 import { VIEW_LINK_SECONDS } from "./view";
 
@@ -33,6 +36,7 @@ const REFUSED: Record<string, string> = {
   expired: `This link has ended: each link lasts ${VIEW_LINK_SECONDS / 60} minutes.`,
   unknown: "This link is not one of this run's.",
   no_browser: "This run has no browser open now.",
+  starting: VIEW_STARTING,
 };
 
 const newLinkForm = (runId: string, label = "Open a new link") =>
@@ -75,9 +79,13 @@ ${script}
 </body>
 </html>`;
 
+// A link that did not open. One opened while the browser is starting is
+// still unused, and opens once the browser is.
 function refusedPage(runId: string, why: string): string {
-  const action = why === "no_browser" ? "" : newLinkForm(runId);
-  return page(`<main class="rv"><div class="rv-head"><h1>Remote view</h1></div><div class="banner warn" role="alert">${esc(REFUSED[why] ?? why)}</div><div class="rv-actions">${action}<span class="small">${backLink(runId)}</span></div></main>`);
+  const starting = why === "starting";
+  const action = why === "no_browser" || starting ? "" : newLinkForm(runId);
+  const said = starting ? 'class="banner ok" role="status"' : 'class="banner warn" role="alert"';
+  return page(`<main class="rv"><div class="rv-head"><h1>Remote view</h1></div><div ${said}>${esc(REFUSED[why] ?? why)}</div><div class="rv-actions">${action}<span class="small">${backLink(runId)}</span></div></main>`);
 }
 
 function viewPage(runId: string, key: string): string {
@@ -316,6 +324,6 @@ export async function handleRemoteView(request: Request, env: ReplyControlEnv, d
     return html(page(`<main class="rv"><div class="banner warn" role="alert">${esc(error.message)}</div><p><a href="${REPLY_CONTROL_PATH}">All runs</a></p></main>`), 404);
   }
   const opened = await runStubFor(env, userId, runId).openViewLink(userId, url.searchParams.get("t") ?? "");
-  if ("refused" in opened) return html(refusedPage(runId, opened.refused), 410);
+  if ("refused" in opened) return html(refusedPage(runId, opened.refused), opened.refused === "starting" ? 409 : 410);
   return html(viewPage(runId, opened.key));
 }

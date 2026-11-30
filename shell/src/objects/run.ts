@@ -407,6 +407,9 @@ export const MIN_WAIT_TIMEOUT_SECONDS = 60;
 // The path the remote view's WebSocket reaches the object's `fetch` by.
 export const VIEW_SOCKET_PATH = "/view/socket";
 
+// Whether a run's Chrome can be shown in the remote view now (Run.viewNow).
+export type ViewNow = "open" | "starting" | "none";
+
 // What `answer` did: closed the record with this result, or found it
 // already closed and changed nothing.
 export interface Answered {
@@ -1256,39 +1259,52 @@ export class Run extends DurableObject<RunEnv> {
 
   // ----- the remote view (view.ts; src/objects/remote-view.ts) -----
 
-  // The run's Chrome can be shown now: a browser run with a step in its
-  // container.
-  private viewable(): boolean {
+  // Whether the run's Chrome can be shown now. Open: a browser run with a
+  // step its image has accepted, in its running container. Starting: this
+  // instance is still starting that step (its container, the image's first
+  // answer, the step's acceptance), so nothing could show it yet. None
+  // otherwise.
+  viewNow(): ViewNow {
     const row = this.row();
-    return !!row && row.browser === 1 && !isOver(row.state) && this.openStep() !== undefined && this.ctx.container?.running === true;
+    if (!row || row.browser !== 1 || isOver(row.state) || !this.openStep()) return "none";
+    if (this.stepping) return "starting";
+    return this.ctx.container?.running === true ? "open" : "none";
   }
 
-  // A new single-use link to the run's Chrome, for its own user only.
+  // A new single-use link to the run's Chrome, for its own user only, once
+  // its browser is open.
   async mintViewLink(userId: string, at: Date = new Date()): Promise<string> {
     const row = this.held();
     if (row.user_id !== userId) throw new Refusal(403, "that run is not yours");
-    if (!this.viewable()) throw new Refusal(409, "the run has no browser open now");
+    const now = this.viewNow();
+    if (now === "starting") throw new Refusal(409, "the run's browser is starting");
+    if (now === "none") throw new Refusal(409, "the run has no browser open now");
     return mintViewLink(this.ctx.storage.sql, at);
   }
 
-  // Opens a link once: the key for the page's one WebSocket, or why not.
-  async openViewLink(userId: string, token: string, at: Date = new Date()): Promise<{ key: string } | { refused: ViewRefusal | "no_browser" }> {
+  // Opens a link once: the key for the page's one WebSocket, or why not. A
+  // link opened while the browser is starting is refused unused, so it opens
+  // once the browser is.
+  async openViewLink(userId: string, token: string, at: Date = new Date()): Promise<{ key: string } | { refused: ViewRefusal | "no_browser" | "starting" }> {
     const row = this.held();
     if (row.user_id !== userId) throw new Refusal(403, "that run is not yours");
-    if (!this.viewable()) return { refused: "no_browser" };
+    const now = this.viewNow();
+    if (now !== "open") return { refused: now === "starting" ? "starting" : "no_browser" };
     return openViewLink(this.ctx.storage.sql, token, at);
   }
 
   // The remote view's WebSocket (`fetch`, from src/objects/remote-view.ts,
-  // which has checked the signed-in user owns the run): spends the opened
-  // link's key, keeps the user's locale and time zone the first time their
-  // browser reports them (waking a step that waits for them), and forwards
-  // the socket to the container.
+  // which has checked the signed-in user owns the run): with the browser
+  // open, spends the opened link's key, keeps the user's locale and time zone
+  // the first time their browser reports them (waking a step that waits for
+  // them), and forwards the socket to the container. With no browser open,
+  // or one still starting, it is refused with its key unspent.
   private async viewSocket(request: Request, at: Date = new Date()): Promise<Response> {
     const url = new URL(request.url);
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return new Response("a WebSocket", { status: 426 });
+    const now = this.viewNow();
+    if (now !== "open") return new Response(now === "starting" ? "the run's browser is starting" : "the run has no browser open now", { status: 409 });
     if (!(await spendViewKey(this.ctx.storage.sql, url.searchParams.get("k") ?? "", at))) return new Response("this view's link was used or has ended", { status: 403 });
-    if (!this.viewable()) return new Response("the run has no browser open now", { status: 409 });
     const settings = readBrowserSettings(url.searchParams.get("locale"), url.searchParams.get("tz"));
     if (settings) {
       await this.chief().keepBrowserSettings(this.held().user_id, settings, at);

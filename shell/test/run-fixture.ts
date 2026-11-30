@@ -59,6 +59,27 @@ export async function stepRunning(stub: DurableObjectStub<Run>, n = 1, ms = 4000
   }
 }
 
+// Waits until the run's Chrome can be shown: its step accepted, in its container.
+export async function viewOpen(stub: DurableObjectStub<Run>, ms = 4000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while ((await stub.viewNow()) !== "open") {
+    if (Date.now() > deadline) throw new Error(`the run's browser is not open: ${JSON.stringify(await stub.steps())}`);
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
+// A seam 2 image that holds its answer to /v1/run until `accept()`: its
+// container has started, and the step is not accepted yet.
+export function acceptsLater(): { agent: Agent; accept: () => void } {
+  let accepted = false;
+  const agent: Agent = async (body, _run, path) => {
+    if (path !== "/v1/run") return {};
+    while (!accepted) await new Promise((r) => setTimeout(r, 5));
+    return { seam: 2, outcome: "accepted", step: body.step };
+  };
+  return { agent, accept: () => void (accepted = true) };
+}
+
 export const parked = (stub: DurableObjectStub<Run>, steps = 1) => settle(stub, (r, s) => r.state === "parked" && s.length >= steps);
 export const finished = (stub: DurableObjectStub<Run>) => settle(stub, (r) => r.state === "finished");
 // The run ended because a step failed.
