@@ -422,10 +422,11 @@ purpose and price, and the owner decides before it is enabled.
 
 **Its config.** `shell/wrangler.sandbox.jsonc` holds only the sandbox's own
 values: its Worker name, its path (`define.COS_BASE_PATH`, which
-`shell/src/paths.ts` builds every path from), its route, its database, its
-container. `node scripts/sandbox-config.mjs wrangler.sandbox.json` (in
-`shell/`) writes `wrangler.jsonc` with each of those top-level keys put in
-place (`src/release/sandbox-config.ts`). It refuses, naming what to change:
+`shell/src/paths.ts` builds every path from), its page label (above), its
+route, its database, its container.
+`node scripts/sandbox-config.mjs wrangler.sandbox.json` (in `shell/`) writes
+`wrangler.jsonc` with each of those top-level keys put in place
+(`src/release/sandbox-config.ts`). It refuses, naming what to change:
 
 - a key in `wrangler.jsonc` that the sandbox file does not replace, other
   than the ones it takes as they are today (`main`, `compatibility_date`,

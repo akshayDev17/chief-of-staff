@@ -3,12 +3,13 @@
 // scripts/sandbox-config.mjs for real on copies of the repository's own
 // wrangler.jsonc and wrangler.sandbox.jsonc, and checks that it refuses while
 // the sandbox's database id is the placeholder, writes the real app's config
-// with the sandbox's own Worker, path, route, database and container once it
-// is not, and refuses a resource the real app adds that the sandbox does not
-// replace, any of the real app's own names, a sandbox that would run other
-// classes, a route that could match a path outside the sandbox's own, a
-// class that would start any container but the sandbox's own, and a sandbox
-// file that restates a key it takes as it is, such as `durable_objects`
+// with the sandbox's own Worker, path, page label, route, database and
+// container once it is not, and refuses a resource the real app adds that
+// the sandbox does not replace, any of the real app's own names, a sandbox
+// with no page label, a sandbox that would run other classes, a route that
+// could match a path outside the sandbox's own, a class that would start
+// any container but the sandbox's own, and a sandbox file that restates a
+// key it takes as it is, such as `durable_objects`
 // bound to the real app's objects. It also runs scripts/container-applications.mjs with a
 // stand-in `npx`: on the real app's config it names this app's and the
 // sandbox's applications and no other, and on the sandbox's config it prints

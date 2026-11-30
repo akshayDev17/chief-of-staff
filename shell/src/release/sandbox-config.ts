@@ -8,7 +8,8 @@
 // config it deploys is the real app's with the sandbox's own resources put
 // in. It refuses, naming what to change, whenever the result could reach one
 // of the real app's resources, take a request outside the sandbox's own
-// address, or would run differently from the real app.
+// address, or would run differently from the real app, and when its pages
+// would not say they are the sandbox's.
 
 type Raw = Record<string, unknown>;
 type Entry = Record<string, unknown>;
