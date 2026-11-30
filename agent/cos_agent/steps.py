@@ -14,11 +14,11 @@ sign-in alone holds its container for the hold time (L17). So the step is
 not tied to the request that sent it. The shell's request returns once the
 step is accepted, and the step's own requests keep it alive. Each
 `GET sessions.cos /v1/steps/<step>/hold` is held by the shell for up to
-HOLD_POLL_SECONDS, then sent again for as long as the step runs (after a pause on a 5xx or a dropped connection). A Durable
-Object that is handling a request is not idle, so Cloudflare keeps the
-container running ("If the Durable Object handles another request before
-the timeout ends, the same container is still running",
-durable-objects/api/container/). Each answer also says whether the shell
+HOLD_POLL_SECONDS, then sent again for as long as the step runs (after a
+pause on a 5xx or a dropped connection). A Durable Object that is handling a
+request is not idle, so Cloudflare keeps the container running ("If the
+Durable Object handles another request before the timeout ends, the same
+container is still running", durable-objects/api/container/). Each answer also says whether the shell
 still counts the step as running. When it does not (the step ran past its
 longest time, or its run ended), the step is stopped here. The reply goes to
 `POST sessions.cos /v1/steps/<step>/reply`, sent again on a dropped

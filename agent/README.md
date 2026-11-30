@@ -35,7 +35,8 @@ the examples in `../testdata/seam/v<N>/`.
 A step's length is not bound to the shell's alarm call (15 minutes of wall
 time) that sends it. While it runs, the image holds it open on sessions.cos
 (`GET /v1/steps/<step>/hold`, sent again every 20 seconds or so); a hold
-that answers `{"open": false}` stops it. When it ends, the image sends its
+that answers `{"open": false}`, or a 404 or 409, stops it; a 5xx is held
+again after a pause. When it ends, the image sends its
 reply there (`POST /v1/steps/<step>/reply`): `finished` with the agent's last
 words, `waiting` with the pending long-running call, or `failed` with why.
 
