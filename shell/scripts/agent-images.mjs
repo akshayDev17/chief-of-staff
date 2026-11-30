@@ -24,8 +24,10 @@
 //   node scripts/agent-images.mjs check <tag> <run url> [worker tag]
 //       Asks the deployed Worker to check the tag live (its every-minute cron
 //       runs it, src/agent/image-checks.ts) and waits for the answer, at most
-//       CHECK_TIMEOUT_S (default 300) seconds. Exits 1 unless it passed, and,
-//       given a Worker version tag, unless that version ran it.
+//       CHECK_TIMEOUT_S (default 1200) seconds: Cloudflare can take up to 15
+//       minutes to start running a new or changed Cron Trigger, as on a
+//       Worker's first deploy. Exits 1 unless it passed, and, given a Worker
+//       version tag, unless that version ran it.
 //   node scripts/agent-images.mjs retire
 //       Retires every kept tag that is neither the current one, nor the
 //       previous one, nor used by an unfinished run (agent_runs, migration
@@ -112,7 +114,7 @@ const commands = {
     need(isImageTag(tag), `not an image tag: ${tag}`);
     need(isRunUrl(by), `not a pipeline run: ${by}`);
     const [{ id }] = query(`INSERT INTO agent_image_checks (tag, requested_at, requested_by) VALUES ('${tag}', '${new Date().toISOString()}', '${by}') RETURNING id`);
-    const deadline = Date.now() + Number(process.env.CHECK_TIMEOUT_S ?? 300) * 1000;
+    const deadline = Date.now() + Number(process.env.CHECK_TIMEOUT_S ?? 1200) * 1000;
     while (Date.now() < deadline) {
       const [row] = query(`SELECT done_at, ok, worker_version, worker_tag, result FROM agent_image_checks WHERE id = ${Number(id)}`);
       if (!row?.done_at) {
