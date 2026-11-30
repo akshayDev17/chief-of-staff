@@ -9,8 +9,8 @@
 // name as "the ones to use when estimating your billing costs" and as the
 // figures behind the dashboard's usage estimates (Querying Containers
 // metrics with GraphQL, dateModified 2026-04-23). Its sums are CPU time in
-// seconds and allocated memory and disk in byte-seconds, for the whole
-// Cloudflare account, by UTC day. It has no instance-type dimension, so the
+// seconds and allocated memory and disk in byte-seconds, by UTC day and by
+// container application. It has no instance-type dimension, so the
 // comparison is on the three resources and what they cost, not per size.
 //
 // Read only: one POST of one query, with the read-only Analytics token
@@ -28,13 +28,20 @@ export const USAGE_TIMEOUT_MS = 5_000;
 
 export type UsageFailure = "not-set" | "timeout" | "unreachable" | "refused" | "rate-limited" | "error" | "shape";
 
-// Cloudflare's sums for the month, from the 1st to `throughDay` (UTC days).
-export interface CloudflareUsage {
-  month: string;
-  throughDay: string;
+// Container usage in Cloudflare's units.
+export interface ContainerSums {
   memoryByteSeconds: number;
   cpuSeconds: number;
   diskByteSeconds: number;
+}
+
+// Cloudflare's sums for the month, from the 1st to `throughDay` (UTC days):
+// the whole account's, and each container application's, by its id ("" when
+// Cloudflare names none).
+export interface CloudflareUsage extends ContainerSums {
+  month: string;
+  throughDay: string;
+  byApplication: Record<string, ContainerSums>;
 }
 
 export type UsageRead = { ok: true; usage: CloudflareUsage } | { ok: false; failure: UsageFailure };
@@ -42,10 +49,14 @@ export type UsageRead = { ok: true; usage: CloudflareUsage } | { ok: false; fail
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const monthOf = (d: Date) => d.toISOString().slice(0, 7);
 
-// The documented query (the docs' own, without txBytes), the month's UTC days
-// written into it: dates the app makes itself, never input.
+// The documented query (the docs' own, without txBytes), grouped by day and
+// by the documented `applicationId` dimension ("The Containers application
+// the instance belongs to"), so the real app's, the sandbox's and any other
+// app's containers are told apart. The month's UTC days are written into it:
+// dates the app makes itself, never input. 31 days of up to 32 applications
+// each fit in one answer.
 export const usageQuery = (month: string, today: string): string =>
-  `query ContainersUsage($accountTag: String) { viewer { accounts(filter: {accountTag: $accountTag}) { containersUsageAdaptiveGroups(limit: 31, filter: {date_geq: "${month}-01", date_leq: "${today}"}, orderBy: [date_ASC]) { dimensions { date } sum { cpuTimeSec allocatedMemory allocatedDisk } } } } }`;
+  `query ContainersUsage($accountTag: String) { viewer { accounts(filter: {accountTag: $accountTag}) { containersUsageAdaptiveGroups(limit: 1000, filter: {date_geq: "${month}-01", date_leq: "${today}"}, orderBy: [date_ASC]) { dimensions { date applicationId } sum { cpuTimeSec allocatedMemory allocatedDisk } } } } }`;
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 // A sum Cloudflare left out or sent as null is nothing used; anything else that is not a number is a shape we do not know.
@@ -62,16 +73,61 @@ export function parseUsageAnswer(json: unknown, month: string, today: string): U
   if (!Array.isArray(accounts) || accounts.length !== 1 || !isRecord(accounts[0])) return { ok: false, failure: "shape" };
   const groups = accounts[0].containersUsageAdaptiveGroups;
   if (!Array.isArray(groups)) return { ok: false, failure: "shape" };
-  const usage: CloudflareUsage = { month, throughDay: today, memoryByteSeconds: 0, cpuSeconds: 0, diskByteSeconds: 0 };
+  const usage: CloudflareUsage = { month, throughDay: today, memoryByteSeconds: 0, cpuSeconds: 0, diskByteSeconds: 0, byApplication: {} };
   for (const g of groups) {
     if (!isRecord(g) || !isRecord(g.sum)) return { ok: false, failure: "shape" };
     const [memory, cpu, disk] = [sumField(g.sum, "allocatedMemory"), sumField(g.sum, "cpuTimeSec"), sumField(g.sum, "allocatedDisk")];
     if (memory === undefined || cpu === undefined || disk === undefined) return { ok: false, failure: "shape" };
-    usage.memoryByteSeconds += memory;
-    usage.cpuSeconds += cpu;
-    usage.diskByteSeconds += disk;
+    const id = isRecord(g.dimensions) && typeof g.dimensions.applicationId === "string" ? g.dimensions.applicationId : "";
+    const app = (usage.byApplication[id] ??= { memoryByteSeconds: 0, cpuSeconds: 0, diskByteSeconds: 0 });
+    for (const sums of [usage, app]) {
+      sums.memoryByteSeconds += memory;
+      sums.cpuSeconds += cpu;
+      sums.diskByteSeconds += disk;
+    }
   }
   return { ok: true, usage };
+}
+
+// Which Cloudflare container application is whose, as each release tells the
+// Worker in CONTAINER_APPLICATIONS (scripts/container-applications.mjs):
+// `<application id>=<role>` pairs, comma-separated. `this` is this Worker's
+// own; `sandbox` and `real` are the other deployment's (README "The
+// sandbox"). Undefined when it is not set, not in that form, or names no
+// `this`: then the Worker cannot tell its own containers from the rest.
+export type ApplicationRole = "this" | "sandbox" | "real";
+const ROLES: readonly string[] = ["this", "sandbox", "real"];
+
+export function readContainerApplications(value: string | undefined): Map<string, ApplicationRole> | undefined {
+  const pairs = (value ?? "").split(",").map((p) => p.trim()).filter(Boolean);
+  const roles = new Map<string, ApplicationRole>();
+  for (const pair of pairs) {
+    const match = /^([A-Za-z0-9-]+)=([a-z]+)$/.exec(pair);
+    if (!match || !ROLES.includes(match[2]!)) return undefined;
+    roles.set(match[1]!, match[2] as ApplicationRole);
+  }
+  return [...roles.values()].includes("this") ? roles : undefined;
+}
+
+// The month's usage split by whose it is: this app's own, the other
+// deployment's, and every other application on the account (`other`), so
+// each sits on its own line and none hides in another's.
+export type UsageLine = ApplicationRole | "other";
+
+export function usageByRole(usage: CloudflareUsage, roles: Map<string, ApplicationRole>): Record<UsageLine, ContainerSums> {
+  const lines: Record<UsageLine, ContainerSums> = {
+    this: { memoryByteSeconds: 0, cpuSeconds: 0, diskByteSeconds: 0 },
+    sandbox: { memoryByteSeconds: 0, cpuSeconds: 0, diskByteSeconds: 0 },
+    real: { memoryByteSeconds: 0, cpuSeconds: 0, diskByteSeconds: 0 },
+    other: { memoryByteSeconds: 0, cpuSeconds: 0, diskByteSeconds: 0 },
+  };
+  for (const [id, sums] of Object.entries(usage.byApplication)) {
+    const line = lines[roles.get(id) ?? "other"];
+    line.memoryByteSeconds += sums.memoryByteSeconds;
+    line.cpuSeconds += sums.cpuSeconds;
+    line.diskByteSeconds += sums.diskByteSeconds;
+  }
+  return lines;
 }
 
 export interface UsageReadDeps {
@@ -123,9 +179,9 @@ export async function readCloudflareUsage(deps: UsageReadDeps): Promise<UsageRea
 
 // Cloudflare's sums in the units its prices are in, and the meter's
 // readouts use: GiB-hours of memory, vCPU-minutes, GB-hours of disk.
-export const cloudflareMemoryGiBHours = (u: CloudflareUsage) => u.memoryByteSeconds / 2 ** 30 / 3600;
-export const cloudflareVcpuMinutes = (u: CloudflareUsage) => u.cpuSeconds / 60;
-export const cloudflareDiskGBHours = (u: CloudflareUsage) => u.diskByteSeconds / 1e9 / 3600;
+export const cloudflareMemoryGiBHours = (u: ContainerSums) => u.memoryByteSeconds / 2 ** 30 / 3600;
+export const cloudflareVcpuMinutes = (u: ContainerSums) => u.cpuSeconds / 60;
+export const cloudflareDiskGBHours = (u: ContainerSums) => u.diskByteSeconds / 1e9 / 3600;
 
 // What each failure says on the page.
 export const USAGE_FAILURE_TEXT: Record<UsageFailure, string> = {

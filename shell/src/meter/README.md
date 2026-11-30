@@ -71,14 +71,27 @@ GiB-hours, CPU in vCPU-minutes and disk in GB-hours, each also in dollars at
 the same rates, and the gap, the meter minus Cloudflare.
 
 - **The source.** One read-only query of Cloudflare's GraphQL Analytics API,
-  `containersUsageAdaptiveGroups`, by UTC day from the month's 1st to today,
-  summed. Cloudflare's docs name this dataset as the one behind the
-  dashboard's usage estimates and "the ones to use when estimating your
-  billing costs" (Querying Containers metrics with GraphQL, dateModified
-  2026-04-23). Its sums are `cpuTimeSec` (seconds), and `allocatedMemory`
-  and `allocatedDisk` (byte-seconds), for the whole Cloudflare account. It
+  `containersUsageAdaptiveGroups`, by UTC day from the month's 1st to today
+  and by container application (`applicationId`, "The Containers
+  application the instance belongs to"), summed. Cloudflare's docs name
+  this dataset as the one behind the dashboard's usage estimates and "the
+  ones to use when estimating your billing costs" (Querying Containers
+  metrics with GraphQL, dateModified 2026-04-23). Its sums are `cpuTimeSec`
+  (seconds), and `allocatedMemory` and `allocatedDisk` (byte-seconds). It
   has no instance-type dimension, so the comparison is per resource, not
   per size.
+- **Whose containers.** Each release reads the account's container
+  applications (`scripts/container-applications.mjs`, `wrangler containers
+  list`) and passes the Worker `CONTAINER_APPLICATIONS`: this app's own
+  application as `this`, and the other deployment's as `sandbox` or `real`
+  (README "The sandbox"). The meter is then set beside this app's own
+  containers only. Below it, "Not this app's, not in the meter" gives the
+  sandbox's usage on its own line, always shown, $0 included, so sandbox
+  spend never hides in the real numbers. Any other application on the
+  account gets its own line too, shown only when it used anything. On the
+  sandbox's own page the other line is the real app's. Without the
+  variable, or when it names no `this`, the page compares with the whole
+  account and says the sandbox's containers are in those figures.
 - **The units.** Memory byte-seconds are divided by 2^30 (GiB) and disk
   byte-seconds by 10^9 (GB), the units Cloudflare's prices are in; CPU
   seconds are vCPU-seconds.
@@ -134,7 +147,12 @@ meter itself starts no container.
   in its docs; the conversion above is the one to check if memory or disk
   differ by about 7%.
 - Per-size agreement: Cloudflare's dataset has no instance type.
-- Which app's containers: Cloudflare's figure is the whole account's.
+- That an application is named correctly between releases: the map is read
+  at each release. An application created after the last release (the
+  sandbox's, before the real app's next release) counts under "Other apps
+  on the account" until then. That keeps it out of this app's figures, but
+  it is not named as the sandbox's yet. `wrangler containers list` reads one
+  page of applications, enough for the few on this account.
 - Cost per submitted application (design-v3 1.7): no application exists
   before M12; `container_runs` carries `site`, `company` and `run_id` for it.
 - A base account's meter is checked live in M8, on the owner's base account

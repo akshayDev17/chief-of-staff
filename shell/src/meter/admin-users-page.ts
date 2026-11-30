@@ -27,8 +27,11 @@ import {
   cloudflareMemoryGiBHours,
   cloudflareVcpuMinutes,
   readCloudflareUsage,
+  readContainerApplications,
   USAGE_FAILURE_TEXT,
-  type CloudflareUsage,
+  usageByRole,
+  type ApplicationRole,
+  type ContainerSums,
   type UsageRead,
   type UsageReadDeps,
 } from "./cloudflare-usage";
@@ -51,6 +54,9 @@ export interface AdminUsersInput {
   imageChecks: Meter;
   unfinishedChecks: number;
   cloudflare: UsageRead;
+  // Whose each Cloudflare container application is (CONTAINER_APPLICATIONS),
+  // or undefined when this Worker version was not told.
+  applications: Map<string, ApplicationRole> | undefined;
 }
 
 const today = (m: Meter) => meterDay(m, m.now.slice(0, 10));
@@ -66,7 +72,7 @@ function accountRow(a: AccountMeter, viewerId: string): string {
 }
 
 // Cloudflare's figures in dollars at the same rates the meter uses.
-function cloudflareUsd(u: CloudflareUsage): number {
+function cloudflareUsd(u: ContainerSums): number {
   const { usdPerGiBSecond, usdPerVcpuSecond, usdPerGBSecond } = CLOUDFLARE_PRICES.rates;
   return cloudflareMemoryGiBHours(u) * 3600 * usdPerGiBSecond + u.cpuSeconds * usdPerVcpuSecond + cloudflareDiskGBHours(u) * 3600 * usdPerGBSecond;
 }
@@ -77,31 +83,62 @@ table.meter.cf tbody th { font-size: inherit; font-weight: 400; color: var(--tex
 table.meter.cf tbody tr:last-child th { border-bottom: 0; }
 table.meter.cf .u-sub.unit { white-space: nowrap; }
 .tbl-wrap + ul.plain { margin-top: 12px; }
+.tbl-wrap + .tbl-wrap { margin-top: 20px; }
 `;
 
 // The meter minus Cloudflare, signed; "about 0" below the readout's smallest figure.
 const gap = (n: number, show: (n: number) => string): string => (Math.abs(n) < 0.0001 ? "about 0" : `${n > 0 ? "+" : "−"}${show(Math.abs(n))}`);
 
+// The rest of the account's container usage, each on its own line, so the
+// sandbox's spend (README "The sandbox") never hides in this app's figures.
+// The other deployment's line is always shown, $0 included; other apps only
+// when they used anything.
+function elsewhere(lines: Record<"sandbox" | "real" | "other", ContainerSums>, roles: Map<string, ApplicationRole>): string {
+  const isSandbox = [...roles.values()].includes("real");
+  const used = (s: ContainerSums) => s.memoryByteSeconds + s.cpuSeconds + s.diskByteSeconds > 0;
+  const shown: [string, ContainerSums][] = [
+    isSandbox ? ["Real app", lines.real] : ["Sandbox", lines.sandbox],
+    ...(used(lines.other) ? [["Other apps on the account", lines.other] as [string, ContainerSums]] : []),
+  ];
+  const row = ([name, s]: [string, ContainerSums]) =>
+    `<tr><th scope="row">${name}<span class="u-sub">${units(cloudflareMemoryGiBHours(s))} GiB-hours · ${units(cloudflareVcpuMinutes(s))} vCPU-minutes · ${units(cloudflareDiskGBHours(s))} GB-hours</span></th><td class="num">${meterMoney(cloudflareUsd(s))}</td></tr>`;
+  return `<div class="tbl-wrap"><table class="meter cf" aria-labelledby="cf-else-h">
+<thead><tr><th scope="col" id="cf-else-h">Not this app's, not in the meter</th><th scope="col" class="num">Cloudflare</th></tr></thead>
+<tbody>
+${shown.map(row).join("\n")}
+</tbody>
+</table></div>`;
+}
+
 // The meter's total beside Cloudflare's own figures for the month, or a
-// short note when Cloudflare's have not been read.
-function besideCloudflare(all: MeterLine, cf: UsageRead, unfinished: string): string {
+// short note when Cloudflare's have not been read. With the release's map of
+// container applications, the meter is set beside this app's own containers
+// only, and the rest of the account sits on its own lines below.
+function besideCloudflare(all: MeterLine, cf: UsageRead, unfinished: string, roles: Map<string, ApplicationRole> | undefined): string {
   let body: string;
   if (cf.ok) {
     const u = cf.usage;
+    const lines = roles ? usageByRole(u, roles) : undefined;
+    const theirs = lines?.this ?? u;
     // Each resource, its unit on the line under it, so a phone never breaks the unit.
     const rows: [string, string, number, number, (n: number) => string][] = [
-      ["Memory", "GiB-hours", memoryGiBHours(all), cloudflareMemoryGiBHours(u), units],
-      ["CPU", "vCPU-minutes", vcpuMinutes(all), cloudflareVcpuMinutes(u), units],
-      ["Disk", "GB-hours", diskGBHours(all), cloudflareDiskGBHours(u), units],
-      ["Cost", "at Cloudflare's prices", all.usd, cloudflareUsd(u), meterMoney],
+      ["Memory", "GiB-hours", memoryGiBHours(all), cloudflareMemoryGiBHours(theirs), units],
+      ["CPU", "vCPU-minutes", vcpuMinutes(all), cloudflareVcpuMinutes(theirs), units],
+      ["Disk", "GB-hours", diskGBHours(all), cloudflareDiskGBHours(theirs), units],
+      ["Cost", "at Cloudflare's prices", all.usd, cloudflareUsd(theirs), meterMoney],
     ];
-    body = `<p class="small muted">Cloudflare's Containers usage for the whole Cloudflare account, ${dayMonth(`${u.month}-01`)} to ${dayMonth(u.throughDay)} (UTC days).</p>
+    const days = `${dayMonth(`${u.month}-01`)} to ${dayMonth(u.throughDay)} (UTC days)`;
+    const caption = lines
+      ? `Cloudflare's Containers usage for this app's own containers, ${days}.`
+      : `Cloudflare's Containers usage for the whole Cloudflare account, ${days}. This version of the app was not told which of the account's containers are its own, so the sandbox's are in these figures.`;
+    body = `<p class="small muted">${caption}</p>
 <div class="tbl-wrap"><table class="meter cf" aria-labelledby="cf-h">
 <thead><tr><th scope="col">This month</th><th scope="col" class="num">Meter</th><th scope="col" class="num">Cloudflare</th><th scope="col" class="num">Gap<span class="u-sub">meter − Cloudflare</span></th></tr></thead>
 <tbody>
 ${rows.map(([what, unit, meter, theirs, show]) => `<tr><th scope="row">${what}<span class="u-sub${unit.includes(" ") ? "" : " unit"}">${unit}</span></th><td class="num">${show(meter)}</td><td class="num">${show(theirs)}</td><td class="num">${gap(meter - theirs, show)}</td></tr>`).join("\n")}
 </tbody>
-</table></div>`;
+</table></div>
+${lines && roles ? elsewhere(lines, roles) : ""}`;
   } else {
     body = `<p class="small">Cloudflare's figures could not be read: ${USAGE_FAILURE_TEXT[cf.failure]}. Compare the total above with the Containers usage on the Cloudflare dashboard.</p>`;
   }
@@ -111,7 +148,7 @@ ${body}
 <li>Memory and disk: Cloudflare's should be at or a little under the meter's, which counts from just before each container starts to just after it stops.</li>
 <li>CPU: Cloudflare's will be lower. It counts busy CPU only, and the meter counts all of it.</li>
 <li>Both are before the monthly amounts Cloudflare includes, which its bill takes off first.</li>
-<li>Cloudflare's figures are its analytics, not its invoice, and include any other app's containers on the account.</li>
+<li>Cloudflare's figures are its analytics, not its invoice.</li>
 ${unfinished}
 </ul>
 </section>`;
@@ -154,7 +191,7 @@ ${rows}
 </table></div>
 <p class="small muted">Your own account per size, per day and per job site is on <a href="${PLATFORM_USAGE_PATH}">Platform Usage</a>. Not counted yet: ${NOT_METERED.map(([what]) => what.toLowerCase()).join(", ")}.</p>
 </section>
-${besideCloudflare(all, input.cloudflare, unfinished)}
+${besideCloudflare(all, input.cloudflare, unfinished, input.applications)}
 ${howItCounts()}
 </main>
 </body>
@@ -166,9 +203,11 @@ export interface AdminUsersDeps {
   viewerId: string;
   now: Date;
   cloudflare: Omit<UsageReadDeps, "now">;
+  // The Worker variable CONTAINER_APPLICATIONS, as the release set it, if it did.
+  applications?: string;
 }
 
-export async function readAdminUsersInput({ db, viewerId, now, cloudflare }: AdminUsersDeps): Promise<AdminUsersInput> {
+export async function readAdminUsersInput({ db, viewerId, now, cloudflare, applications }: AdminUsersDeps): Promise<AdminUsersInput> {
   const window: MeterWindow = { from: monthStart(now), to: nextMonthStart(now) };
   const [users, rows, checks, cf] = await Promise.all([
     db.prepare("SELECT id, email FROM users ORDER BY created_at, id").all<{ id: string; email: string }>(),
@@ -186,6 +225,7 @@ export async function readAdminUsersInput({ db, viewerId, now, cloudflare }: Adm
     imageChecks: sumMeter(checks.rows, window, now),
     unfinishedChecks: checks.unfinished,
     cloudflare: cf,
+    applications: readContainerApplications(applications),
   };
 }
 

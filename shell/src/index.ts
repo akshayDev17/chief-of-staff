@@ -64,6 +64,11 @@ export interface Env extends ProvidersEnv {
   // production environment's CLOUDFLARE_ACCOUNT_ID.
   CF_ANALYTICS_TOKEN?: string;
   CF_ACCOUNT_ID?: string;
+  // Whose each of the account's container applications is, as each release
+  // reads it (scripts/container-applications.mjs): `<id>=this|sandbox|real`
+  // pairs, so Admin · Users sets the meter beside this app's own containers
+  // and shows the sandbox's on its own line (README "The sandbox").
+  CONTAINER_APPLICATIONS?: string;
 }
 
 const json =(body: unknown, status = 200): Response =>
@@ -153,7 +158,13 @@ export default {
       const now = new Date();
       const user = await userFromAccess(env.DB, claims, now);
       if (!user) return accessDenied();
-      return handleAdminUsers({ db: env.DB, viewerId: user.id, now, cloudflare: { token: env.CF_ANALYTICS_TOKEN, accountId: env.CF_ACCOUNT_ID, fetcher: fetch } });
+      return handleAdminUsers({
+        db: env.DB,
+        viewerId: user.id,
+        now,
+        cloudflare: { token: env.CF_ANALYTICS_TOKEN, accountId: env.CF_ACCOUNT_ID, fetcher: fetch },
+        applications: env.CONTAINER_APPLICATIONS,
+      });
     }
     // Owner only, behind the Access check above: Admin · NodeMaven (T28),
     // the owner's NodeMaven connection, its state, traffic and proxy cost,

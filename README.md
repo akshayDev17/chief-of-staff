@@ -184,7 +184,9 @@ agent image (below), it runs in the GitHub environment
    passing `ACCESS_AUD` and `ACCESS_TEAM_DOMAIN` as variables alongside the
    `APP_ORIGIN` in `shell/wrangler.jsonc`, and the environment's
    `CLOUDFLARE_ACCOUNT_ID` as `CF_ACCOUNT_ID`, the account whose Containers
-   usage Admin · Users reads. A deploy keeps the Worker's secrets but replaces
+   usage Admin · Users reads, and `CONTAINER_APPLICATIONS`, whose each of
+   the account's container applications is (this app's, the sandbox's;
+   `shell/scripts/container-applications.mjs`). A deploy keeps the Worker's secrets but replaces
    its variables, so a variable set only in the Cloudflare dashboard is gone
    after the next release: set them in the `production` environment;
 7. checks the current and the previous agent image tag live on the new
@@ -495,6 +497,13 @@ account's, shared with the real app.
 
 R2 and Chrome containers cost only once the owner enables them in the
 sandbox.
+
+**Its cost on the real app's page.** Admin · Users sets the real app's
+meter beside Cloudflare's figures for the real app's own containers only.
+The sandbox's container spend sits on its own "Sandbox" line below, read
+from the same Cloudflare dataset by container application, so it never
+hides in the real numbers (`shell/src/meter/README.md`, "Whose
+containers").
 
 **Removing it** removes only its own resources:
 

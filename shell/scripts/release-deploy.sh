@@ -41,6 +41,13 @@ fi
 secrets=()
 if [ -n "${SECRETS_FILE:-}" ]; then secrets=(--secrets-file "$SECRETS_FILE"); fi
 
+# Whose each container application on the account is
+# (scripts/container-applications.mjs), read by the step before. Empty when
+# none of this app's is created yet: the Worker then says it cannot tell
+# its own containers from the rest.
+applications=()
+if [ -n "${CONTAINER_APPLICATIONS:-}" ]; then applications=(--var "CONTAINER_APPLICATIONS:${CONTAINER_APPLICATIONS}"); fi
+
 exec npx wrangler deploy --config wrangler.release.json --tag "$TAG" --message "$TAG from ${GITHUB_SHA}" \
   --var "ACCESS_TEAM_DOMAIN:${ACCESS_TEAM_DOMAIN}" --var "ACCESS_AUD:${ACCESS_AUD}" --var "CF_ACCOUNT_ID:${CLOUDFLARE_ACCOUNT_ID}" \
-  ${secrets[@]+"${secrets[@]}"}
+  ${applications[@]+"${applications[@]}"} ${secrets[@]+"${secrets[@]}"}
