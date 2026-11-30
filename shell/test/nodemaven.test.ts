@@ -399,12 +399,32 @@ describe("Disconnect and Connect a different NodeMaven account", () => {
     expect(await readLink(env.DB, vault())).toBeDefined();
   });
 
-  it("forgets a key NodeMaven no longer accepts, since it is already gone there", async () => {
+  it("forgets a key NodeMaven doesn't know (404), since it is already gone there", async () => {
+    await connectAndChoose();
+    nm.appKeys.clear();
+    const j = await main(await post("disconnect"));
+    expect(text(j.main)).toContain("Disconnected. NodeMaven no longer knew the app's key, so there was nothing to revoke.");
+    expect(await readLink(env.DB, vault())).toBeUndefined();
+  });
+
+  it("forgets a key NodeMaven answers 401 for, since it is already gone there", async () => {
+    await connectAndChoose();
+    nm.state.fail.revoke = { status: 401, body: { error: { code: "unauthorized", message: "Unauthorized", retryable: false } } };
+    const j = await main(await post("disconnect"));
+    expect(text(j.main)).toContain("Disconnected. NodeMaven no longer knew the app's key, so there was nothing to revoke.");
+    expect(await readLink(env.DB, vault())).toBeUndefined();
+  });
+
+  it("keeps the connection and the key when NodeMaven refuses the revoke (403), with a link to delete it there", async () => {
     await connectAndChoose();
     nm.keys.clear();
-    const j = await main(await post("disconnect"));
-    expect(text(j.main)).toContain("Disconnected. NodeMaven no longer accepted the app's key, so there was nothing to revoke.");
-    expect(await readLink(env.DB, vault())).toBeUndefined();
+    const refused = await post("disconnect");
+    expect(refused.status).toBe(400);
+    const card = await main(refused);
+    expect(text(card.main)).toContain("NodeMaven refused to revoke the app's key, so it is still connected. Delete the key named chief-of-staff in NodeMaven's dashboard, under Profile, then API key.");
+    expect(card.main).toContain('href="https://dashboard.nodemaven.com/"');
+    expect(await readLink(env.DB, vault())).toBeDefined();
+    expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM vault_items").first<{ n: number }>())?.n).toBeGreaterThan(0);
   });
 
   it("connects a different account after a confirm, starting from zero there", async () => {

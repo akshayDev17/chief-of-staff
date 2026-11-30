@@ -12,7 +12,6 @@
 //   readIndianStates(appKey) -> State[]           GET    /locations/regions/?country__code=in
 //   readAccountStatus(appKey) -> AccountStatus    GET    /account/
 //   createSubUser(appKey, credentials) -> id      POST   /sub-users/
-//   deleteSubUser(appKey, id) -> void             DELETE /sub-users/?id=
 //   readDataUsedThisMonth(appKey, username) -> bytes   GET /statistics/data/
 //
 // Each answers its value or a NodeMavenRefusal: the status (0 when NodeMaven
@@ -202,14 +201,6 @@ export async function createSubUser(appKey: string, credentials: { username: str
   const id = record(record(r.body)?.payload)?.id;
   if (typeof id !== "string" || !id) return refused({ status: r.status, message: "NodeMaven's answer did not say the new sub-user's id" });
   return { ok: true, value: { id } };
-}
-
-// Documented: DELETE /sub-users/?id=<uuid> (a query parameter, not a body)
-// answers 204; 404 when there is no such sub-user.
-export async function deleteSubUser(appKey: string, id: string, fetcher: typeof fetch = fetch): Promise<Answer<void>> {
-  const r = await send(fetcher, appKey, "DELETE", `/sub-users/?${new URLSearchParams({ id })}`);
-  if (isRefusal(r)) return refused(r);
-  return r.status === 204 || r.status === 200 || r.status === 404 ? { ok: true, value: undefined } : refused(readRefusal(r.status, r.body));
 }
 
 const ddmmyyyy = (day: string): string => `${day.slice(8, 10)}-${day.slice(5, 7)}-${day.slice(0, 4)}`;

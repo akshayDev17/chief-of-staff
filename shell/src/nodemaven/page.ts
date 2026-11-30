@@ -35,6 +35,7 @@ export interface View {
 export interface Flash {
   problem?: string;
   details?: string;
+  openNodeMaven?: true;
   said?: string;
 }
 
@@ -227,7 +228,7 @@ ${rows}
 
 function bannerPart(flash: Flash): string {
   const problem = flash.problem
-    ? `<div class="banner warn" role="alert">${esc(flash.problem)}${flash.details ? `<details><summary>Details</summary><p class="small">${esc(flash.details)}</p></details>` : ""}</div>`
+    ? `<div class="banner warn" role="alert">${esc(flash.problem)}${flash.openNodeMaven ? ` ${ext(NODEMAVEN_DASHBOARD, "Open NodeMaven")}` : ""}${flash.details ? `<details><summary>Details</summary><p class="small">${esc(flash.details)}</p></details>` : ""}</div>`
     : "";
   const said = flash.said ? `<div class="banner ok" role="status">${esc(flash.said)}</div>` : "";
   return problem + said;
@@ -404,6 +405,7 @@ function readFlash(request: Request): Flash | undefined {
     return {
       ...(typeof f.problem === "string" ? { problem: f.problem.slice(0, 500) } : {}),
       ...(typeof f.details === "string" ? { details: f.details.slice(0, 1000) } : {}),
+      ...(f.openNodeMaven === true ? { openNodeMaven: true as const } : {}),
       ...(typeof f.said === "string" ? { said: f.said.slice(0, 500) } : {}),
     };
   } catch {
@@ -471,8 +473,8 @@ export async function handleNodeMaven(request: Request, deps: NodeMavenDeps): Pr
     case "disconnect": {
       const switching = field("then") === "connect";
       const outcome = await disconnectNodeMaven(deps);
-      if ("problem" in outcome) return done({ confirm: switching ? "switch" : "disconnect" }, { problem: outcome.problem, ...(outcome.details ? { details: outcome.details } : {}) }, undefined, 400);
-      const key = outcome.alreadyGone ? "NodeMaven no longer accepted the app's key, so there was nothing to revoke." : "The app's key is revoked at NodeMaven.";
+      if ("problem" in outcome) return done({ confirm: switching ? "switch" : "disconnect" }, { problem: outcome.problem, ...(outcome.details ? { details: outcome.details } : {}), ...(outcome.openNodeMaven ? { openNodeMaven: true } : {}) }, undefined, 400);
+      const key = outcome.alreadyGone ? "NodeMaven no longer knew the app's key, so there was nothing to revoke." : "The app's key is revoked at NodeMaven.";
       return done({}, { said: switching ? `Disconnected. ${key} Paste the other account's API key.` : `Disconnected. ${key}` }, "key");
     }
   }
