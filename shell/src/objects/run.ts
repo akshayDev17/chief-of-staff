@@ -1220,8 +1220,10 @@ export class Run extends DurableObject<RunEnv> {
   // container_runs row `id`, left open by a step whose object ended mid-step
   // or whose closing write failed. While a step is in its container the row
   // stays open: one this instance is starting, or a seam 2 step still open
-  // whose container runs. Otherwise a container still running here belongs to
-  // no step, so it is stopped, and the row is closed at that moment; no other
+  // whose container runs. A seam 2 step still open whose container has gone
+  // is lost, and ended now (recoverLostStep). Otherwise a container still
+  // running here belongs to no step, so it is stopped, and the row is closed
+  // at that moment; no other
   // request reaches the object meanwhile, so no new step starts beside it. A
   // failure is returned out of blockConcurrencyWhile, which would reset the
   // object on a throw, and thrown to the sweep, which tries again a minute
@@ -1230,6 +1232,13 @@ export class Run extends DurableObject<RunEnv> {
     if (this.stepping) return "stepping";
     const running = this.ctx.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM run_steps WHERE ended_at IS NULL AND container_run = ?", id).toArray()[0]!.n > 0;
     if (running && this.ctx.container?.running) return "stepping";
+    // A seam 2 step whose container has gone (a deploy, an eviction): lost
+    // now, not at its longest time; its row is closed with it.
+    if (running) {
+      await this.recoverLostStep();
+      await this.scheduleNext();
+      return "ended";
+    }
     const row = this.held();
     const failed = await this.ctx.blockConcurrencyWhile(async () => {
       try {

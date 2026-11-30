@@ -12,7 +12,7 @@ from cos_agent.browser import VIEWPORT, ActorBrowser, BrowserSettings, NoViewOpe
 from cos_agent.runs import run_step
 from cos_agent.seam import Info, RunRequest
 from cos_agent.steps import StepDriver
-from cos_agent.view import KEYS, input_command
+from cos_agent.view import KEYS, Viewers, input_command
 
 from fakes import FakeSessionStore
 
@@ -178,6 +178,17 @@ def test_a_restored_browser_state_is_what_the_next_step_starts_chrome_from():
     asyncio.run(go())
     assert launches.calls[0][1] == {"cookies": [{"name": "kept", "value": "1"}], "origins": []}
     assert store.replies[1]["outcome"] == "finished"
+
+
+def test_a_view_opened_on_another_screen_replaces_the_one_before_it():
+    async def go():
+        viewers = Viewers()
+        first = viewers.take()
+        assert not first.is_set()
+        second = viewers.take()
+        return first.is_set(), second.is_set()
+
+    assert asyncio.run(go()) == (True, False)
 
 
 @pytest.mark.parametrize(

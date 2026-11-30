@@ -47,6 +47,18 @@ export async function settle(stub: DurableObjectStub<Run>, done: (record: RunRec
   }
 }
 
+// Waits until step `n` runs on in its container, accepted by a seam 2 image.
+export async function stepRunning(stub: DurableObjectStub<Run>, n = 1, ms = 4000): Promise<RunStepRecord[]> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const steps = await stub.steps();
+    const step = steps[n - 1];
+    if (step && step.seam !== null && step.endedAt === null && steps.length === n) return steps;
+    if (Date.now() > deadline) throw new Error(`step ${n} is not running: ${JSON.stringify(steps)}`);
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
 export const parked = (stub: DurableObjectStub<Run>, steps = 1) => settle(stub, (r, s) => r.state === "parked" && s.length >= steps);
 export const finished = (stub: DurableObjectStub<Run>) => settle(stub, (r) => r.state === "finished");
 // The run ended because a step failed.

@@ -22,7 +22,7 @@ from .names import NAMES, name_url
 from .runs import RUN_TYPES
 from .seam import CheckReply, CheckRequest, Info, Reached, RunAccepted, RunReply, RunRequest
 from .steps import RunTypes, StepDriver
-from .view import serve_view
+from .view import Viewers, serve_view
 
 PORT = 8080
 # A host outside the five names. With the internet switched off it must not
@@ -62,9 +62,11 @@ def make_app(client: httpx.AsyncClient | None = None, run_types: RunTypes = RUN_
         outside = await _reach(http, f"http://{OUTSIDE_HOST}/")
         return CheckReply(image=info.image, prompts=info.prompts, names=dict(zip(NAMES, names)), internet={OUTSIDE_HOST: outside})
 
+    viewers = Viewers()
+
     @app.websocket("/v1/view")
     async def view(socket: WebSocket) -> None:
-        await serve_view(socket, lambda: steps.browser)
+        await serve_view(socket, lambda: steps.browser, viewers)
 
     # A browser run's state across a cold resume (shell/src/agent/container.ts):
     # saved through files.cos, and taken back before the resume is sent.

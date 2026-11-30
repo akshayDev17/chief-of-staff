@@ -1,7 +1,11 @@
 """The remote view (design-v3 3.6; T27): the step's Chrome, streamed to the
 user's own screen, with the user's taps, scrolls and keys sent back.
 
-  serve_view(socket, browser_now)    GET /v1/view, a WebSocket
+  serve_view(socket, browser_now, viewers)    GET /v1/view, a WebSocket
+
+One viewer at a time. Chrome's screencast belongs to one viewer: a second
+one started on the same page takes it over. So a view opened on another
+screen replaces the one before it, which says so and closes (Viewers).
 
 The shell's `Run` object forwards the user's WebSocket here only after it has
 checked the single-use link and the user it is bound to
@@ -146,6 +150,20 @@ class _Screencast:
             pass
 
 
+class Viewers:
+    """Who is viewing now: each new view replaces the one before it."""
+
+    def __init__(self) -> None:
+        self._current: asyncio.Event | None = None
+
+    def take(self) -> asyncio.Event:
+        """Ends the current view, if any; the event ends this one in turn."""
+        if self._current is not None:
+            self._current.set()
+        self._current = asyncio.Event()
+        return self._current
+
+
 async def _ended(socket: WebSocket, why: str) -> None:
     try:
         await socket.send_text(json.dumps({"view": "ended", "why": why}))
@@ -154,12 +172,16 @@ async def _ended(socket: WebSocket, why: str) -> None:
         pass
 
 
-async def serve_view(socket: WebSocket, browser_now: Callable[[], ActorBrowser | None]) -> None:
+REPLACED = "the view was opened again on another screen"
+
+
+async def serve_view(socket: WebSocket, browser_now: Callable[[], ActorBrowser | None], viewers: Viewers) -> None:
     await socket.accept()
     browser = browser_now()
     if browser is None:
         await _ended(socket, "no step is running a browser now")
         return
+    replaced = viewers.take()
     if not browser.ready.is_set():
         await socket.send_text(json.dumps({"view": "starting"}))
         try:
@@ -170,8 +192,12 @@ async def serve_view(socket: WebSocket, browser_now: Callable[[], ActorBrowser |
     cast: _Screencast | None = None
     receive: asyncio.Future[str] | None = None
     changed: asyncio.Future[bool] | None = None
+    ending: asyncio.Future[bool] = asyncio.ensure_future(replaced.wait())
     try:
         while True:
+            if replaced.is_set():
+                await _ended(socket, REPLACED)
+                return
             page = browser.current
             if browser_now() is not browser or page is None or page.is_closed():
                 await _ended(socket, "the step's browser closed")
@@ -181,11 +207,14 @@ async def serve_view(socket: WebSocket, browser_now: Callable[[], ActorBrowser |
                     await cast.stop()
                 cast = _Screencast(socket, page, await page.context.new_cdp_session(page))
                 await cast.start()
-            # The next message, or a change of page (a page the site opened,
-            # or the browser closing), whichever comes first.
+            # The next message, a change of page (a page the site opened, or
+            # the browser closing), or another screen taking the view,
+            # whichever comes first.
             receive = receive or asyncio.ensure_future(socket.receive_text())
             changed = changed or asyncio.ensure_future(browser.changed.wait())
-            await asyncio.wait({receive, changed}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({receive, changed, ending}, return_when=asyncio.FIRST_COMPLETED)
+            if ending.done():
+                continue
             if changed.done():
                 browser.changed.clear()
                 changed = None
@@ -201,7 +230,7 @@ async def serve_view(socket: WebSocket, browser_now: Callable[[], ActorBrowser |
     except WebSocketDisconnect:
         return
     finally:
-        for pending in (receive, changed):
+        for pending in (receive, changed, ending):
             if pending is not None and not pending.done():
                 pending.cancel()
         if cast is not None:

@@ -161,15 +161,50 @@ again after 1 minute, 10 minutes and an hour (`DELIVERY_RETRY_SECONDS`), then
 waits for the reply control's Deliver again. A step whose object's instance
 ended during it is found still open by the next alarm and counted as failed
 the same way, whatever state its run was left in, so no run is left running
-with nothing taking it and no lost delivery is retried uncounted. Cloudflare gives an alarm
+with nothing taking it and no lost delivery is retried uncounted.
+
+**How long a step may run** (T27; `steps.ts`). Cloudflare gives an alarm
 handler 15 minutes of wall time ("Alarm handler invocations have a maximum
-wall time of 15 minutes", workers/platform/limits/); the longest step here, a
-start that holds its container for the hold time, fits inside it, and a
-browser run whose step could outlast it must be driven another way (T27).
+wall time of 15 minutes", durable-objects/platform/limits/). A seam 1 image
+answers `/v1/run` when its step ends, so its step is bound to the alarm call
+that sent it. From seam 2 the alarm only starts the step: the image accepts
+it at once and runs it on. While it runs, the image keeps one request open on
+sessions.cos (`GET /v1/steps/<step>/hold`, held up to 25 seconds and sent
+again), which keeps the object handling a request and so its container
+running. It sends the step's reply there when the step ends
+(`POST /v1/steps/<step>/reply`). `Run.stepReplied` takes that reply as a seam
+1 answer is taken, and the next alarm stops the container and closes its
+meter row. So a browser step, a first sign-in's hold included, is not bound
+to one alarm call. A seam 2 step still open is lost when its container has
+gone (found by the next alarm, or within a minute by the meter's sweep) or
+when it has run past `LONGEST_STEP_SECONDS` (60 minutes, T27's starting
+value): its container is stopped, and it fails as a lost step does.
+
+**A run with Chrome** (`browser` at start; T27) starts its containers at
+standard-1 (1/2 vCPU, 4 GiB) instead of basic, with the internet still off
+(T28 turns it on for a run with the user's NodeMaven session). Each step
+records the seam, ADK and Chrome versions its image reported on `/v1/info`
+(`run_steps.seam`, `adk`, `chrome`), so a resumed run shows it met the same
+ADK and session format, and each container's meter row names its size and
+the run's `site`. Chrome starts with the user's own locale and time zone:
+taken once from the user's own browser the first time they open the remote
+view and kept on their `Chief` for every sitting. A first sitting's image asks
+for them on sessions.cos (`GET /v1/browser/settings`), held for up to the hold
+time while the user opens the remote view.
+
+**The remote view** (`remote-view.ts`, `view.ts`): while a browser run has a
+step in its container, its page offers "Open the remote view". That makes a
+single-use link, which opens once within 5 minutes and only for the run's own
+user, and its page's one WebSocket goes through the Worker to the `Run`
+object (`Run.fetch`) and on to the container's `/v1/view`. The view streams
+the page's Chrome and sends back taps, scrolls and typing, with a Keyboard
+button for a phone and Zoom for a narrow screen. Its Done answers the record
+holding the container for the user (`Run.viewDone`).
 
 **A browser run's state** (`browser` at start) survives a cold resume:
-before its container stops on a waiting call, the run has the container save
-its browser state through files.cos, and every resume step has the new
+before its container stops on a waiting call, its browser state is saved
+through files.cos (from seam 2 the image saves it itself, as it sends the
+waiting reply), and every resume step has the new
 container restore it first, before the step is sent (`src/agent/container.ts`
 `saveBrowserState`, `restoreBrowserState`). files.cos keeps it as one opaque
 blob per run under the user's own R2 prefix, sealed with the user's key
@@ -180,8 +215,9 @@ The saved state lives only as long as its run: whenever the run ends
 `Run.fail`, the path that frees its tag, deletes it, and only that run's own blob under its own
 user's prefix. With no bucket bound, ending a run deletes nothing and still
 ends it.
-Reopening the form, restoring that state in Chrome and refilling it from the
-saved answers are the image's, with Chrome (T27), proven on real forms in
+The image takes the saved state back into Chrome when it starts the resumed
+step's browser (`agent/cos_agent/browser.py`). Reopening the form and
+refilling it from the saved answers are the image's, proven on real forms in
 M12 steps 6 and 7 and M13 steps 10 and 11; effect keys still guard submit.
 
 **Effect keys.** A tool that acts on the outside world claims its key
@@ -206,7 +242,9 @@ to the same point; the live email check is M6 step 10, by T117's route.
 Admin · Runs, at `/chief-of-staff/admin/runs` (`reply-control.ts`), behind
 the owner's sign-in: the signed-in user starts proof runs ("Asks you", the
 same holding its container for the answer, and "Waits for an email", with
-an optional "Give up after"), answers what a parked run asks, adds the app
+an optional "Give up after", and T27's "Browser check": the agent's Chrome on
+a page its container serves, held for the user in the remote view until
+Done), answers what a parked run asks, adds the app
 mail address a mail source delivers to (none is set up in M3; the email
 check is M6 step 10), and reads each run's record: its
 waits, its steps with the image tag each ran on, its model calls from the
@@ -238,7 +276,8 @@ Each step's row also shows its container's start time and memory (M3 step
   answered" is the readiness timeout only.
 - **Memory**: the instance type the step asked for (`run_steps.size`),
   at the size Cloudflare's instance-type table publishes for it
-  (`prices/cloudflare-containers.json`): `basic` is 1 GiB. It is the size
+  (`prices/cloudflare-containers.json`): `basic` is 1 GiB, `standard-1`
+  (a run with Chrome) 4 GiB. It is the size
   the app requested, not a figure Cloudflare reported for that container.
   Cloudflare's account REST API lists each instance's allocated memory;
   the app does not call it.
@@ -324,5 +363,6 @@ GB-seconds; SQLite storage 5 GB included (design-v3 12.1). An object is
 billed only while it is awake, and these hold a few rows each, so they cost
 $0 within the included amounts. A parked run's object sleeps: its one alarm
 wakes it at its timeout. A `Run` object stays awake while its step's
-container runs, a hot hold included (at most 10 minutes); the container's
-own cost is in the README ("Releasing the agent image").
+container runs, a hot hold included (at most 10 minutes), and a seam 2 step
+at most `LONGEST_STEP_SECONDS`; the container's own cost is in the README
+("Releasing the agent image").

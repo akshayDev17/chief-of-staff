@@ -417,10 +417,11 @@ function renderStartForms(addresses: string[]): string {
 }
 
 // A browser run with a step in its container: the way into its Chrome.
-function renderViewCard(record: RunRecord, steps: RunStepRecord[], waits: WaitRecord[]): string {
+function renderViewCard(record: RunRecord, steps: RunStepRecord[], waits: WaitRecord[], kept: KeptBrowserSettings | null): string {
   if (!record.browser || record.state !== "running" || steps.at(-1)?.endedAt !== null) return "";
   const held = waits.find((w) => w.state === "open" && w.name === "ask_owner" && w.holdUntil !== null && Date.parse(w.holdUntil) > Date.now());
-  const what = held ? `It waits for you: “${esc(String(held.args.question ?? ""))}”` : "Its browser is open.";
+  // A first sitting's Chrome starts once the view gives it the user's locale and time zone.
+  const what = held ? `It waits for you: “${esc(String(held.args.question ?? ""))}”` : kept ? "Its browser is open." : "Its browser starts when you open the remote view.";
   return `<section class="card"><h2>Remote view</h2><p>${what}</p>
 <form method="post"><input type="hidden" name="action" value="view-link"><input type="hidden" name="run" value="${esc(record.runId)}"><button type="submit" class="btn">Open the remote view</button></form>
 <p class="small muted">Each link works once and ends within minutes.</p></section>`;
@@ -706,7 +707,7 @@ function renderRun(view: RunView, addresses: string[], sitting = ""): string {
           : waits.some((w) => w.state !== "open" && !w.deliveredAt && w.nextDeliveryAt)
             ? banner("Parked: what it waited on came, and it resumes in a new container next.", "ok")
             : banner("Parked: what it waited on came, but could not be delivered to it.", "warn");
-  const viewCard = renderViewCard(record, steps, waits);
+  const viewCard = renderViewCard(record, steps, waits, browserSettings);
   const asks = open
     .map((w) => {
       // A browser run's held question is answered in its remote view (Done).

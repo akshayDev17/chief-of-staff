@@ -13,7 +13,7 @@ import { VIEW_KEY_SECONDS, VIEW_LINK_SECONDS } from "../src/objects/view";
 import { VIEW_SOCKET_PATH, type Run } from "../src/objects/run";
 import { CHROME } from "./fake-container";
 import { addUser, refusal } from "./objects-fixture";
-import { failed, finished, holdIn, openWaitIn, parked, replyIn, runWith, settingsIn, settle, TAG, USER, type Agent } from "./run-fixture";
+import { failed, finished, holdIn, openWaitIn, parked, replyIn, runWith, settingsIn, stepRunning, TAG, USER, type Agent } from "./run-fixture";
 
 beforeEach(async () => {
   await addUser(USER);
@@ -40,7 +40,7 @@ async function startedSeam2(start: Parameters<typeof runWith>[1] = {}) {
   const ran = await runWith(image.agent, start, { container: { seam: 2 } });
   await ran.begin();
   // The alarm has returned: the step is open, in its running container.
-  const { steps } = await settle(ran.stub, (_, s) => s.length === 1 && s[0]!.seam === 2, 4000).catch(async () => ({ steps: await ran.stub.steps() }));
+  const steps = await stepRunning(ran.stub);
   return { ...ran, image, steps };
 }
 
@@ -117,6 +117,17 @@ describe("a seam 2 step", () => {
     expect(steps[0]).toMatchObject({ outcome: "failed", detail: "the step was lost: its container stopped during it" });
   });
 
+  it("is kept open by the meter's sweep while its container runs, and ended by it once its container has gone", async () => {
+    const { stub, fake, runId } = await startedSeam2();
+    const { id } = (await env.DB.prepare("SELECT id FROM container_runs WHERE run_id = ?").bind(runId).first<{ id: number }>())!;
+    expect(await stub.endStrandedContainerRun(id)).toBe("stepping");
+    await fake.container.destroy();
+    expect(await stub.endStrandedContainerRun(id)).toBe("ended");
+    const { steps } = await failed(stub);
+    expect(steps[0]).toMatchObject({ outcome: "failed", detail: "the step was lost: its container stopped during it" });
+    expect((await containerRows(runId))[0]!.ended_at).not.toBeNull();
+  });
+
   it("fails with why when its reply is not in its seam version's shape", async () => {
     const { stub } = await startedSeam2();
     await inRun(stub, (run) => replyIn(run, 1, { seam: 1, image: TAG, prompts: "prompts-v1", outcome: "finished" }));
@@ -175,7 +186,7 @@ describe("the remote view's links", () => {
     const views: Request[] = [];
     const ran = await runWith(image.agent, { browser: true }, { userId, container: { seam: 2, view: (r) => (views.push(r), new Response("view", { status: 200 })) } });
     await ran.begin();
-    await settle(ran.stub, (_, s) => s.length === 1 && s[0]!.seam === 2, 4000).catch(() => undefined);
+    await stepRunning(ran.stub);
     return { ...ran, views };
   }
 
