@@ -10,6 +10,13 @@ to the run's waiting tool), as an event stream when the call asks for one,
 and records every request it got at GET /recorded (on any alias) for the
 driver to read. The driver answers a held wait with POST /answer
 {callId, result}, as the owner would.
+
+Seam 2's steps (shell/src/objects/steps.ts): a step's hold is held and
+answers {"open": true}; its reply is kept, and the driver reads it with
+GET /reply?step=<n>, held until it comes. The user's locale and time zone
+are held for (GET /v1/browser/settings) until the driver sets them with
+POST /settings, as the shell does when the user first opens the remote view.
+files.cos keeps one browser state.
 """
 
 import json
@@ -23,12 +30,21 @@ from urllib.parse import parse_qs, urlparse
 NAMES = ("sessions.cos", "hub.cos", "vault.cos", "models.cos", "files.cos")
 SESSION_PATH = re.compile(r"^/apps/([^/]+)/users/([^/]+)/sessions(?:/([^/]+)(/events)?)?$")
 WAIT_PATH = re.compile(r"^/v1/waits(?:/([^/]+))?$")
+STEP_PATH = re.compile(r"^/v1/steps/(\d+)/(hold|reply)$")
 SESSIONS: dict[str, dict] = {}
 RECORDED: list[dict] = []
 WAITS: dict[str, dict] = {}
+REPLIES: dict[int, dict] = {}
+SETTINGS: dict = {}
+BROWSER_STATE: dict[str, bytes] = {}
 ANSWERED = threading.Condition()
-# A held wait's hold: short, so a smoke run that is not answered goes cold soon.
-HOLD_S = 6
+# A held wait's hold: long enough for the browser check's input under
+# emulation, short enough that a smoke run left unanswered goes cold soon.
+HOLD_S = 30
+# How long one step hold is held, and how long a first sitting waits for the
+# user's settings.
+STEP_HOLD_S = 2
+SETTINGS_HOLD_S = 60
 
 # A run whose first message holds these words gets this answer from models.cos.
 REFUSALS = (
@@ -83,9 +99,19 @@ class Handler(BaseHTTPRequestHandler):
         url = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         length = int(self.headers.get("content-length") or 0)
-        body = json.loads(self.rfile.read(length)) if length else {}
+        raw = self.rfile.read(length) if length else b""
+        if host == "files.cos" and url.path == "/v1/browser-state":
+            return self._browser_state(raw)
+        body = json.loads(raw) if raw else {}
         if url.path == "/recorded":
             return self._send(200, RECORDED)
+        if url.path == "/reply":
+            return self._reply(int(q["step"]))
+        if url.path == "/settings":
+            with ANSWERED:
+                SETTINGS.update(body)
+                ANSWERED.notify_all()
+            return self._send(200, SETTINGS)
         if url.path == "/waits":
             return self._send(200, WAITS)
         if url.path == "/answer":
@@ -110,9 +136,58 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, model_reply(body))
         if host == "sessions.cos" and (wait := WAIT_PATH.match(url.path)):
             return self._waits(wait.group(1), q, body)
+        if host == "sessions.cos" and (step := STEP_PATH.match(url.path)):
+            return self._step(int(step.group(1)), step.group(2), q, body)
+        if host == "sessions.cos" and url.path == "/v1/browser/settings":
+            return self._settings(q)
         if host == "sessions.cos":
             return self._sessions(url.path, q, body)
         return self._send(404, {"error": "no such route"})
+
+    # A step's hold, held a little and always open; its reply, kept for the
+    # driver, who reads it at /reply, held until it comes.
+    def _step(self, step: int, what: str, q: dict, body: dict) -> None:
+        if what == "hold":
+            time.sleep(min(float(q.get("waitSeconds", 0)), STEP_HOLD_S))
+            return self._send(200, {"open": True})
+        with ANSWERED:
+            REPLIES[step] = body
+            ANSWERED.notify_all()
+        return self._send(200, {"recorded": True})
+
+    def _reply(self, step: int) -> None:
+        deadline = time.time() + 120
+        with ANSWERED:
+            while step not in REPLIES and time.time() < deadline:
+                ANSWERED.wait(timeout=deadline - time.time())
+        if step not in REPLIES:
+            return self._send(404, {"error": f"no reply for step {step}"})
+        return self._send(200, REPLIES[step])
+
+    # The user's settings: held until the driver sets them, at most
+    # waitSeconds, and for a first sitting at most SETTINGS_HOLD_S in all.
+    def _settings(self, q: dict) -> None:
+        first = SETTINGS.setdefault("_asked", time.time())
+        deadline = min(time.time() + float(q.get("waitSeconds", 0)), first + SETTINGS_HOLD_S)
+        with ANSWERED:
+            while "locale" not in SETTINGS and time.time() < deadline:
+                ANSWERED.wait(timeout=max(0.0, deadline - time.time()))
+        if "locale" in SETTINGS:
+            return self._send(200, {"settings": {"locale": SETTINGS["locale"], "timeZone": SETTINGS["timeZone"]}})
+        return self._send(200, {"settings": None, "holding": time.time() < first + SETTINGS_HOLD_S})
+
+    def _browser_state(self, raw: bytes) -> None:
+        if self.command == "PUT":
+            BROWSER_STATE["state"] = raw
+            return self._send(200, {"saved": len(raw)})
+        if "state" not in BROWSER_STATE:
+            return self._send(404, {"error": "no browser state"})
+        data = BROWSER_STATE["state"]
+        self.send_response(200)
+        self.send_header("content-type", "application/octet-stream")
+        self.send_header("content-length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
 
     # The waiting records (shell/src/objects/waits.ts), kept in memory: a
     # held poll waits for the driver's answer, at most its waitSeconds and
@@ -185,7 +260,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, s)
         return self._send(404, {"error": "no such route"})
 
-    do_GET = do_POST = do_DELETE = _handle
+    do_GET = do_POST = do_PUT = do_DELETE = _handle
 
     def log_message(self, *args) -> None:
         pass

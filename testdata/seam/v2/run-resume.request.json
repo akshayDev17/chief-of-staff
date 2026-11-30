@@ -1,0 +1,11 @@
+{
+  "seam": 2,
+  "run": { "id": "run-0001", "user": "user-0001", "type": "proof" },
+  "step": 2,
+  "resume": {
+    "invocation_id": "e-00000000-0000-4000-8000-000000000001",
+    "call_id": "adk-00000000-0000-4000-8000-000000000002",
+    "name": "ask_owner",
+    "response": { "answer": "one month" }
+  }
+}

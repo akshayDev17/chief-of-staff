@@ -29,7 +29,11 @@ docker run -d --name "$id-cos" --network "$net" "${aliases[@]}" --platform linux
   -v "$here/fake_cos.py:/smoke/fake_cos.py:ro" "$python_image" python /smoke/fake_cos.py >/dev/null
 docker run -d --name "$id-agent" --network "$net" --network-alias agent --platform linux/amd64 "$image" >/dev/null
 
-if ! docker run --rm --network "$net" --platform linux/amd64 -v "$here/drive.py:/smoke/drive.py:ro" "$python_image" python /smoke/drive.py "$tag"; then
+# SMOKE_OUT, when set, is a directory the driver writes the browser check's
+# first remote-view frame into.
+out=()
+if [ -n "${SMOKE_OUT:-}" ]; then out=(-v "$SMOKE_OUT:/out"); fi
+if ! docker run --rm --network "$net" --platform linux/amd64 -v "$here/drive.py:/smoke/drive.py:ro" ${out[@]+"${out[@]}"} "$python_image" python /smoke/drive.py "$tag"; then
   echo "--- the image's log"
   docker logs "$id-agent" 2>&1 | tail -50
   exit 1

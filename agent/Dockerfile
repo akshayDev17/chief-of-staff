@@ -1,10 +1,15 @@
 # The agent image (design-v3 2.4): Python 3.13, ADK and its LiteLLM
-# connector, serving the versioned seam on port 8080. It holds no key and
-# keeps nothing on disk. Chrome and Playwright join it with the browser (T27).
+# connector, Playwright and Chrome (T27), serving the versioned seam on port
+# 8080. It holds no key and keeps nothing on disk.
 #
 # Built for linux/amd64, the platform Cloudflare Containers run. Every base
 # is pinned by digest and every Python package comes from uv.lock with its
-# hashes. The release pipeline (.github/workflows/release-agent.yml) passes
+# hashes. Chrome is the one Chromium build ("Chrome for Testing") that the
+# locked Playwright release pins: `playwright install` downloads that build
+# from Playwright's own servers, with the Debian packages it needs from the
+# base image's own Debian release. So the Chrome version moves only when the
+# Playwright pin in pyproject.toml does, and every step records it
+# (/v1/info). The release pipeline (.github/workflows/release-agent.yml) passes
 # the image's tag as COS_IMAGE_TAG, so the image can say which tag it is.
 #
 #   docker build --platform linux/amd64 --build-arg COS_IMAGE_TAG=<tag> -t chief-of-staff-agent:<tag> agent
@@ -23,6 +28,15 @@ RUN uv sync --locked --no-dev --no-install-project
 FROM python:3.13.18-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin agent
 COPY --from=build /opt/venv /opt/venv
+# Chrome, in Playwright's new headless mode (the full build, no separate
+# headless shell), readable by every user, with the packages it needs.
+# libatomic1: Playwright's own Node, which installs Chrome, needs it.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && /opt/venv/bin/playwright install --with-deps --no-shell chromium \
+    && rm -rf /var/lib/apt/lists/* \
+    && chmod -R a+rX /opt/ms-playwright
 COPY cos_agent /app/cos_agent
 ARG COS_IMAGE_TAG=unreleased
 # LITELLM_LOCAL_MODEL_COST_MAP: LiteLLM otherwise fetches its model price

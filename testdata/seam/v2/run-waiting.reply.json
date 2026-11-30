@@ -1,0 +1,14 @@
+{
+  "seam": 2,
+  "image": "agent-v0.2.0-1",
+  "prompts": "prompts-v1",
+  "outcome": "waiting",
+  "text": null,
+  "waiting": {
+    "invocation_id": "e-00000000-0000-4000-8000-000000000001",
+    "call_id": "adk-00000000-0000-4000-8000-000000000002",
+    "name": "ask_owner",
+    "args": { "question": "Notice period?" }
+  },
+  "error": null
+}

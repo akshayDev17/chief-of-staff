@@ -1,0 +1,222 @@
+"""The actor browser (browser.py), the remote view's input (view.py) and the
+browser check (agents/browser_check.py), with a stand-in for Chrome. The real
+Chrome in the real image is the smoke test's (smoke/drive.py)."""
+
+import asyncio
+import json
+
+import pytest
+
+from cos_agent.agents.browser_check import NO_DONE, NO_VIEW, make_browser_check_agent
+from cos_agent.browser import VIEWPORT, ActorBrowser, BrowserSettings, NoViewOpened, Started
+from cos_agent.runs import run_step
+from cos_agent.seam import Info, RunRequest
+from cos_agent.steps import StepDriver
+from cos_agent.view import KEYS, input_command
+
+from fakes import FakeSessionStore
+
+INFO = Info(image="agent-v0.2.0-1", prompts="prompts-v2", adk="2.15.0", chrome="159.0.8154.6")
+
+
+class FakePage:
+    def __init__(self, context: "FakeContext"):
+        self.context = context
+        self.visited: list[str] = []
+        self.seen = {"typed": "hello", "taps": 2, "locale": "en-IN", "timeZone": "Asia/Kolkata", "window": "1280x800"}
+        self._closed = False
+
+    async def goto(self, url: str) -> None:
+        self.visited.append(url)
+
+    async def evaluate(self, _script: str) -> dict:
+        return self.seen
+
+    def on(self, _event, _callback) -> None:
+        pass
+
+    def is_closed(self) -> bool:
+        return self._closed
+
+
+class FakeContext:
+    def __init__(self, state):
+        self.state = state
+        self.pages: list[FakePage] = []
+        self.listeners = []
+        self.closed = False
+
+    def on(self, event, callback) -> None:
+        assert event == "page"
+        self.listeners.append(callback)
+
+    async def new_page(self) -> FakePage:
+        page = FakePage(self)
+        self.pages.append(page)
+        for listener in self.listeners:
+            listener(page)
+        return page
+
+    async def storage_state(self) -> dict:
+        return {"cookies": [{"name": "kept", "value": "1"}], "origins": []}
+
+    async def close(self) -> None:
+        self.closed = True
+
+
+class Launches:
+    """A launcher that records what Chrome was started with."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+        self.contexts: list[FakeContext] = []
+
+    async def __call__(self, settings, state, proxy) -> Started:
+        self.calls.append((settings, state, proxy))
+        context = FakeContext(state)
+        self.contexts.append(context)
+        return Started(playwright=None, browser=None, context=context)
+
+
+def start(run_type: str = "browser_check", step: int = 1) -> RunRequest:
+    return RunRequest.model_validate({"seam": 2, "step": step, "run": {"id": "run-1", "user": "user-1", "type": run_type}, "start": {"text": "Check the browser."}})
+
+
+def run_check(store: FakeSessionStore, launches: Launches):
+    async def go():
+        async with store.client() as client:
+            browser = ActorBrowser(client, launcher=launches)
+            try:
+                return await run_step(start(), client, INFO, {"browser_check": lambda c, b: make_browser_check_agent(c, b, "http://127.0.0.1:8080/proof/page")}, browser)
+            finally:
+                await browser.close()
+
+    return asyncio.run(go())
+
+
+def test_chrome_starts_with_the_users_own_locale_and_time_zone_and_the_same_window():
+    store = FakeSessionStore()
+    store.answer_any = {"status": "answered", "answer": "done"}
+    launches = Launches()
+    reply = run_check(store, launches)
+    assert launches.calls == [(BrowserSettings(locale="en-IN", time_zone="Asia/Kolkata"), None, None)]
+    assert VIEWPORT == {"width": 1280, "height": 800}
+    assert reply.outcome == "finished"
+    assert "typed “hello”, 2 taps" in reply.text and "time zone Asia/Kolkata" in reply.text and "Chrome " in reply.text
+    assert launches.contexts[0].pages[0].visited == ["http://127.0.0.1:8080/proof/page"]
+    assert launches.contexts[0].closed
+
+
+def test_the_check_holds_its_container_with_an_ask_owner_record_as_ask_owner_does():
+    store = FakeSessionStore()
+    store.answer_any = {"status": "answered", "answer": "done"}
+    run_check(store, Launches())
+    [wait] = store.waits.values()
+    assert wait["name"] == "ask_owner" and wait["hold"] is True
+    assert wait["args"] == {"question": "Use the page in the remote view, then press Done."}
+
+
+def test_with_no_done_in_the_hold_time_the_sitting_ends_and_says_so():
+    store = FakeSessionStore()
+    reply = run_check(store, Launches())
+    assert reply.outcome == "finished" and reply.text == NO_DONE
+
+
+def test_on_a_first_sitting_chrome_waits_for_the_remote_view_and_ends_when_none_opens():
+    store = FakeSessionStore()
+    store.settings = None
+    launches = Launches()
+    reply = run_check(store, launches)
+    assert reply.outcome == "finished" and reply.text == NO_VIEW
+    assert launches.calls == [], "Chrome never started without the user's settings"
+
+
+def test_reading_the_settings_holds_while_the_shell_holds():
+    store = FakeSessionStore()
+    store.settings = None
+    store.settings_holding = True
+
+    async def go():
+        async with store.client() as client:
+            browser = ActorBrowser(client, launcher=Launches())
+            task = asyncio.ensure_future(browser.page())
+            while store.requests.count("GET sessions.cos/v1/browser/settings") < 3:
+                await asyncio.sleep(0)
+            store.settings = {"locale": "de-DE", "timeZone": "Europe/Berlin"}
+            await task
+            return browser.settings
+
+    assert asyncio.run(go()) == BrowserSettings(locale="de-DE", time_zone="Europe/Berlin")
+
+
+def test_no_view_opened_is_raised_when_the_shell_stops_holding():
+    store = FakeSessionStore()
+    store.settings = None
+
+    async def go():
+        async with store.client() as client:
+            await ActorBrowser(client, launcher=Launches()).page()
+
+    with pytest.raises(NoViewOpened):
+        asyncio.run(go())
+
+
+def test_a_restored_browser_state_is_what_the_next_step_starts_chrome_from():
+    store = FakeSessionStore()
+    store.browser_state = json.dumps({"cookies": [{"name": "kept", "value": "1"}], "origins": []}).encode()
+    store.answer_any = {"status": "answered", "answer": "done"}
+    launches = Launches()
+
+    async def go():
+        async with store.client() as client:
+            driver = StepDriver(client, INFO, {"browser_check": lambda c, b: make_browser_check_agent(c, b, "http://127.0.0.1:8080/proof/page")}, launches)
+            await driver.restore_state()
+            accepted = await driver.accept(start())
+            assert accepted.outcome == "accepted"
+            await driver.wait_idle()
+
+    asyncio.run(go())
+    assert launches.calls[0][1] == {"cookies": [{"name": "kept", "value": "1"}], "origins": []}
+    assert store.replies[1]["outcome"] == "finished"
+
+
+@pytest.mark.parametrize(
+    "message, commands",
+    [
+        ({"t": "down", "x": 10, "y": 20}, [("Input.dispatchMouseEvent", {"type": "mousePressed", "x": 10, "y": 20, "button": "left", "clickCount": 1})]),
+        ({"t": "up", "x": 10.5, "y": 20}, [("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": 10.5, "y": 20, "button": "left", "clickCount": 1})]),
+        ({"t": "move", "x": 1, "y": 2}, [("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": 1, "y": 2, "button": "none", "clickCount": 0, "buttons": 1})]),
+        ({"t": "wheel", "x": 5, "y": 5, "dx": 0, "dy": 240}, [("Input.dispatchMouseEvent", {"type": "mouseWheel", "x": 5, "y": 5, "deltaX": 0, "deltaY": 240})]),
+        ({"t": "text", "text": "héllo"}, [("Input.insertText", {"text": "héllo"})]),
+    ],
+)
+def test_the_viewers_input_becomes_devtools_input(message, commands):
+    assert input_command(message) == commands
+
+
+def test_enter_types_a_return_and_other_keys_press_only():
+    down, up = input_command({"t": "key", "key": "Enter"})
+    assert down == ("Input.dispatchKeyEvent", {"type": "keyDown", "key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "text": "\r"})
+    assert up[1]["type"] == "keyUp"
+    assert "text" not in input_command({"t": "key", "key": "Backspace"})[0][1]
+    assert set(KEYS) >= {"Enter", "Backspace", "Tab", "Escape"}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        None,
+        "down",
+        {"t": "down", "x": -1, "y": 0},
+        {"t": "down", "x": 0, "y": 801},
+        {"t": "down", "x": True, "y": 0},
+        {"t": "down", "x": "1", "y": 0},
+        {"t": "wheel", "x": 0, "y": 0, "dx": 0, "dy": 99999},
+        {"t": "text", "text": ""},
+        {"t": "text", "text": "x" * 1001},
+        {"t": "key", "key": "F12"},
+        {"t": "eval", "js": "alert(1)"},
+    ],
+)
+def test_any_other_input_is_dropped(message):
+    assert input_command(message) == []

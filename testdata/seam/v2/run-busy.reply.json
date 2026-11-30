@@ -1,0 +1,9 @@
+{
+  "seam": 2,
+  "image": "agent-v0.2.0-1",
+  "prompts": "prompts-v1",
+  "outcome": "failed",
+  "text": null,
+  "waiting": null,
+  "error": { "kind": "busy", "message": "this container is already running a step" }
+}
