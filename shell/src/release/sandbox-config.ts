@@ -8,8 +8,9 @@
 // config it deploys is the real app's with the sandbox's own resources put
 // in. It refuses, naming what to change, whenever the result could reach one
 // of the real app's resources, take a request outside the sandbox's own
-// address, or would run differently from the real app, and when its pages
-// would not say they are the sandbox's.
+// address, or would run differently from the real app, when its pages
+// would not say they are the sandbox's, and when its NodeMaven key and
+// sub-users would not be named as its own.
 
 type Raw = Record<string, unknown>;
 type Entry = Record<string, unknown>;
@@ -62,10 +63,10 @@ const classes = (value: unknown): string =>
       .sort(([a], [b]) => String(a).localeCompare(String(b))),
   );
 
-// COS_DEPLOYMENT_LABEL's text: the define value is a JavaScript string
-// literal, so a value that is not a JSON string reads as no label.
-const deploymentLabel = (define: unknown): string => {
-  const literal = (define as Entry | null | undefined)?.COS_DEPLOYMENT_LABEL;
+// A define constant's text: the define value is a JavaScript string
+// literal, so a value that is not a JSON string reads as no text.
+const definedText = (define: unknown, constant: string): string => {
+  const literal = (define as Entry | null | undefined)?.[constant];
   if (typeof literal !== "string") return "";
   try {
     const text: unknown = JSON.parse(literal);
@@ -73,6 +74,18 @@ const deploymentLabel = (define: unknown): string => {
   } catch {
     return "";
   }
+};
+
+// A NodeMaven sub-user's name is 9 to 100 letters, digits or underscores,
+// and the app's is the prefix and then 24 random lowercase letters and
+// digits (src/nodemaven/gate.ts). A prefix ending in an underscore keeps
+// the two deployments' names apart even when one prefix starts with the
+// other ("cos_" and "cos_sbx_"): the random part never holds an underscore.
+const SUB_USER_RANDOM_LENGTH = 24;
+const subUserPrefixProblem = (prefix: string): string | null => {
+  if (!/^[A-Za-z0-9_]*_$/.test(prefix)) return "is not letters, digits and underscores ending in an underscore";
+  if (prefix.length + SUB_USER_RANDOM_LENGTH > 100) return `is longer than ${100 - SUB_USER_RANDOM_LENGTH} characters`;
+  return null;
 };
 
 export function sandboxConfig(base: Raw, sandbox: Raw): Raw {
@@ -118,9 +131,23 @@ export function sandboxConfig(base: Raw, sandbox: Raw): Raw {
     problems.push("wrangler.sandbox.jsonc \"define\" names other constants than wrangler.jsonc's: give the sandbox its own value for each");
   }
   // The sandbox's every page says it is the sandbox (src/deployment-mark.ts).
-  if (deploymentLabel(sandbox.define) === "") {
+  if (definedText(sandbox.define, "COS_DEPLOYMENT_LABEL") === "") {
     problems.push("wrangler.sandbox.jsonc \"define\" gives no COS_DEPLOYMENT_LABEL: the sandbox's pages must say they are the sandbox's");
   }
+  // The sandbox's NodeMaven key and sub-users are named as its own
+  // (src/nodemaven/api.ts), so on an account the real app shares neither
+  // deployment's can be taken for the other's.
+  const keyName = definedText(sandbox.define, "COS_NODEMAVEN_KEY_NAME");
+  if (keyName === "") problems.push("wrangler.sandbox.jsonc \"define\" gives no COS_NODEMAVEN_KEY_NAME: the sandbox's NodeMaven key must be named as its own");
+  else if (keyName === definedText(base.define, "COS_NODEMAVEN_KEY_NAME")) problems.push(`wrangler.sandbox.jsonc COS_NODEMAVEN_KEY_NAME is ${keyName}, the real app's own NodeMaven key's name`);
+  const prefix = definedText(sandbox.define, "COS_NODEMAVEN_SUBUSER_PREFIX");
+  const realPrefix = definedText(base.define, "COS_NODEMAVEN_SUBUSER_PREFIX");
+  const prefixProblem = subUserPrefixProblem(prefix);
+  const realPrefixProblem = subUserPrefixProblem(realPrefix);
+  if (prefix === "") problems.push("wrangler.sandbox.jsonc \"define\" gives no COS_NODEMAVEN_SUBUSER_PREFIX: the sandbox's NodeMaven sub-users must be named as its own");
+  else if (prefixProblem) problems.push(`wrangler.sandbox.jsonc COS_NODEMAVEN_SUBUSER_PREFIX ${prefix} ${prefixProblem}: NodeMaven takes 9 to 100 letters, digits or underscores`);
+  else if (prefix === realPrefix) problems.push(`wrangler.sandbox.jsonc COS_NODEMAVEN_SUBUSER_PREFIX is ${prefix}, the real app's own NodeMaven sub-users' prefix`);
+  if (realPrefixProblem) problems.push(`wrangler.jsonc COS_NODEMAVEN_SUBUSER_PREFIX ${realPrefix || "(none)"} ${realPrefixProblem}: the sandbox's sub-users could not be told from the real app's`);
   if ("exports" in sandbox && classes(sandbox.exports) !== classes(base.exports)) {
     problems.push("wrangler.sandbox.jsonc \"exports\" declare other classes than wrangler.jsonc, or the same ones differently: only the container a class starts may differ");
   }

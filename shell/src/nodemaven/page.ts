@@ -20,7 +20,7 @@
 import { ADMIN_NODEMAVEN_PATH } from "../paths";
 import { esc, nbDate } from "../prices/page";
 import { PAGE_STYLE } from "../providers/page-style";
-import { NODEMAVEN_DASHBOARD, readIndianStates, type AccountStatus, type IndianState } from "./api";
+import { APP_KEY_NAME, NODEMAVEN_DASHBOARD, readIndianStates, type AccountStatus, type IndianState } from "./api";
 import { chooseState, connectNodeMaven, disconnectNodeMaven, type ConnectDeps } from "./connect";
 import { NODEMAVEN_PRICE, readProxyCost, type ProxyCost } from "./cost";
 import { readGate, stopText, type Stop } from "./gate";
@@ -62,7 +62,7 @@ export const GUIDE = {
     "Paste it here and choose your state.",
   ],
   about: [
-    `The app uses your key once, to make its own key on your account, named "chief-of-staff". Your key is then dropped. Only the app's key and your state are kept, in your vault.`,
+    `The app uses your key once, to make its own key on your account, named "${APP_KEY_NAME}". Your key is then dropped. Only the app's key and your state are kept, in your vault.`,
     "NodeMaven has no way to limit what a key can do, so the app's key can do what yours can. It can be revoked on its own: Disconnect revokes it.",
     "Each user gets their own NodeMaven sub-user on your account at their first sitting or application, so each user's data and cost show here.",
     "Every session goes to the one state you choose, in a city NodeMaven picks. A new session gets a new address.",

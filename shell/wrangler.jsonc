@@ -24,7 +24,16 @@
   // (wrangler.sandbox.jsonc). A JavaScript string literal, hence the quotes.
   // COS_DEPLOYMENT_LABEL is empty here: the real app's pages carry no
   // deployment banner. The sandbox's is "Sandbox" (src/deployment-mark.ts).
-  "define": { "COS_BASE_PATH": "\"/chief-of-staff\"", "COS_DEPLOYMENT_LABEL": "\"\"" },
+  // COS_NODEMAVEN_KEY_NAME and COS_NODEMAVEN_SUBUSER_PREFIX name the app's
+  // own key and sub-users on the owner's NodeMaven account
+  // (src/nodemaven/api.ts); the sandbox's are its own, so the two are told
+  // apart there.
+  "define": {
+    "COS_BASE_PATH": "\"/chief-of-staff\"",
+    "COS_DEPLOYMENT_LABEL": "\"\"",
+    "COS_NODEMAVEN_KEY_NAME": "\"chief-of-staff\"",
+    "COS_NODEMAVEN_SUBUSER_PREFIX": "\"cos_\""
+  },
   // The app lives at akshayprabhakant.com/chief-of-staff (src/paths.ts). A
   // route pattern cannot hold a query, so this one pattern is the only one
   // that also matches `/chief-of-staff?<query>`; it matches sibling paths

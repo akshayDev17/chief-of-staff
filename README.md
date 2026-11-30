@@ -407,6 +407,7 @@ Automated tests are not that walk. The real app is still deployed only from
 | `VAULT_KEY` | set by the owner | its own, set by the sandbox's first deploy |
 | GitHub environment | `production` | `sandbox` |
 | On every page | nothing | a "Sandbox · not the real app" banner, and "Sandbox · " before the title |
+| NodeMaven key, and sub-user names (`shell/src/nodemaven/README.md`) | `chief-of-staff`, `cos_…` | `chief-of-staff-sandbox`, `cos_sbx_…` |
 
 Every HTML page the sandbox serves is marked as the sandbox's, so it is
 never mistaken for the real app (`shell/src/deployment-mark.ts`). The label
@@ -444,7 +445,11 @@ route, its database, its container.
 - a container application, or a class's container, other than
   `sandbox-agent`;
 - other Durable Object classes or containers than the real app's;
-- the placeholder database id.
+- the placeholder database id;
+- a NodeMaven key name or sub-user prefix (`define.COS_NODEMAVEN_KEY_NAME`,
+  `define.COS_NODEMAVEN_SUBUSER_PREFIX`) that is missing or the real app's,
+  or a prefix that is not letters, digits and underscores ending in an
+  underscore.
 
 So when the real app first binds an R2 bucket, the sandbox's deploy stops
 until `wrangler.sandbox.jsonc` names the sandbox's own bucket, made that day

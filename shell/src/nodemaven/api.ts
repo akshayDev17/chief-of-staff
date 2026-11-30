@@ -7,7 +7,7 @@
 // shape is not documented, the comment says so and the code refuses rather
 // than guesses.
 //
-//   mintAppKey(ownerKey) -> { id, secret }        POST   /api-keys   name "chief-of-staff"
+//   mintAppKey(ownerKey) -> { id, secret }        POST   /api-keys   named APP_KEY_NAME
 //   revokeAppKey(appKey, id) -> void              DELETE /api-keys/{id}
 //   readIndianStates(appKey) -> State[]           GET    /locations/regions/?country__code=in
 //   readAccountStatus(appKey) -> AccountStatus    GET    /account/
@@ -20,8 +20,19 @@
 
 export const NODEMAVEN_API = "https://api.nodemaven.com/api/v2/base";
 export const NODEMAVEN_DASHBOARD = "https://dashboard.nodemaven.com/";
-// The app's own key's name on the owner's account (AKS-32).
-export const APP_KEY_NAME = "chief-of-staff";
+// What the deployment's own things are named on the owner's NodeMaven
+// account (AKS-32, AKS-180): its key, and the start of each sub-user's name.
+// The real app and the sandbox may share one account, so each deployment's
+// are its own and told apart by name in NodeMaven's dashboard. Both are
+// written into the Worker when it is built: `define.COS_NODEMAVEN_KEY_NAME`
+// and `define.COS_NODEMAVEN_SUBUSER_PREFIX`, "chief-of-staff" and "cos_" in
+// wrangler.jsonc (the real app, and the tests), "chief-of-staff-sandbox" and
+// "cos_sbx_" in wrangler.sandbox.jsonc. The sandbox's config is refused
+// unless both are its own (src/release/sandbox-config.ts).
+declare const COS_NODEMAVEN_KEY_NAME: string;
+declare const COS_NODEMAVEN_SUBUSER_PREFIX: string;
+export const APP_KEY_NAME = COS_NODEMAVEN_KEY_NAME;
+export const SUB_USER_PREFIX = COS_NODEMAVEN_SUBUSER_PREFIX;
 
 const TIMEOUT_MS = 15_000;
 

@@ -7,7 +7,8 @@
 //   disconnectNodeMaven(deps)                            revoke the app's key at NodeMaven, then forget it
 //
 // Connect takes the owner's NodeMaven API key and uses it for exactly one
-// call, minting the app's own key (POST /api-keys, named "chief-of-staff");
+// call, minting the app's own key (POST /api-keys, named the deployment's
+// own api.ts APP_KEY_NAME: "chief-of-staff", the sandbox's "chief-of-staff-sandbox");
 // the owner's key is then dropped: never stored, logged, echoed back or put
 // in a problem. Only the app's key goes into the owner's vault, and the state
 // once chosen (store.ts). Connecting while connected is refused: the card's
