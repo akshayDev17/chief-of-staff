@@ -38,7 +38,7 @@ to it and answers with its schemas. No test or check calls NodeMaven.
    it by itself.
 4. Only the app's key (`{ id, secret }`) and the state (`{ code, name }`) go
    into the owner's vault (`store.ts`, `src/vault.ts`). D1 holds only whose
-   vault that is (`nodemaven_connection`, migration 0024). No main proxy
+   vault that is (`nodemaven_connection`, migration 0025). No main proxy
    username or password is ever asked for or kept.
 
 NodeMaven offers no OAuth and no way to limit what a key can do, so the

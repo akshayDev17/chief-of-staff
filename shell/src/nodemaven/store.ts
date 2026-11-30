@@ -2,7 +2,7 @@
 // owner's vault (src/vault.ts) the app's own key and the chosen state, and
 // each user's sub-user's username and password; in D1 only whose vault that
 // is (nodemaven_connection) and which users have a sub-user
-// (nodemaven_sub_users, migration 0024). The owner's own NodeMaven key is
+// (nodemaven_sub_users, migration 0025). The owner's own NodeMaven key is
 // never kept: Connect uses it once to mint the app's key and drops it. No
 // main proxy username or password is ever asked for or kept. Nothing here is
 // shown, logged or sent to the browser.
