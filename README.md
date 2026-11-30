@@ -423,6 +423,9 @@ place (`src/release/sandbox-config.ts`). It refuses, naming what to change:
   `workers_dev`, `vars`, `dev`, `durable_objects`, `triggers`,
   `version_metadata`): a key the real app adds later is refused until it is
   replaced or added to that list;
+- one of those keys set in the sandbox file: it restates nothing it takes
+  as it is, so its own `durable_objects` can never bind the real app's
+  objects;
 - any of the real app's own names;
 - a route other than `akshayprabhakant.com/sandbox/chief-of-staff` with
   nothing, `*` or `/*` after it: a branch is deployed before it is reviewed,

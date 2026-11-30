@@ -6,8 +6,10 @@
 // with the sandbox's own Worker, path, route, database and container once it
 // is not, and refuses a resource the real app adds that the sandbox does not
 // replace, any of the real app's own names, a sandbox that would run other
-// classes, a route that could match a path outside the sandbox's own, and a
-// class that would start any container but the sandbox's own. It also runs scripts/container-applications.mjs with a
+// classes, a route that could match a path outside the sandbox's own, a
+// class that would start any container but the sandbox's own, and a sandbox
+// file that restates a key it takes as it is, such as `durable_objects`
+// bound to the real app's objects. It also runs scripts/container-applications.mjs with a
 // stand-in `npx`: on the real app's config it names this app's and the
 // sandbox's applications and no other, and on the sandbox's config it prints
 // nothing and reads nothing. These check the scripts' rules only: that the
@@ -93,6 +95,13 @@ try {
   refused("the real app's path", run(base, { ...created, define: base.define }), '"define" names "/chief-of-staff"');
   refused("the real app's container", run(base, { ...created, containers: base.containers }), '"containers" names agent');
   refused("a binding only the sandbox has", run(base, { ...created, kv_namespaces: [{ binding: "KV", id: "x" }] }), 'sets "kv_namespaces", which wrangler.jsonc does not have');
+  // The sandbox file restates nothing it takes as it is: its own
+  // `durable_objects` could bind the real app's objects.
+  const realObjects = { bindings: base.durable_objects.bindings.map((b) => (b.class_name === "Run" ? b : { ...b, script_name: base.name })) };
+  refused("the real app's Durable Objects", run(base, { ...created, durable_objects: realObjects }), 'sets "durable_objects", which the sandbox takes from wrangler.jsonc as it is');
+  for (const [key, value] of Object.entries({ workers_dev: true, vars: { APP_ORIGIN: "https://example.com" }, triggers: { crons: [] }, main: "src/other.ts" })) {
+    refused(`the sandbox's own ${key}`, run(base, { ...created, [key]: value }), `sets "${key}", which the sandbox takes from wrangler.jsonc as it is`);
+  }
   refused("other classes", run(base, { ...created, exports: { Chief: base.exports.Chief } }), '"exports" declare other classes');
 
   // A branch is deployed to the sandbox before anyone has reviewed it, so

@@ -19,6 +19,8 @@ type Entry = Record<string, unknown>;
 // other key in wrangler.jsonc must be replaced by wrangler.sandbox.jsonc, so
 // anything the real app adds later (an R2 bucket, a queue, a binding to
 // another Worker) stops the sandbox's deploy until the sandbox has its own.
+// wrangler.sandbox.jsonc may set none of these: its own `durable_objects`
+// could bind the real app's objects by `script_name`.
 const TAKEN_AS_IS = new Set(["main", "compatibility_date", "workers_dev", "vars", "dev", "durable_objects", "triggers", "version_metadata"]);
 
 const PLACEHOLDER_ID = "00000000-0000-0000-0000-000000000000";
@@ -64,6 +66,9 @@ export function sandboxConfig(base: Raw, sandbox: Raw): Raw {
 
   for (const key of Object.keys(sandbox)) {
     if (!(key in base)) problems.push(`wrangler.sandbox.jsonc sets "${key}", which wrangler.jsonc does not have: the sandbox runs the real app's config, with only its own resources put in`);
+  }
+  for (const key of Object.keys(sandbox)) {
+    if (TAKEN_AS_IS.has(key)) problems.push(`wrangler.sandbox.jsonc sets "${key}", which the sandbox takes from wrangler.jsonc as it is: it puts in only its own resources and address`);
   }
   for (const key of Object.keys(base)) {
     if (!TAKEN_AS_IS.has(key) && !(key in sandbox)) problems.push(`wrangler.jsonc has "${key}" and wrangler.sandbox.jsonc does not replace it: the sandbox would share it with the real app`);
