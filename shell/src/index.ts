@@ -147,7 +147,7 @@ async function answerAppRequest(request: Request, env: Env): Promise<Response> {
     return Response.redirect(`${url.origin}${PROVIDERS_PATH}`, 302);
   }
   // Admin's own address opens its first tab, Admin · Runs (admin-tabs.ts),
-  // whose tab line reaches the other Admin pages (AKS-176).
+  // whose heading row's tabs reach the other Admin pages (AKS-176).
   if ((url.pathname === ADMIN_PATH || url.pathname === `${ADMIN_PATH}/`) && request.method === "GET") {
     return Response.redirect(`${url.origin}${REPLY_CONTROL_PATH}`, 302);
   }
