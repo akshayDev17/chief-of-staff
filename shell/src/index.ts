@@ -102,8 +102,9 @@ export default {
   // OpenRouter's own record is due (src/proxy/checks.ts), one D1 read when
   // none is. In the sandbox only, the runs on any tag but the one new runs
   // start on are ended (src/agent/sandbox-runs.ts, ADR-019.5): only the
-  // sandbox's Worker has a deployment label (src/deployment-mark.ts; its
-  // config is refused without one), so the real app makes no such read.
+  // sandbox's Worker has a deployment label (src/deployment-mark.ts; the
+  // sandbox's config is refused without one, and refused when the real
+  // app's wrangler.jsonc has one), so the real app makes no such read.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
     const now = new Date(controller.scheduledTime);
     if (controller.cron === HOST_READ_CRON) {
