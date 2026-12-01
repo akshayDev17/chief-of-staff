@@ -560,7 +560,7 @@ checklist (the ticket's live checks plus the fixed awkward cases, from
 owner to merge, and after the merge the walk is repeated briefly on the real
 app.
 
-**What it does not prove.** The sandbox starts empty. It proves the branch's
+**What it does not prove.** The sandbox holds only the owner's own carried rows. It proves the branch's
 code at its own address, on its own data. It does not prove anything about
 the real app's existing records, secrets or route. Since each deploy
 rebuilds the sandbox's database, a branch's migration there never runs on
