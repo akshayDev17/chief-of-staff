@@ -98,6 +98,8 @@ export interface RunView {
   // _sql_schema_migrations rows), against RUN_STEPS: a release that adds a
   // step shows here as the version moving up one.
   storageSteps: AppliedStep[];
+  // Why the run was abandoned (Run.abandon), or null.
+  endedWhy: string | null;
 }
 
 class Refused extends Error {}
@@ -117,17 +119,18 @@ export async function readRunView(env: ReplyControlEnv, userId: string, runId: s
   const stub = runStubFor(env, userId, runId);
   const record = await stub.record();
   if (!record) throw new Refused("That run holds nothing yet.");
-  const [waits, steps, moves, storageSteps, calls] = await Promise.all([
+  const [waits, steps, moves, storageSteps, endedWhy, calls] = await Promise.all([
     stub.waits(),
     stub.steps(),
     stub.moves(),
     stub.storageSteps(),
+    stub.endedWhy(),
     env.DB.prepare("SELECT at, task, model, status, input_tokens, cached_input_tokens, output_tokens, cost_usd FROM model_calls WHERE user_id = ? AND run_id = ? ORDER BY at, id")
       .bind(userId, runId)
       .all<ModelCallRow>()
       .then((r) => r.results),
   ]);
-  return { record, waits, steps, moves, calls, storageSteps };
+  return { record, waits, steps, moves, calls, storageSteps, endedWhy };
 }
 
 // "Storage step 4 of 4, the last applied at …": the object's own storage
@@ -631,7 +634,9 @@ function renderRun(view: RunView, addresses: string[], sitting = ""): string {
   const lastStep = steps.at(-1);
   const blocked = lastStep?.outcome === "failed" ? blockedNoticeHtml(lastStep.detail) : undefined;
   const status =
-    blocked
+    record.state === "failed" && view.endedWhy
+      ? banner(`${esc(view.endedWhy)}.`, "warn")
+      : blocked
       ? banner(blocked, "warn", "alert")
       : record.state === "failed"
       ? banner(`Failed: its last step failed${lastStep?.detail ? `: ${esc(lastStep.detail)}` : ""}.`, "warn")

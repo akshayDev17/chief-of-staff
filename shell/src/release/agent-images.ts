@@ -76,7 +76,9 @@ export function releaseConfig(raw: Raw, kept: KeptImage[], accountId: string): R
 }
 
 // Every Worker release still speaks every kept image's seam (ADR-017): a
-// Worker that would not is refused before it deploys.
+// Worker that would not is refused before it deploys. The sandbox's deploy
+// leaves these tags out of its map instead, and forgets them once their runs
+// have ended (scripts/agent-images.mjs, ADR-019.5).
 export const seamsRefused = (kept: KeptImage[], accepted: readonly number[]): KeptImage[] => kept.filter((k) => !accepted.includes(k.seam));
 
 export interface ImagePointer {

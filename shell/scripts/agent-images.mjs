@@ -3,11 +3,15 @@
 // deployed D1 (migration 0018; src/release/agent-images.ts). Needs
 // CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; run in shell/.
 //
-//   node scripts/agent-images.mjs release-config <out>
+//   node scripts/agent-images.mjs release-config <out> [sandbox]
 //       Writes the config a Worker release deploys: SHELL_CONFIG with every
 //       kept tag in the agent container's image map. Refuses when a kept tag
 //       speaks a seam this Worker does not (src/agent/accepted-seams.json).
-//       Prints {"container": bool, "tags": [...]}.
+//       Prints {"container": bool, "tags": [...]}. With `sandbox`, refused
+//       unless SHELL_CONFIG is the sandbox's, such a tag is left out of the
+//       map instead, and printed under "leftOut" (ADR-019.5): the deployed
+//       Worker ends the runs on it (src/agent/unspoken-runs.ts), and
+//       forget-unspoken then forgets it.
 //   node scripts/agent-images.mjs record <tag> <digest> <seam> <prompts> <commit> <run url>
 //       Records a pushed image as kept. Refuses a seam this Worker does not
 //       speak. Recording the same image again (a re-run) changes nothing; a
@@ -31,6 +35,13 @@
 //       previous one, nor used by an unfinished run (agent_runs, migration
 //       0021; tagsToRetire). Prints {"retired": [...], "inUse": {tag: runs}}.
 //       The next Worker release leaves them out of its image map.
+//   node scripts/agent-images.mjs forget-unspoken
+//       The sandbox only (refused unless SHELL_CONFIG is the sandbox's):
+//       waits, at most CHECK_TIMEOUT_S (default 300) seconds, until no
+//       unfinished run uses a kept tag whose seam this Worker does not speak
+//       (the deployed Worker's every-minute cron ends them), then retires
+//       those tags. Prints {"forgot": [...]}. Exits 1, retiring nothing,
+//       while a run still uses one.
 //
 // `wrangler d1 execute` takes no bound parameters, so every value written
 // into SQL is first checked against its exact form.
@@ -43,6 +54,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { experimental_readRawConfig } from "wrangler";
 import { agentContainer, imageRepository, isImageTag, isRunUrl, previousRelease, releaseConfig, seamsRefused, tagsToRetire } from "../src/release/agent-images.ts";
+import { SANDBOX_CONTAINER } from "../src/release/sandbox-config.ts";
 
 const fail = (message) => {
   console.error(`agent-images: ${message}`);
@@ -61,17 +73,29 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const keptImages = () => query("SELECT tag, digest, seam FROM agent_images WHERE retired_at IS NULL ORDER BY pushed_at, tag");
 const releases = () => query("SELECT tag, kind FROM agent_image_releases ORDER BY id DESC");
+// The sandbox's config is the one whose agent container is the sandbox's own
+// (scripts/sandbox-config.mjs refuses any other there); the real app's is
+// `agent`.
+const sandboxOnly = (command) => need(agentContainer(rawConfig) === SANDBOX_CONTAINER, `${command} is the sandbox's only, and ${CONFIG} is not the sandbox's config`);
+const unspokenTags = () =>
+  seamsRefused(keptImages(), accepted).map((k) => {
+    need(isImageTag(k.tag), `agent_images holds a row that is no image tag: ${k.tag}`);
+    return k.tag;
+  });
 
 const commands = {
-  "release-config": (out) => {
+  "release-config": (out, mode) => {
     need(out, "release-config needs the file to write");
-    const kept = keptImages();
-    const refused = seamsRefused(kept, accepted);
-    need(!refused.length, `this Worker speaks seams ${accepted.join(", ")}, but kept tags speak others: ${refused.map((k) => `${k.tag} (seam ${k.seam})`).join(", ")}`);
+    need(mode === undefined || mode === "sandbox", `not sandbox: ${mode}`);
+    if (mode === "sandbox") sandboxOnly("release-config sandbox");
+    const all = keptImages();
+    const refused = seamsRefused(all, accepted);
+    need(mode === "sandbox" || !refused.length, `this Worker speaks seams ${accepted.join(", ")}, but kept tags speak others: ${refused.map((k) => `${k.tag} (seam ${k.seam})`).join(", ")}`);
+    const kept = all.filter((k) => !refused.includes(k));
     const config = releaseConfig(rawConfig, kept, process.env.CLOUDFLARE_ACCOUNT_ID ?? "");
     writeFileSync(out, `${JSON.stringify(config, null, 2)}\n`);
     const container = agentContainer(config) !== undefined;
-    console.log(JSON.stringify({ container, tags: container ? kept.map((k) => k.tag) : [] }));
+    console.log(JSON.stringify({ container, tags: container ? kept.map((k) => k.tag) : [], ...(refused.length ? { leftOut: refused.map((k) => k.tag) } : {}) }));
   },
 
   record: (tag, digest, seam, prompts, commit, by) => {
@@ -143,6 +167,27 @@ const commands = {
     if (process.env.GITHUB_STEP_SUMMARY) {
       const line = retired.length ? `Retired ${retired.map((t) => `\`${t}\``).join(", ")}: no unfinished run uses them.` : "No tag retired.";
       writeFileSync(process.env.GITHUB_STEP_SUMMARY, `${line}\n\n`, { flag: "a" });
+    }
+  },
+
+  "forget-unspoken": async () => {
+    sandboxOnly("forget-unspoken");
+    const deadline = Date.now() + Number(process.env.CHECK_TIMEOUT_S ?? 300) * 1000;
+    let tags = unspokenTags();
+    while (tags.length) {
+      const used = query(`SELECT image_tag, run_id FROM agent_runs WHERE finished_at IS NULL AND image_tag IN (${tags.map((t) => `'${t}'`).join(", ")}) ORDER BY image_tag, run_id`);
+      if (!used.length) break;
+      if (Date.now() >= deadline) {
+        fail(`runs still use tags this Worker does not speak, so none was forgotten: ${used.map((r) => `${r.run_id} (${r.image_tag})`).join(", ")}; the sandbox Worker's every-minute cron ends them (src/agent/unspoken-runs.ts)`);
+      }
+      await sleep(10_000);
+      tags = unspokenTags();
+    }
+    const at = new Date().toISOString();
+    for (const tag of tags) query(`UPDATE agent_images SET retired_at = '${at}' WHERE tag = '${tag}' AND retired_at IS NULL`);
+    console.log(JSON.stringify({ forgot: tags }));
+    if (process.env.GITHUB_STEP_SUMMARY && tags.length) {
+      writeFileSync(process.env.GITHUB_STEP_SUMMARY, `Forgot ${tags.map((t) => `\`${t}\``).join(", ")} as kept: this Worker does not speak their seams, and the runs on them were ended.\n\n`, { flag: "a" });
     }
   },
 };

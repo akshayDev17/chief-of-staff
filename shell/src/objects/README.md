@@ -75,6 +75,13 @@ The steps today:
 | `Run` | 5 `failed run state` | `failed` among `run.state`'s allowed values. SQLite cannot widen a CHECK in place, so the `run` table is rebuilt with every column and row as it was. A rollback Worker of step 4 reads a `failed` run as not finished and refuses to move it (it has no such state), so such a run does nothing more until the newer Worker is back |
 | `Owner` | none | |
 
+One value sits beside these tables, in the object's key-value storage rather
+than in a step: `ended_why`, why an abandoned run ended (below, "States").
+The sandbox deploys whichever branch was run last, so a sandbox `Run`
+object can hold another branch's storage steps, and a step numbered here
+could clash with one of them by name; a key needs no step for any branch's
+Worker to read (ADR-019.5).
+
 ## The run's record, and the seam with the agent image
 
 The agent image, its pipeline and the Worker-to-container seam are T21's
@@ -102,7 +109,13 @@ part B; this side records what that side passes it:
   or a delivery that fails after the agent took it); either ends the run
   (`isOver`). Each move is a row in `run_moves`; each step in a container a
   row in `run_steps`. A run that ended before the `failed` state existed
-  keeps its stored `finished`.
+  keeps its stored `finished`. In the sandbox only, a run on a kept tag
+  whose seam the deployed Worker does not speak is ended `failed` from
+  running or parked by `Run.abandon`, through the same path as `fail`,
+  keeping why (`ended_why`, above), which its page shows: "Ended: the
+  sandbox was redeployed with an agent that can't continue this run."
+  (`src/agent/unspoken-runs.ts`, ADR-019.5). The real app never deploys
+  such a Worker, so it never abandons a run.
 - **The meter.** Each step's container is a `container_runs` row in D1,
   written just before the container starts and closed just after it stops;
   a row that cannot be written refuses the step before the container starts.

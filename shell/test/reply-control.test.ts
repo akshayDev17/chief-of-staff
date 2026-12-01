@@ -6,6 +6,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
+import { endUnspokenRuns, UNSPOKEN_RUN_ENDED } from "../src/agent/unspoken-runs";
 import { containerMemory, containerStart, EMAIL_START_TEXT, PROOF_TYPES } from "../src/objects/reply-control";
 import { RUN_STEPS, type RunStepRecord } from "../src/objects/run";
 import { ENV, generateKey, serveCerts, signToken, type TestKey } from "./access-fixture";
@@ -166,6 +167,18 @@ describe("the reply control", () => {
     expect(again.headers.get("location")).toContain("said=already");
     expect(await (await send(again.headers.get("location")!)).text()).toContain("That question was already answered, so this answer changed nothing.");
     expect(await stub.steps()).toHaveLength(2);
+  });
+
+  it("says plainly that a parked run was ended by a sandbox redeploy whose Worker cannot continue it, and asks nothing more", async () => {
+    await env.DB.prepare("INSERT INTO agent_images (tag, digest, seam, prompts, commit_sha, pushed_at) VALUES (?, 'sha256:x', 2, 'prompts-v1', 'abc', '2026-11-29T00:00:00Z')").bind(TAG).run();
+    const { runId, stub } = await startedRun(asks);
+    await parked(stub);
+    const swept = await endUnspokenRuns(env.DB, [1], (run) => stub.abandon(run, UNSPOKEN_RUN_ENDED));
+    expect(swept).toEqual({ ended: [runId], failed: [] });
+    const html = await (await send(`${BASE}?run=${runId}`)).text();
+    expect(html).toContain("Ended: the sandbox was redeployed with an agent that can&#39;t continue this run.");
+    expect(html).not.toContain("<h2>It asks you</h2>");
+    expect(html).toContain("ended: the run finished before it was answered");
   });
 
   it("asks nothing for a run that finished with its question still open, and an answer to it changes nothing", async () => {

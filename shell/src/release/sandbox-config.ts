@@ -36,7 +36,7 @@ const PLACEHOLDER_ID = "00000000-0000-0000-0000-000000000000";
 // matches `/sandbox/chief-of-staff?<query>` (wrangler.jsonc, "routes").
 const SANDBOX_ADDRESS = "akshayprabhakant.com/sandbox/chief-of-staff";
 const SANDBOX_ROUTES = new Set([SANDBOX_ADDRESS, `${SANDBOX_ADDRESS}*`, `${SANDBOX_ADDRESS}/*`]);
-const SANDBOX_CONTAINER = "sandbox-agent";
+export const SANDBOX_CONTAINER = "sandbox-agent";
 
 const entries = (value: unknown): Entry[] => (Array.isArray(value) ? value.filter((e): e is Entry => typeof e === "object" && e !== null) : []);
 const strings = (values: unknown[]): string[] => values.filter((v): v is string => typeof v === "string" && v !== "");
