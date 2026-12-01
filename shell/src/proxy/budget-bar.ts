@@ -27,8 +27,9 @@ import { keyLinks, OPENROUTER_ACTIVITY_URL, readKeyUsage, type KeyUsage } from "
 import type { SecretStore } from "../providers/secrets";
 import { ProviderRefusal, type ConnectionFields } from "./plugin";
 
-// OpenRouter's figure for the key, or the plain reason it could not be read.
-export type KeyFigure = { usage: KeyUsage; readAt: string } | { unread: string };
+// OpenRouter's figure for the key, the plain reason it could not be read,
+// or `reading`: a page drawn before its own read of it lands (AKS-179).
+export type KeyFigure = { usage: KeyUsage; readAt: string } | { unread: string } | { reading: true };
 
 // Reads the key's own figures with the key from the user's vault. Never
 // throws: a missing key, a vault the app cannot open, or OpenRouter refusing
@@ -110,7 +111,9 @@ function regions(input: BudgetBarInput, p: BarParts): Region[] {
       usd: p.reported,
       what: read
         ? `OpenRouter's own figure for the “Chief of staff” key this month, read at ${hhmm(key.readAt)}. It is the app's own key, so it counts only this app's calls.`
-        : `OpenRouter's own figure could not be read just now: ${key.unread}.`,
+        : "reading" in key
+          ? "OpenRouter's own figure for the “Chief of staff” key is being read now."
+          : `OpenRouter's own figure could not be read just now: ${key.unread}.`,
       links: [{ ...ACTIVITY, label: "See it on OpenRouter's Activity page, filtered by the “Chief of staff” key" }],
     },
     {
@@ -158,7 +161,9 @@ export function renderBudgetBar(input: BudgetBarInput): string {
   const source =
     "usage" in k
       ? `Source: OpenRouter's own figure for the Chief of staff key, ${money(p.reported)} at ${hhmm(k.readAt)}, plus what the app counted beyond it. The app's own count this month, which stops calls at the budget: ${money(input.ledgerUsd)}.${gap}`
-      : `OpenRouter's own figure could not be read just now (${esc(k.unread)}), so the bar shows the app's own count this month, which stops calls at the budget: ${money(input.ledgerUsd)}.`;
+      : "reading" in k
+        ? `OpenRouter's own figure for the Chief of staff key is being read now; until it is in, the bar shows the app's own count this month, which stops calls at the budget: ${money(input.ledgerUsd)}.`
+        : `OpenRouter's own figure could not be read just now (${esc(k.unread)}), so the bar shows the app's own count this month, which stops calls at the budget: ${money(input.ledgerUsd)}.`;
   const keyPages = keyLinks(input.connection).map((l) => linkHtml({ ...l, outside: true })).join(" · ");
   let limit = "";
   if ("usage" in k && k.usage.limitUsd !== undefined) {
@@ -174,7 +179,7 @@ export function renderBudgetBar(input: BudgetBarInput): string {
 <div class="bb-bar" role="group" aria-label="OpenRouter budget this month: ${esc(head)}">${segments}</div>
 <ul class="bb-key">${key}</ul>
 <p class="bb-note small muted">Hover over, tap or tab to a part of the bar to see what it is and where it comes from.</p>
-<p class="bb-note small muted">${source}</p>
+<p class="bb-note small muted" data-key-source>${source}</p>
 ${limit}</div>`;
 }
 

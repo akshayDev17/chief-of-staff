@@ -19,7 +19,9 @@
 // type their own instead. Until it is set, no model can be called except a
 // test call (proxy.ts, `no_budget`). Once set, the page shows the month's
 // spend as the shared budget bar (budget-bar.ts, the same bar as Models ›
-// Usage), and the budget can be changed.
+// Usage), and the budget can be changed. An open does not wait for
+// OpenRouter's figure for the bar (AKS-179): the bar says it is being read,
+// and the page's script reads it once and swaps the bar in.
 //
 // Nothing reloads the page or changes its address (the owner, 2026-11-28, of
 // the Models pages): the page's script sends each form in place with
@@ -48,7 +50,7 @@ import {
   type Budget,
   type SuggestionBasis,
 } from "./budgets";
-import { readConnection } from "./connections";
+import { readConnection, readHasCredit } from "./connections";
 import { monthSpend } from "./ledger";
 import type { ConnectionFields, PluginRegistry } from "./plugin";
 
@@ -74,6 +76,9 @@ export interface BudgetsState {
   basis?: SuggestionBasis;
   // OpenRouter's own figure for the key, read once the budget is set.
   key?: KeyFigure;
+  // The page was drawn before that figure was read (AKS-179): its script
+  // reads it; without the script, this address, which reads first.
+  liveHref?: string;
   view: View;
   flash: Flash;
 }
@@ -265,9 +270,10 @@ export function renderBudgetsPage(state: BudgetsState): string {
 <title>Models · Budgets · Chief of staff</title>
 <link rel="icon" href="data:,">
 <style>${PAGE_STYLE}${CSS}${BAR_CSS}</style>
+${state.liveHref ? `<noscript><meta http-equiv="refresh" content="0; url=${esc(state.liveHref)}"></noscript>` : ""}
 </head>
 <body>
-<main class="screen" id="screen">
+<main class="screen" id="screen"${state.liveHref ? " data-live" : ""}>
 ${renderMain(state)}
 </main>
 <script>${BAR_JS}${BUDGETS_SCRIPT}</script>
@@ -401,6 +407,34 @@ const BUDGETS_SCRIPT = String.raw`
     var to = e.target.closest && e.target.closest('a[href="#amount"]');
     if (to && main.contains(to)) { var f = document.getElementById("amount"); if (f) { e.preventDefault(); f.focus(); f.select(); } }
   });
+  // Drawn before OpenRouter's figure was read (data-live, AKS-179): the
+  // page's <main> asked for once, which reads it, and only the budget panel
+  // (the bar, the suggestion) put in place, what was typed in it carried over.
+  // A form sent meanwhile answers with its own read.
+  if (main.getAttribute("data-live") !== null) {
+    main.removeAttribute("data-live");
+    fetch(location.pathname + location.search, { headers: { accept: "application/json" }, credentials: "same-origin" })
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
+      .then(function (j) {
+        var tpl = document.createElement("template");
+        tpl.innerHTML = j.main;
+        var fresh = tpl.content.querySelector(".panel.budget"), mine = main.querySelector(".panel.budget");
+        if (busy || !fresh || !mine) return;
+        var typed = mine.querySelector("#amount"), days = mine.querySelector("[data-per-day]"), active = document.activeElement, id = active && active.id;
+        var amount = typed && typed.value, perDayValue = days && days.value;
+        mine.replaceWith(fresh);
+        var box = main.querySelector("#amount"), field = main.querySelector("[data-per-day]");
+        if (box && amount !== null) box.value = amount;
+        if (field && perDayValue !== null) { field.value = perDayValue; rework(field); }
+        if (window.cosBudgetBars) window.cosBudgetBars();
+        var back = id && document.getElementById(id);
+        if (back && back.focus) back.focus({ preventScroll: true });
+      })
+      .catch(function () {
+        var src = main.querySelector("[data-key-source]");
+        if (src) src.textContent = "Couldn't reach the app to read OpenRouter's own figure just now, so the bar shows the app's own count this month.";
+      });
+  }
 })();
 `;
 
@@ -411,19 +445,25 @@ export interface KeyReader {
   plugins: PluginRegistry;
 }
 
-async function readState(db: D1Database, userId: string, view: View, flash: Flash, now: Date, reader: KeyReader): Promise<BudgetsState> {
-  const [connection, budget, spentThisMonth, basis] = await Promise.all([
+// `liveHref`: the open is drawn at once (AKS-179), without OpenRouter's own
+// figure for the bar and with no credit where none is kept yet; the page's
+// script then reads them, and without the script, this address reads first.
+async function readState(db: D1Database, userId: string, view: View, flash: Flash, now: Date, reader: KeyReader, liveHref?: string): Promise<BudgetsState> {
+  const [connection, budget, spentThisMonth, basis, heldCredit] = await Promise.all([
     readConnection(db, userId, PROVIDER),
     readBudget(db, userId, PROVIDER),
     monthSpend(db, userId, PROVIDER, now),
-    readSuggestionBasis(db, reader.plugins, userId),
+    readSuggestionBasis(db, reader.plugins, userId, liveHref === undefined),
+    liveHref ? readHasCredit(db, userId, PROVIDER) : undefined,
   ]);
+  const held = liveHref !== undefined && (budget !== undefined || (connection !== undefined && heldCredit === undefined && reader.plugins[PROVIDER]?.connect.readAccount !== undefined));
   return {
     connection,
     budget,
     spentThisMonth,
     basis,
-    ...(budget ? { key: await readKeyFigure(reader.secrets, userId, now, reader.fetcher) } : {}),
+    ...(budget ? { key: held ? { reading: true as const } : await readKeyFigure(reader.secrets, userId, now, reader.fetcher) } : {}),
+    ...(held ? { liveHref } : {}),
     view,
     flash,
   };
@@ -467,8 +507,9 @@ export const NOT_A_BUDGET = "Type a budget in dollars, more than $0, for example
 export async function handleBudgets(request: Request, db: D1Database, userId: string, now: Date, reader: KeyReader): Promise<Response> {
   const url = new URL(request.url);
   const wantsJson = (request.headers.get("accept") ?? "").includes("application/json");
-  const show = async (view: View, flash: Flash, extra: { focus?: string; status?: number; clearFlash?: boolean } = {}): Promise<Response> => {
-    const state = await readState(db, userId, view, flash, now, reader);
+  const show = async (view: View, flash: Flash, extra: { focus?: string; status?: number; clearFlash?: boolean; held?: boolean } = {}): Promise<Response> => {
+    const liveHref = extra.held ? `${BUDGETS_PATH}?${new URLSearchParams([...url.searchParams.entries(), ["live", "1"]])}` : undefined;
+    const state = await readState(db, userId, view, flash, now, reader, liveHref);
     if (wantsJson) {
       return new Response(JSON.stringify({ main: renderMain(state), ...(extra.focus ? { focus: extra.focus } : {}) }), {
         status: extra.status ?? 200,
@@ -482,7 +523,13 @@ export async function handleBudgets(request: Request, db: D1Database, userId: st
 
   if (request.method === "GET") {
     const flash = wantsJson ? undefined : readFlash(request);
-    return show(parseView(url.searchParams), flash ?? {}, { clearFlash: flash !== undefined });
+    // An open does not wait for OpenRouter's figure (AKS-179): the bar is
+    // drawn with it being read, and the page's script asks for the page's
+    // <main> again (as JSON, which reads it) and swaps the bar in. Without
+    // the script the page goes on to `live=1`, which reads first; so does an
+    // open with a message to show once.
+    const held = !wantsJson && !flash && url.searchParams.get("live") !== "1";
+    return show(parseView(url.searchParams), flash ?? {}, { clearFlash: flash !== undefined, held });
   }
   if (request.method !== "POST") return new Response(null, { status: 405 });
   // A form posted from another site is refused.

@@ -172,7 +172,9 @@ it spends in (`workspace_id`), the key's own limit and what is left of it, and
 what the key has spent (`usage`, `usage_monthly`), with the free-model
 requests left today (https://openrouter.ai/docs/api/api-reference/api-keys/get-current-api-key.md,
 read 2026-11-27). An account that never bought credits gets **Add credits**.
-This read comes first on each visit, and its credit figure (credit bought,
+This read is made on each visit, though the page does not wait for it
+(AKS-179: it is drawn from the figure kept, and its script's one request
+reads the account and swaps in what changed), and its credit figure (credit bought,
 and the key's limit not used up) is kept on the connection (`has_credit`,
 migration 0014) for the Ready rule: credit added on OpenRouter makes its
 paid models Ready on the next visit, with no click. A Connect with another

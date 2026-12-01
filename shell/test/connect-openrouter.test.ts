@@ -60,6 +60,13 @@ const post = (path: string, fields: Record<string, string> = {}, opts: Opts = {}
   handle(new Request(`${BASE}${path}`, { method: "POST", body: new URLSearchParams(fields), headers: headers(opts, { origin: ORIGIN }) }), opts);
 const get = (path = "", opts: Opts = {}) => handle(new Request(`${BASE}${path}`, { headers: headers(opts) }), opts);
 const json = async (r: Response) => (await r.json()) as { main: string; view: string; focus?: string };
+// A visit as a browser with the script makes it: the page, then, where the
+// page was drawn from the figure last read (AKS-179), its own live request,
+// whose <main> the script swaps in.
+const visit = async (path = "") => {
+  const page = await (await get(path)).text();
+  return /<main [^>]* data-live>/.test(page) ? (await json(await get(path, { json: true }))).main : page;
+};
 // A redirect's address, followed as the browser would.
 const follow = async (r: Response, opts: Opts = {}) => {
   expect(r.status).toBe(303);
@@ -216,9 +223,10 @@ describe("Connect OpenRouter", () => {
     expect(page).toContain("Connected just now. Ready models need no test. Tasks choose among them.");
     expect(page).toContain("Connected · key in your vault");
     expect(page).toContain('<input type="search" id="pick-q"');
-    // The flash is spent: a refresh lands nowhere and focuses nothing.
+    // The flash is spent: a refresh lands nowhere and focuses nothing. It is
+    // drawn from the credit figure the landing read, its own read to come.
     const again = await (await get("?provider=openrouter")).text();
-    expect(again).toContain('<main class="screen" id="screen" data-view="provider=openrouter">');
+    expect(again).toContain('<main class="screen" id="screen" data-view="provider=openrouter" data-live>');
     expect(again).not.toContain("Connected just now");
   });
 
@@ -248,7 +256,49 @@ describe("Connect OpenRouter", () => {
     expect(page).toContain("<strong>Account:</strong> never bought credits · personal key · key limit $10.00, $10.00 left · key spent $0");
     expect(page).toContain('href="https://openrouter.ai/settings/credits"');
     fetcher = fakeFetch({ currentKey: () => new Response("down", { status: 503 }) });
-    expect(await (await get()).text()).toContain("could not be read just now.");
+    expect(await visit()).toContain("could not be read just now.");
+  });
+
+  it("draws the page at once from the credit figure last read, and reads the account by the page's own request (AKS-179)", async () => {
+    await connect({ currentKey: () => keyReply({ is_free_tier: true }) });
+    // The first visit reads the figure: there is none yet.
+    await get();
+    fetcher = fakeFetch({ currentKey: () => keyReply({ is_free_tier: false }) });
+    const drawn = await (await get()).text();
+    // Nothing is read for the page itself; its rows take the figure last read.
+    expect(fetcher.sent).toEqual([]);
+    expect(drawn).toContain('<main class="screen" id="screen" data-view="provider=openrouter" data-live>');
+    expect(drawn).toContain("<strong>Account:</strong> reading it from OpenRouter now.");
+    expect(rowOf(drawn, "openai/gpt-6-luna")).toContain('data-state="credit"');
+    // Without the script, the page goes on to live=1, which reads first.
+    expect(drawn).toContain('<meta http-equiv="refresh" content="0; url=/chief-of-staff/models/setup/providers?live=1"></noscript>');
+    // The page's own request reads the account once: the card and the rows the figure changes.
+    const live = (await json(await get("", { json: true }))).main;
+    expect(fetcher.sent.map((s) => new URL(s.url).pathname)).toEqual(["/api/v1/key"]);
+    expect(live).toContain("<strong>Account:</strong> has bought credits");
+    expect(rowOf(live, "openai/gpt-6-luna")).toContain('data-state="ready"');
+    const plain = await (await get("?live=1")).text();
+    expect(fetcher.sent).toHaveLength(2);
+    expect(plain).toContain('<main class="screen" id="screen" data-view="provider=openrouter">');
+    expect(plain).toContain("<strong>Account:</strong> has bought credits");
+  });
+
+  it("draws the page at once where the credit figure was never read, and the page's own request reads it (AKS-179)", async () => {
+    await connect({ currentKey: () => keyReply({ is_free_tier: false }) });
+    // The landing's message is shown once, by a page that reads first.
+    await get();
+    await env.DB.prepare("UPDATE provider_connections SET has_credit = NULL WHERE user_id = ?").bind(userId).run();
+    fetcher = fakeFetch({ currentKey: () => keyReply({ is_free_tier: false }) });
+    const drawn = await (await get()).text();
+    expect(fetcher.sent).toEqual([]);
+    expect(drawn).toContain('<main class="screen" id="screen" data-view="provider=openrouter" data-live>');
+    expect(drawn).toContain("<strong>Account:</strong> reading it from OpenRouter now.");
+    expect(rowOf(drawn, "openai/gpt-6-luna")).toContain('data-state="credit"');
+    const live = (await json(await get("", { json: true }))).main;
+    expect(fetcher.sent.map((s) => new URL(s.url).pathname)).toEqual(["/api/v1/key"]);
+    expect(live).toContain("<strong>Account:</strong> has bought credits");
+    expect(rowOf(live, "openai/gpt-6-luna")).toContain('data-state="ready"');
+    expect(await readHasCredit(env.DB, userId, "openrouter")).toBe(true);
   });
 
   it("tests a model in place: one call, a JSON answer with the result under its row, and no redirect", async () => {
@@ -647,12 +697,18 @@ describe("Connect OpenRouter", () => {
     await connect({ currentKey: noCredit });
     const states = (html: string) => Object.fromEntries([...html.matchAll(/<li class="row"[^>]*data-id="([^"]+)"[^>]*data-state="([a-z]+)"/g)].map((m) => [m[1], m[2]]));
     const free = MODELS.data.find((m) => m.id.endsWith(":free"))!.id;
-    const before = await (await get()).text();
+    const before = await visit();
     expect(states(before)["openai/gpt-6-luna"]).toBe("credit");
     expect(states(before)[free]).toBe("ready");
     expect(rowOf(before, "openai/gpt-6-luna")).toContain('<span class="pill warn">Needs credit</span>');
     expect(before).toMatch(/data-credit-act>Add credits<\/a>/);
-    const tasks = async () => (await handleTaskModels(new Request(`${ORIGIN}${TASK_MODELS_PATH}`), { db: env.DB, plugins: await plugins(), userId, viewer: "owner", now: NOW })).text();
+    // A visit to Model for each task, as the browser makes it: the page, then its own live request.
+    const tasksAsked = async (headers: Record<string, string> = {}) =>
+      handleTaskModels(new Request(`${ORIGIN}${TASK_MODELS_PATH}`, { headers }), { db: env.DB, plugins: await plugins(), userId, viewer: "owner", now: NOW });
+    const tasks = async () => {
+      const page = await (await tasksAsked()).text();
+      return page.includes('id="screen" data-live>') ? ((await (await tasksAsked({ accept: "application/json" })).json()) as { main: string }).main : page;
+    };
     const offered = (html: string) => [...html.matchAll(/<li [^>]*data-value="openrouter\|([^"]+)"/g)].map((m) => m[1]);
     expect(offered(await tasks())).not.toContain("openai/gpt-6-luna");
     // The earlier visits kept "no credit" on the connection.
@@ -662,7 +718,7 @@ describe("Connect OpenRouter", () => {
     fetcher = fakeFetch({ currentKey: () => keyReply({ is_free_tier: false, limit: 4, limit_remaining: 4 }) });
     expect(offered(await tasks())).toContain("openai/gpt-6-luna");
     expect(await readHasCredit(env.DB, userId, "openrouter")).toBe(true);
-    const after = await (await get()).text();
+    const after = await visit();
     expect(states(after)["openai/gpt-6-luna"]).toBe("ready");
     expect(Object.values(states(after))).not.toContain("credit");
     expect(after).toMatch(/data-credit-act hidden>Add credits<\/a>/);

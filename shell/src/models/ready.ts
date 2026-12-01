@@ -6,7 +6,7 @@
 // next visit, with no click.
 //
 //   rowState(row, credit) -> RowState              the one rule: the strip, its filters, the dropdowns
-//   readTable(db, plugins, userId, provider) -> Table   every row of the model list, with its state
+//   readTable(db, plugins, userId, provider, readIfNone?) -> Table   every row of the model list, with its state
 //   readReadyModels(db, plugins, userId) -> TableRow[]  the Ready rows at every provider a plug-in serves
 //   readAccountLive(db, plugin, userId) -> AccountInfo | undefined   the account line's live read, its credit kept
 //   recordUse(db, plugins, userId, outcome, now)   what a task's own call showed about its model
@@ -29,7 +29,8 @@
 // the credit figure alone says Needs credit or Ready. The figure is
 // kept on the connection (has_credit) so every reader takes the same one;
 // a key with no figure yet (just connected) is read live once, by whichever
-// reader comes first. A provider whose plug-in cannot read it counts as
+// reader comes first, except a page drawn at once (AKS-179), which counts it
+// as none until its own request reads it. A provider whose plug-in cannot read it counts as
 // having credit; an account that cannot be read counts as having none.
 
 import { readConnection, readHasCredit, saveHasCredit } from "../proxy/connections";
@@ -70,10 +71,13 @@ export interface Table {
 // Has the account credit left, by the account line's figures.
 export const hasCreditLeft = (a: AccountInfo): boolean => !a.freeTier && (a.limitRemainingUsd === undefined || a.limitRemainingUsd > 0);
 
-async function readCredit(db: D1Database, plugin: ProviderPlugin, userId: string): Promise<boolean> {
+// `readIfNone` false: a key with no figure yet counts as having none, the
+// read left to the page's own request (AKS-179), as when it cannot be read.
+async function readCredit(db: D1Database, plugin: ProviderPlugin, userId: string, readIfNone: boolean): Promise<boolean> {
   if (!plugin.connect.readAccount) return true;
   const kept = await readHasCredit(db, userId, plugin.provider);
   if (kept !== undefined) return kept;
+  if (!readIfNone) return false;
   const account = await readAccountLive(db, plugin, userId);
   return account ? hasCreditLeft(account) : false;
 }
@@ -96,10 +100,10 @@ export async function readAccountLive(db: D1Database, plugin: ProviderPlugin, us
 }
 
 // Every row of the model list at `provider`, each with its state. Scoped to the user.
-export async function readTable(db: D1Database, plugins: PluginRegistry, userId: string, provider: Provider): Promise<Table> {
+export async function readTable(db: D1Database, plugins: PluginRegistry, userId: string, provider: Provider, readIfNone = true): Promise<Table> {
   const plugin = plugins[provider];
   if (!plugin) return { rows: [], credit: false };
-  const [{ rows: offers, lines }, latest, credit] = await Promise.all([listOffer(db, plugins, userId, provider), readLatestTests(db, userId, provider), readCredit(db, plugin, userId)]);
+  const [{ rows: offers, lines }, latest, credit] = await Promise.all([listOffer(db, plugins, userId, provider), readLatestTests(db, userId, provider), readCredit(db, plugin, userId, readIfNone)]);
   const rows = offers.map((r): TableRow => {
     const l = latest.get(r.model);
     const current = l && !l.earlierKey ? l : undefined;
@@ -109,8 +113,8 @@ export async function readTable(db: D1Database, plugins: PluginRegistry, userId:
 }
 
 // The table's rows at every provider a plug-in serves, in provider order.
-export async function readAllRows(db: D1Database, plugins: PluginRegistry, userId: string): Promise<TableRow[]> {
-  const tables = await Promise.all(PROVIDERS.filter((p) => plugins[p]).map((p) => readTable(db, plugins, userId, p)));
+export async function readAllRows(db: D1Database, plugins: PluginRegistry, userId: string, readIfNone = true): Promise<TableRow[]> {
+  const tables = await Promise.all(PROVIDERS.filter((p) => plugins[p]).map((p) => readTable(db, plugins, userId, p, readIfNone)));
   return tables.flatMap((t) => t.rows);
 }
 

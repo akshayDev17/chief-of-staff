@@ -26,9 +26,17 @@
 //   under the row, in place: the button reads "Trying…" and is disabled while
 //   the call runs, and the rest of the page is left as it is. It waits while
 //   its row has changes not saved, since it calls the saved models only.
+// - A page drawn from the account's figures last read (main marked
+//   data-live, AKS-179) asks for its <main> again once as it opens, which
+//   reads them live, and swaps it in with the scroll, focus and any Try it
+//   answer kept: at once, or, while the user is changing a row (or a request
+//   or Try it is out), once that is over; a Save or tap's own answer, read
+//   live too, supersedes it. That one request is the page's only read: no
+//   timer.
 // Without the script, the plain selects show, each row has its own Save, and
 // every form posts and redirects back (Try it posts and gets the page back
-// with its result).
+// with its result); an open drawn from the figures last read goes straight
+// on to its `?live=1` address, which reads them live before it renders.
 
 export const PICKER_SCRIPT = String.raw`
 (function () {
@@ -205,11 +213,50 @@ export const PICKER_SCRIPT = String.raw`
     if (focusBtn) btn.focus();
   }
 
+  // ---------- the open's live read ----------
+  // Drawn from the account's figures last read (main marked data-live), the
+  // page asks for its <main> again once, which reads them live, and puts the
+  // answer in place: at once, or, while a row is changed, a list is open, a
+  // request is out or Try it runs, once that is over (settle). A Save or tap
+  // answers with its own live read, which supersedes it.
+  var held = null;
+  function quietNow() { return busy || open || dirtyRows().length || main.querySelector("[data-try][aria-busy]"); }
+  function place(html) {
+    held = null;
+    var y = window.scrollY || 0, a = document.activeElement, id = a && a.id, tried = {};
+    // A Try it's answer already under its row stays there.
+    each(main.querySelectorAll(".try-out"), function (o) { if (o.innerHTML) tried[o.id] = o.innerHTML; });
+    main.innerHTML = html;
+    Object.keys(tried).forEach(function (k) { var o = $(k); if (o && !o.innerHTML) o.innerHTML = tried[k]; });
+    if (window.scrollTo) window.scrollTo(0, y);
+    each(main.querySelectorAll(".task"), hideMain);
+    var back = id && $(id);
+    if (back && back.focus) back.focus({ preventScroll: true });
+  }
+  function settle() { if (held !== null && !quietNow()) place(held); }
+  function readLive() {
+    main.removeAttribute("data-live");
+    fetch(location.pathname + location.search, { headers: { accept: "application/json" }, credentials: "same-origin" })
+      .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
+      .then(function (j) {
+        if (typeof j.main !== "string") throw new Error("no main");
+        if (!quietNow()) { place(j.main); return; }
+        held = j.main;
+        var note = main.querySelector("[data-live-note]");
+        if (note) note.remove();
+      })
+      .catch(function () {
+        var note = main.querySelector("[data-live-note]");
+        if (note) note.innerHTML = "<p>Couldn't check your account just now. The lists show what it allowed when last checked; Save checks again.</p>";
+      });
+  }
+
   // ---------- sending in place ----------
   // The answer's <main> in place, the scroll kept; what it says shows in
   // the bar at the foot of the screen for a few seconds, and in the banner.
   function swap(html) {
     var y = window.scrollY || 0;
+    held = null;
     main.innerHTML = html;
     if (window.scrollTo) window.scrollTo(0, y);
     var b = main.querySelector('[data-part="banner"] [tabindex]'), bar = $("savebar");
@@ -240,7 +287,7 @@ export const PICKER_SCRIPT = String.raw`
         else answered(j.problem || "Couldn't save. Try again.", j.link, j.retry === true);
       })
       .catch(function () { answered("Couldn't reach the app. Try again."); })
-      .then(function () { busy = false; main.removeAttribute("aria-busy"); });
+      .then(function () { busy = false; main.removeAttribute("aria-busy"); settle(); });
     return true;
   }
   // The changed rows, in /change's fields.
@@ -289,6 +336,7 @@ export const PICKER_SCRIPT = String.raw`
         b.disabled = false;
         var row = rowOf(b);
         if (row) mark(row);
+        settle();
       });
   }
 
@@ -350,7 +398,13 @@ export const PICKER_SCRIPT = String.raw`
     submitForm(f);
   });
   window.addEventListener("beforeunload", function (e) { if (dirtyRows().length) { e.preventDefault(); e.returnValue = ""; } });
+  // After the handlers above: a live answer held back goes in once the
+  // click or key that ended the change (Undo, a list closed, a row chosen
+  // back) is done.
+  document.addEventListener("click", settle);
+  document.addEventListener("keydown", settle);
 
   each(main.querySelectorAll(".task"), hideMain);
+  if (main.getAttribute("data-live") !== null) readLive();
 })();
 `;

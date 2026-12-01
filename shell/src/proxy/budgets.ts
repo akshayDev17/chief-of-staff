@@ -3,7 +3,7 @@
 //
 //   readBudget(db, userId, provider) -> Budget | undefined
 //   setBudget(db, userId, provider, usd, how, now)
-//   readSuggestionBasis(db, plugins, userId) -> SuggestionBasis | undefined
+//   readSuggestionBasis(db, plugins, userId, readIfNone?) -> SuggestionBasis | undefined
 //   suggest(basis, applicationsADay) -> Suggestion
 //
 // The budget is required: with none set, no model can be called except a
@@ -130,8 +130,8 @@ export const suggest = (basis: SuggestionBasis, applicationsADay: number): Sugge
 // runs on); else the Ready models each task is proposed, or the free ones
 // the free tap would give it where nothing is proposed. Empty before any
 // model is Ready.
-export async function suggestionCandidates(db: D1Database, plugins: PluginRegistry, userId: string): Promise<{ from: SuggestionBasis["from"]; models: Offered[] }> {
-  const { offered, routes } = await readTaskRoutes(db, plugins, userId);
+export async function suggestionCandidates(db: D1Database, plugins: PluginRegistry, userId: string, readIfNone = true): Promise<{ from: SuggestionBasis["from"]; models: Offered[] }> {
+  const { offered, routes } = await readTaskRoutes(db, plugins, userId, readIfNone);
   const onOpenRouter = (ms: Array<Offered | undefined>): Offered[] =>
     ms.filter((m): m is Offered => m?.provider === "openrouter").filter((m, i, all) => all.findIndex((x) => x.model === m.model) === i);
   const inUse = onOpenRouter(routes.flatMap((r) => [r.current?.main, r.current?.fallback, r.stopped?.fallback]));
@@ -147,8 +147,8 @@ export async function suggestionCandidates(db: D1Database, plugins: PluginRegist
 // ties by name. Undefined when there is no candidate, or none has a price.
 // Prices come from one read of the current price rows; a router's from the
 // user's cap.
-export async function readSuggestionBasis(db: D1Database, plugins: PluginRegistry, userId: string): Promise<SuggestionBasis | undefined> {
-  const { from, models } = await suggestionCandidates(db, plugins, userId);
+export async function readSuggestionBasis(db: D1Database, plugins: PluginRegistry, userId: string, readIfNone = true): Promise<SuggestionBasis | undefined> {
+  const { from, models } = await suggestionCandidates(db, plugins, userId, readIfNone);
   if (!models.length) return undefined;
   const snapshot = await currentSnapshot(db);
   const [rows, catalog, caps] = await Promise.all([

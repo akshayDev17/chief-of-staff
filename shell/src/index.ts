@@ -154,20 +154,21 @@ async function answerAppRequest(request: Request, env: Env): Promise<Response> {
   // The signed-in user's own budgets; a token naming no person is refused.
   if (url.pathname === BUDGETS_PATH && (request.method === "GET" || request.method === "POST")) {
     const now = new Date();
-    const user = await userFromAccess(env.DB, claims, now);
+    // The user and the plug-ins are read together: neither waits on the other.
+    const [user, plugins] = await Promise.all([userFromAccess(env.DB, claims, now), readProviderPlugins(env, env.DB)]);
     if (!user) return accessDenied();
-    return handleBudgets(request, env.DB, user.id, now, { secrets: vaultSecrets(env.DB, env), plugins: await readProviderPlugins(env, env.DB) });
+    return handleBudgets(request, env.DB, user.id, now, { secrets: vaultSecrets(env.DB, env), plugins });
   }
   // Models › Setup › Providers, for the signed-in user. Access lets only
   // the owner in until invitations bring friends (T45), so every viewer
   // is the owner for now.
   if (isProvidersPath(url.pathname)) {
     const now = new Date();
-    const user = await userFromAccess(env.DB, claims, now);
+    const [user, plugins] = await Promise.all([userFromAccess(env.DB, claims, now), readProviderPlugins(env, env.DB)]);
     if (!user) return accessDenied();
     return handleProviders(request, {
       db: env.DB,
-      plugins: await readProviderPlugins(env, env.DB),
+      plugins,
       readPlugins: () => readProviderPlugins(env, env.DB),
       secrets: vaultSecrets(env.DB, env),
       userId: user.id,
@@ -186,17 +187,17 @@ async function answerAppRequest(request: Request, env: Env): Promise<Response> {
   // every viewer is the owner until invitations bring friends (T45).
   if (isTaskModelsPath(url.pathname)) {
     const now = new Date();
-    const user = await userFromAccess(env.DB, claims, now);
+    const [user, plugins] = await Promise.all([userFromAccess(env.DB, claims, now), readProviderPlugins(env, env.DB)]);
     if (!user) return accessDenied();
-    return handleTaskModels(request, { db: env.DB, plugins: await readProviderPlugins(env, env.DB), userId: user.id, viewer: "owner", now });
+    return handleTaskModels(request, { db: env.DB, plugins, userId: user.id, viewer: "owner", now });
   }
   // Models › Usage, for the signed-in user: the month's OpenRouter spend
   // against the budget, per model and per task, from the ledger.
   if (isUsagePath(url.pathname) && request.method === "GET") {
     const now = new Date();
-    const user = await userFromAccess(env.DB, claims, now);
+    const [user, plugins] = await Promise.all([userFromAccess(env.DB, claims, now), readProviderPlugins(env, env.DB)]);
     if (!user) return accessDenied();
-    return handleUsage({ db: env.DB, userId: user.id, now, secrets: vaultSecrets(env.DB, env), plugins: await readProviderPlugins(env, env.DB) });
+    return handleUsage({ db: env.DB, userId: user.id, now, secrets: vaultSecrets(env.DB, env), plugins }, request);
   }
   // Platform Usage, the owner's own tab: the signed-in user's owner-cost
   // meter (T23). Every viewer is the owner until invitations bring

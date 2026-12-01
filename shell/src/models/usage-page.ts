@@ -123,6 +123,9 @@ export interface UsagePageInput {
   // (src/proxy/checks.ts), and the app's count since the current key was made.
   checks: MonthChecks;
   keySpend?: KeySpend;
+  // The page was drawn before the key's figure was read (AKS-179): its
+  // script reads it; without the script, this address, which reads first.
+  liveHref?: string;
 }
 
 // The one next action the page highlights: the first thing missing.
@@ -257,6 +260,7 @@ function gapNote(gap: SpendGap, keySince: string | undefined): string {
 // when there is no key to read (the Connect banner says so).
 function keyNote(input: UsagePageInput): string {
   const { key } = input;
+  if ("reading" in key) return "";
   if ("unread" in key) {
     return input.connected && input.budgetUsd === undefined ? `<div class="gap"><p class="small">The app could not read OpenRouter's figure for your current key just now, so it cannot check its count against it: ${esc(key.unread)}.</p></div>` : "";
   }
@@ -323,9 +327,10 @@ export function renderUsagePage(input: UsagePageInput): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Models · Usage · Chief of staff</title>
 <style>${PAGE_CSS}${CONTROLS_CSS}${BAR_CSS}${MAKER_FILTER_CSS}${CSS}${CHECKS_CSS}${TITLE_ROW_STYLE}</style>
+${input.liveHref ? `<noscript><meta http-equiv="refresh" content="0; url=${esc(input.liveHref)}"></noscript>` : ""}
 </head>
 <body>
-<main class="screen">
+<main class="screen"${input.liveHref ? " data-live" : ""}>
 ${modelsHead("usage")}
 ${connect}
 ${spendCard(input, step)}
@@ -349,7 +354,7 @@ ${table("tasks", input.tasks, input, noCalls)}
 <li>OpenRouter's own record: <a href="${OPENROUTER_ACTIVITY_URL}" target="_blank" rel="noopener noreferrer">its Activity page</a>, filtered by the “Chief of staff” key.</li>
 </ul></details>
 </main>
-<script>${BAR_JS}${FIND_JS}
+<script>${BAR_JS}${FIND_JS}${LIVE_JS}
 </script>
 </body>
 </html>`;
@@ -431,6 +436,38 @@ table.usage .num .u-sub { white-space: nowrap; }
 .pill { white-space: nowrap; }
 `;
 
+// A page drawn before OpenRouter's figure for the key was read (main marked
+// data-live, AKS-179) asks once, as it opens, for the two cards that show
+// that figure, which the answer reads live, and puts them in place of its
+// own. That one request is the open's read; nothing else is sent.
+const LIVE_JS = String.raw`
+(function () {
+  var main = document.querySelector("main[data-live]");
+  if (!main || !window.fetch) return;
+  main.removeAttribute("data-live");
+  function card(id) { var h = document.getElementById(id); return h ? h.closest("section") : null; }
+  function put(old, html, after) {
+    var tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    var fresh = tpl.content.firstElementChild;
+    if (old && fresh) old.replaceWith(fresh);
+    else if (old) old.remove();
+    else if (fresh && after) after.after(fresh);
+  }
+  fetch(location.pathname + location.search, { headers: { accept: "application/json" }, credentials: "same-origin" })
+    .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
+    .then(function (j) {
+      put(card("spend-h"), j.spend);
+      put(card("checks-h"), j.checks, card("spend-h"));
+      if (window.cosBudgetBars) window.cosBudgetBars();
+    })
+    .catch(function () {
+      var src = main.querySelector("[data-key-source]");
+      if (src) src.textContent = "Couldn't reach the app to read OpenRouter's own figure just now, so the bar shows the app's own count this month.";
+    });
+})();
+`;
+
 // The Per model search and Maker filter: shows them, then filters the rows
 // on each keystroke or choice. Every word typed must appear in the row's
 // name, maker or ID, and its maker must be one chosen, if any is. The search's
@@ -489,20 +526,26 @@ export interface UsageDeps {
   fetcher?: typeof fetch;
 }
 
-export async function usagePageInput(deps: UsageDeps): Promise<UsagePageInput> {
+// `liveHref`: the page may be drawn before OpenRouter's figure for the key
+// is read (AKS-179), its script then reading it; without the script, this
+// address, which reads first.
+export async function usagePageInput(deps: UsageDeps, liveHref?: string): Promise<UsagePageInput> {
   const { db, userId, now } = deps;
   const keySince = await connectedAt(db, userId, "openrouter");
-  const [providers, budget, usage, connection, catalog, key, checks, keySpend] = await Promise.all([
+  const [providers, budget, usage, connection, catalog, figure, checks, keySpend] = await Promise.all([
     connectedProviders(db, userId),
     readBudget(db, userId, "openrouter"),
     readMonthUsage(db, userId, now, keySince),
     readConnection(db, userId, "openrouter"),
     readCurrentCatalog(db),
     // Read whatever the budget: without a key in the vault it asks nothing.
-    readKeyFigure(deps.secrets, userId, now, deps.fetcher),
+    liveHref ? undefined : readKeyFigure(deps.secrets, userId, now, deps.fetcher),
     readMonthChecks(db, userId, now),
     keySince ? readKeySpend(db, userId, keySince) : undefined,
   ]);
+  // Drawn first only where there is a key to read.
+  const held = !figure && connection !== undefined;
+  const key: KeyFigure = figure ?? (held ? { reading: true } : await readKeyFigure(deps.secrets, userId, now, deps.fetcher));
   const plugin = deps.plugins.openrouter;
   const own = plugin && { key: plugin.provider, name: plugin.connect.guide.name };
   return {
@@ -517,12 +560,25 @@ export async function usagePageInput(deps: UsageDeps): Promise<UsagePageInput> {
     tasks: nameTasks(usage.byTask),
     checks,
     ...(keySpend ? { keySpend } : {}),
+    ...(held && liveHref ? { liveHref } : {}),
   };
 }
 
-// GET only; scoped to the signed-in user throughout.
-export async function handleUsage(deps: UsageDeps): Promise<Response> {
-  const html = renderUsagePage(await usagePageInput(deps));
+// GET only; scoped to the signed-in user throughout. An open does not wait
+// for OpenRouter's figure for the key (AKS-179): the page is drawn with it
+// being read, and its script asks again with Accept: application/json, which
+// reads it and answers with the two cards that show it, swapped in place.
+// Without the script, the page goes on to `?live=1`, which reads first.
+export async function handleUsage(deps: UsageDeps, request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  if ((request.headers.get("accept") ?? "").includes("application/json")) {
+    const input = await usagePageInput(deps);
+    return new Response(JSON.stringify({ spend: spendCard(input, nextStep(input)), checks: checksCard(input) }), {
+      headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
+    });
+  }
+  const liveHref = url.searchParams.get("live") !== "1" ? `${USAGE_PATH}?${new URLSearchParams([...url.searchParams.entries(), ["live", "1"]])}` : undefined;
+  const html = renderUsagePage(await usagePageInput(deps, liveHref));
   return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
 }
 

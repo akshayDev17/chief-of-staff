@@ -53,6 +53,12 @@ const post = (path: string, fields: Record<string, string> = {}, json = false) =
   handle(new Request(`${BASE}${path}`, { method: "POST", body: new URLSearchParams(fields), headers: { origin: ORIGIN, ...(json ? { accept: "application/json" } : {}) } }));
 const tested = async (model: string) => ((await (await post("/openrouter/test", { model }, true)).json()) as { main: string }).main;
 const get = (path = "", now = NOW) => handle(new Request(`${BASE}${path}`), now);
+// A visit as a browser with the script makes it: the page, then, where it was
+// drawn before the account was read (AKS-179), its own request, whose <main> the script swaps in.
+const visit = async (path = ""): Promise<string> => {
+  const page = await (await get(path)).text();
+  return /<main [^>]* data-live>/.test(page) ? ((await (await handle(new Request(`${BASE}${path}`, { headers: { accept: "application/json" } }))).json()) as { main: string }).main : page;
+};
 const tasks = async (path = "", fields?: Record<string, string>) =>
   handleTaskModels(
     fields ? new Request(`${TASKS_URL}${path}`, { method: "POST", body: new URLSearchParams(fields), headers: { origin: ORIGIN } }) : new Request(`${TASKS_URL}${path}`),
@@ -103,7 +109,7 @@ describe("a $0 OpenRouter account", () => {
   it("connects with no call made, and says the account never bought credits", async () => {
     expect((await connect({ chat: chatAsZeroAccount, currentKey: FREE_TIER_KEY })).status).toBe(303);
     expect(chatModels()).toEqual([]);
-    const html = await (await get()).text();
+    const html = await visit();
     expect(html).toContain("<strong>Account:</strong> never bought credits");
     // The free model carries the Free label; the music model is listed but cannot be tested.
     expect(entry(html, FREE)).toContain('<span class="pill free">Free</span>');

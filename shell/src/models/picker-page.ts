@@ -37,8 +37,11 @@
 // credit, else a link to Providers and models showing that strength's models.
 // The account line's credit figure is read live on every visit
 // (models/ready.ts readAccountLive), so credit added on the provider fills
-// the lists on the next visit, with no click; so is the account's allowed
-// list (models/account-list.ts readAllowedLive), read again before any tap
+// the lists with no click; so is the account's allowed list
+// (models/account-list.ts readAllowedLive). Neither read holds the page up
+// (AKS-179): it is drawn at once from the figures last read, and its script
+// asks for its <main> again, which makes both reads, and swaps in what they
+// changed. The allowed list is read again before any tap
 // writes a choice, so a model the user's settings block is never saved: the
 // refusal names it, says why and links the settings. Accept all saves only
 // the proposals its rows showed. A saved model the settings block (left out
@@ -86,7 +89,7 @@ import { budgetText, money } from "../proxy/budget-bar";
 import { modelsHead, nextAction, SETUP_TABS } from "./setup-tabs";
 import { tryTask, type TryFailure, type TryOutcome } from "./try-task";
 import { readModelNames, readToReady } from "./picker-data";
-import { readAllowedLive } from "./account-list";
+import { anyConnected, readAllowedLive } from "./account-list";
 import { readAccountLive, readBlockedByCalls } from "./ready";
 import { PROVIDERS } from "../prices/types";
 import { PICKER_SCRIPT } from "./picker-script";
@@ -146,6 +149,10 @@ export interface PickerPageInput {
   // Each model's hosts are still being read (prices/host-reads.ts): the
   // strengths, and so the lists, may still change.
   hostsReading?: boolean;
+  // The page was drawn from the account's figures last read, and the open's
+  // live read is still to come (AKS-179): the page's script asks for its
+  // <main> again; without the script, this address, which reads first.
+  liveHref?: string;
   // The models whose latest call the provider refused because of the user's
   // settings there (models/ready.ts readBlockedByCalls), by modelKey.
   blockedByCalls?: ReadonlySet<string>;
@@ -552,6 +559,7 @@ ${tabsLine()}
 <div data-part="banner">${banner}</div>
 <section class="block" aria-labelledby="h-tasks">
 <div class="block-head"><h2 id="h-tasks">Model for each task</h2><p class="sub">${esc(finding(input))}</p>${accept ? `<div class="head-act">${accept}</div>` : ""}</div>
+${input.liveHref ? `<div class="reading tasks-reading" role="status" data-live-note><span class="spin" aria-hidden="true"></span><p>Checking your ${esc(input.providerName(PROVIDERS[0]!))} account. A row it changes updates here.</p></div>` : ""}
 ${input.hostsReading ? `<div class="reading tasks-reading" role="status"><span class="spin" aria-hidden="true"></span><p>Reading each model's hosts on ${esc(input.providerName(PROVIDERS[0]!))}. Strengths and lists may change.</p></div>` : ""}
 ${freeTap(input, free && !pending)}
 <div class="panel">
@@ -586,10 +594,11 @@ export function renderPickerPage(input: PickerPageInput): string {
 <title>Models · Model for each task · Chief of staff</title>
 <link rel="icon" href="data:,">
 <script>document.documentElement.className += " js";</script>
+${input.liveHref ? `<noscript><meta http-equiv="refresh" content="0; url=${esc(input.liveHref)}"></noscript>` : ""}
 <style>${PAGE_STYLE}${CSS}</style>
 </head>
 <body>
-<main class="screen" id="screen">
+<main class="screen" id="screen"${input.liveHref ? " data-live" : ""}>
 ${renderMain(input)}
 </main>
 <script>${PICKER_SCRIPT}</script>
@@ -800,21 +809,17 @@ export async function handleTaskModels(
   type Flash = { said?: string; problem?: string; notSaved?: string; blockedAt?: Provider };
   // The settings page that unblocks a model, beside the words that name it.
   const linkFor = (f: Flash): Link | undefined => (f.blockedAt ? plugins[f.blockedAt]?.connect.guide.accountSettings : undefined);
-  const state = async ({ blockedAt, ...flash }: Flash): Promise<PickerPageInput> => {
-    const { offered, routes } = await readTaskRoutes(db, plugins, userId);
+  const state = async ({ blockedAt, ...flash }: Flash, readIfNone = true): Promise<PickerPageInput> => {
+    // What does not wait on the routes is read beside them.
+    const beside = Promise.all([readModelNames(db), readLinesInForce(db), readHostsWaiting(db), readBlockedByCalls(db, plugins, userId)]);
+    const { offered, routes } = await readTaskRoutes(db, plugins, userId, readIfNone);
     const noToolUse = (m: Ref) => plugins[m.provider]?.connect.noToolUse?.(m.model) !== undefined;
     const freeTerms = offered.filter((m) => m.free && m.state === "ready").map((m) => plugins[m.provider]?.connect.freeModelTerms).find(Boolean);
     const accountSettings = (p: Provider) => plugins[p]?.connect.guide.accountSettings;
     const credits = (p: Provider) => plugins[p]?.connect.guide.credits;
     // Only a strength with fewer than two Ready models links to what makes more Ready.
     const short = TASKS.some((t) => offeredFor(t, offered).length < 2);
-    const [nameOf, toReady, lines, hosts, blockedByCalls] = await Promise.all([
-      readModelNames(db),
-      short ? readToReady(db, plugins, userId) : undefined,
-      readLinesInForce(db),
-      readHostsWaiting(db),
-      readBlockedByCalls(db, plugins, userId),
-    ]);
+    const [[nameOf, lines, hosts, blockedByCalls], toReady] = await Promise.all([beside, short ? readToReady(db, plugins, userId, readIfNone) : undefined]);
     const link = linkFor({ blockedAt });
     return { viewer, offered, routes, providerName, noToolUse, freeTerms, accountSettings, credits, nameOf, toReady, blockedByCalls, ...(lines ? { lines } : {}), ...(hosts ? { hostsReading: true } : {}), ...(link ? { link } : {}), ...flash };
   };
@@ -823,6 +828,11 @@ export async function handleTaskModels(
     return (m) => nameOf(m) ?? m.model;
   };
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" } });
+  // An open's live reads: the credit figure and the allowed lists, together.
+  const readOpenLive = async (): Promise<void> => {
+    const first = PROVIDERS.find((p) => plugins[p]);
+    await Promise.all([first ? readAccountLive(db, plugins[first]!, userId) : undefined, readAllowedLive(db, plugins, userId, now)]);
+  };
   // After an action: in place, the page's <main> with what it said; without
   // the script, a redirect to the page with it in the address.
   const done = async (flash: Flash, query: Record<string, string>, status = 200): Promise<Response> => {
@@ -833,12 +843,23 @@ export async function handleTaskModels(
 
   if (!verb) {
     if (request.method !== "GET") return new Response(null, { status: 405 });
-    // The account line's credit figure and the account's allowed models, each
-    // read live once, before the lists are worked out (the owner, 2026-11-29:
-    // no background job). A list that cannot be read stays as last read.
-    const first = PROVIDERS.find((p) => plugins[p]);
-    await Promise.all([first ? readAccountLive(db, plugins[first]!, userId) : undefined, readAllowedLive(db, plugins, userId, now)]);
-    return new Response(renderPickerPage(await state(flashFrom(url.searchParams, await names(), providerName))), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+    // Each open reads the account line's credit figure and the account's
+    // allowed models live once (the owner, 2026-11-29: no background job; a
+    // list that cannot be read stays as last read), without making the page
+    // wait for them (AKS-179): the page is drawn at once from the figures
+    // last read, and its script asks for its <main> again (as JSON), which
+    // makes the reads, and swaps it in. A provider never read yet counts as
+    // having no figure until then. A page opened without the script goes on
+    // to `?live=1`, which reads before it renders.
+    const asked = wantsJson || url.searchParams.get("live") === "1";
+    const [connected, nameOf] = await Promise.all([asked ? undefined : anyConnected(db, plugins, userId), names()]);
+    const drawnAtOnce = connected === true;
+    if (!drawnAtOnce) await readOpenLive();
+    // The open's own read is the one read: a figure it could not get stays unread.
+    const page = await state(flashFrom(url.searchParams, nameOf, providerName), false);
+    if (wantsJson) return json({ main: renderMain(page) });
+    const liveHref = drawnAtOnce ? `${TASK_MODELS_PATH}?${new URLSearchParams([...url.searchParams.entries(), ["live", "1"]])}` : undefined;
+    return new Response(renderPickerPage({ ...page, ...(liveHref ? { liveHref } : {}) }), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
   }
   if (request.method !== "POST") return new Response(null, { status: 405 });
   // A form posted from another site is refused.

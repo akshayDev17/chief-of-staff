@@ -7,7 +7,7 @@ import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { MAKER_CHIPS_HTML, MAKER_FILTER_HTML, makerKey, nameMakers } from "../src/models/maker-filter";
 import { BOX_ROWS, handleUsage } from "../src/models/usage-page";
-import { PROVIDERS_PATH } from "../src/paths";
+import { PROVIDERS_PATH, USAGE_PATH } from "../src/paths";
 import { CATALOG_VERSION } from "../src/prices/openrouter";
 import { writeSnapshot } from "../src/prices/store";
 import { handleProviders } from "../src/providers/page";
@@ -59,7 +59,10 @@ async function usagePage(n: number, more: Array<{ id: string; name: string }> = 
       costUsd: 0.01 * (i + 1), costSource: "reported", usageSource: "reply", outputUnbounded: false, streamed: false, reasoningTokens: 0, costedConservatively: {},
     });
   }
-  const response = await handleUsage({ db: env.DB, userId, now: NOW, secrets: testSecrets(), plugins: { openrouter: testPlugin() }, fetcher: fakeFetch({ currentKey: () => keyReply({ usage_monthly: 0 }) }) });
+  const response = await handleUsage(
+    { db: env.DB, userId, now: NOW, secrets: testSecrets(), plugins: { openrouter: testPlugin() }, fetcher: fakeFetch({ currentKey: () => keyReply({ usage_monthly: 0 }) }) },
+    new Request(`${ORIGIN}${USAGE_PATH}?live=1`),
+  );
   return response.text();
 }
 

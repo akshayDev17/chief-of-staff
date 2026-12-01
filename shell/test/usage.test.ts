@@ -21,6 +21,8 @@ import { monthSpend, writeLedgerRow, type LedgerRow } from "../src/proxy/ledger"
 import { ENV, generateKey, serveCerts, signToken } from "./access-fixture";
 import { fakeFetch, ISSUED_KEY, keyReply } from "./fake-sources";
 import { perModelBox } from "./maker-dom";
+import { documentOf } from "./mini-dom";
+import { pageScripts, runScript } from "./script-dom";
 import live from "./fixtures/usage-gap-live.json";
 import { seedPrices, TEST_CATALOG, testPlugin, testSecrets, userFor } from "./test-plugin";
 
@@ -54,8 +56,14 @@ async function seedMonth() {
   await call({ userId: other, costUsd: 7 });
 }
 
+// The page as a browser without the script gets it after its redirect
+// (`?live=1`), which reads OpenRouter's figure before it renders; `opened` and
+// `asked` are the two requests a browser with the script makes.
+const usageDeps = (fetcher: ReturnType<typeof fakeFetch>, now = NOW) => ({ db: env.DB, userId, now, secrets: testSecrets(), plugins: { openrouter: testPlugin() }, fetcher });
+const opened = (fetcher: ReturnType<typeof fakeFetch>, query = "") => handleUsage(usageDeps(fetcher), new Request(`${ORIGIN}${USAGE_PATH}${query}`));
+const asked = (fetcher: ReturnType<typeof fakeFetch>) => handleUsage(usageDeps(fetcher), new Request(`${ORIGIN}${USAGE_PATH}`, { headers: { accept: "application/json" } }));
 const page = async (fetcher = fakeFetch({ currentKey: () => keyReply({ usage_monthly: 1.5 }) })) => {
-  const response = await handleUsage({ db: env.DB, userId, now: NOW, secrets: testSecrets(), plugins: { openrouter: testPlugin() }, fetcher });
+  const response = await opened(fetcher, "?live=1");
   return { html: await response.text(), fetcher, response };
 };
 
@@ -282,6 +290,98 @@ describe("Per model's scroll box and search", () => {
   });
 });
 
+// AKS-179: an open is drawn before OpenRouter's figure for the key is read;
+// the page's own request reads it and answers with the two cards that show it.
+describe("an open that does not wait for OpenRouter", () => {
+  const LATER = new Date("2026-11-20T08:15:00Z");
+  const keyFetch = (usd: number) => fakeFetch({ currentKey: () => keyReply({ usage_monthly: usd }) });
+  async function connectedWithBudget() {
+    await writeConnection(env.DB, userId, testPlugin(), { method: "oauth_pkce", key_hash: HASH }, LATER);
+    await testSecrets().put(userId, "openrouter", "key", ISSUED_KEY, LATER);
+    await setBudget(env.DB, userId, "openrouter", 30, "accepted", NOW);
+    await call({ costUsd: 0.35, at: new Date("2026-11-19T10:00:00Z") });
+  }
+
+  it("is drawn at once, with OpenRouter's figure marked as being read and nothing asked of OpenRouter", async () => {
+    await connectedWithBudget();
+    const fetcher = keyFetch(0);
+    const html = await (await opened(fetcher)).text();
+    expect(fetcher.sent).toEqual([]);
+    expect(html).toContain('<main class="screen" data-live>');
+    expect(html).toContain(`<noscript><meta http-equiv="refresh" content="0; url=${USAGE_PATH}?live=1"></noscript>`);
+    expect(html).toContain("key is being read now; until it is in, the bar shows the app's own count this month");
+    expect(html).not.toContain("on an earlier key");
+  });
+
+  it("answers the page's own request with the spend and checks cards, read live", async () => {
+    await connectedWithBudget();
+    const fetcher = keyFetch(0);
+    const response = await asked(fetcher);
+    expect(response.headers.get("content-type")).toContain("application/json");
+    const body = (await response.json()) as { spend: string; checks: string };
+    expect(fetcher.sent.map((s) => s.url)).toEqual(["https://openrouter.ai/api/v1/key"]);
+    expect(body.spend).toContain("OpenRouter shows $0.00 for your current key; all $0.35 was spent this month on an earlier key.");
+    expect(body.spend).not.toContain("is being read now");
+    expect(typeof body.checks).toBe("string");
+  });
+
+  it("puts the live spend card in place of the one drawn, in the browser, with one request", async () => {
+    await connectedWithBudget();
+    const fetcher = keyFetch(0);
+    const html = await (await opened(fetcher)).text();
+    const doc = documentOf(html);
+    const sent: string[] = [];
+    let answer: { spend: string; checks: string } | undefined;
+    runScript(pageScripts(html), doc, `${ORIGIN}${USAGE_PATH}`, sent, {
+      window: { addEventListener: () => {}, fetch: () => {} },
+      fetch: async () => {
+        const response = await asked(fetcher);
+        answer = (await response.clone().json()) as { spend: string; checks: string };
+        return response;
+      },
+    });
+    const spend = () => doc.getElementById("spend-h")!.closest("section")!.textContent;
+    expect(spend()).toContain("is being read now");
+    expect(doc.querySelector("main[data-live]")).toBeNull();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sent).toEqual([`fetch ${USAGE_PATH}`]);
+    expect(doc.querySelectorAll("#spend-h")).toHaveLength(1);
+    expect(spend()).toContain("OpenRouter shows $0.00 for your current key; all $0.35 was spent this month on an earlier key.");
+    expect(spend()).not.toContain("is being read now");
+    expect(doc.querySelectorAll("#checks-h")).toHaveLength(answer!.checks.trim() ? 1 : 0);
+  });
+
+  it("says so in place when the page's own request fails, and sends nothing more", async () => {
+    await connectedWithBudget();
+    const html = await (await opened(keyFetch(0))).text();
+    const doc = documentOf(html);
+    const sent: string[] = [];
+    runScript(pageScripts(html), doc, `${ORIGIN}${USAGE_PATH}`, sent, {
+      window: { addEventListener: () => {}, fetch: () => {} },
+      fetch: async () => new Response("down", { status: 503 }),
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sent).toEqual([`fetch ${USAGE_PATH}`]);
+    expect(doc.querySelector("[data-key-source]")!.textContent).toContain("Couldn't reach the app to read OpenRouter's own figure just now");
+  });
+
+  it("is not drawn at once at `?live=1`, which reads first", async () => {
+    await connectedWithBudget();
+    const fetcher = keyFetch(0);
+    const html = await (await opened(fetcher, "?live=1")).text();
+    expect(fetcher.sent.map((s) => s.url)).toEqual(["https://openrouter.ai/api/v1/key"]);
+    expect(html).not.toContain('<main class="screen" data-live>');
+    expect(html).toContain("OpenRouter shows $0.00 for your current key; all $0.35 was spent this month on an earlier key.");
+  });
+
+  it("asks nothing of OpenRouter, and marks nothing as being read, where no key is connected", async () => {
+    const fetcher = keyFetch(0);
+    const html = await (await opened(fetcher)).text();
+    expect(fetcher.sent).toEqual([]);
+    expect(html).not.toContain('<main class="screen" data-live>');
+  });
+});
+
 describe("when OpenRouter's figure and the app's count differ", () => {
   const LATER = new Date("2026-11-20T08:15:00Z");
   const keyFetch = (usd: number) => fakeFetch({ currentKey: () => keyReply({ usage_monthly: usd }) });
@@ -393,7 +493,7 @@ describe("the owner's live month: no budget, every call on an earlier key", () =
   }
   const livePage = async () => {
     const fetcher = fakeFetch({ currentKey: () => keyReply(live.keyReply) });
-    const response = await handleUsage({ db: env.DB, userId, now: NOW_LIVE, secrets: testSecrets(), plugins: { openrouter: testPlugin() }, fetcher });
+    const response = await handleUsage(usageDeps(fetcher, NOW_LIVE), new Request(`${ORIGIN}${USAGE_PATH}?live=1`));
     return { html: await response.text(), fetcher };
   };
 

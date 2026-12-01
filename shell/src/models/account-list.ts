@@ -12,6 +12,7 @@
 //   readAccountList(db, userId, provider) -> AccountList | undefined
 //   refreshAccountList(db, plugins, userId, provider, now) -> AccountList | { problem }
 //   readAllowedLive(db, plugins, userId, now) -> the provider whose list was not read | undefined
+//   anyConnected(db, plugins, userId) -> boolean   whether an open of the page has a live read to make
 //   saveAccountList(db, userId, provider, ids, now)   what a read returned
 //   deleteAccountList(db, userId, provider)   on Disconnect
 
@@ -59,8 +60,10 @@ export async function refreshAccountList(
 }
 
 // The allowed lists of every provider the user is connected to, read live
-// now: once when Model for each task opens, and once before its Save, Accept
-// all or free tap writes a choice, never on a timer (the owner, 2026-11-29).
+// now: once when Model for each task opens (by the page's own request, the
+// page itself drawn from the lists last read; picker-page.ts), and once
+// before its Save, Accept all or free tap writes a choice, never on a timer
+// (the owner, 2026-11-29).
 // Returns the first provider whose list could not be read, where one could
 // not; that list stays as it was last read.
 export async function readAllowedLive(db: D1Database, plugins: PluginRegistry, userId: string, now: Date): Promise<Provider | undefined> {
@@ -70,6 +73,13 @@ export async function readAllowedLive(db: D1Database, plugins: PluginRegistry, u
   const providers = connected.filter((p): p is Provider => p !== undefined);
   const reads = await Promise.all(providers.map((p) => refreshAccountList(db, plugins, userId, p, now)));
   return providers.find((_, i) => "problem" in reads[i]!);
+}
+
+// Whether the user is connected to any provider: only then has an open of
+// Model for each task a live read to make (AKS-179), by the page's own request.
+export async function anyConnected(db: D1Database, plugins: PluginRegistry, userId: string): Promise<boolean> {
+  const each = await Promise.all(PROVIDERS.filter((p) => plugins[p]).map((p) => readConnection(db, userId, p)));
+  return each.some((c) => c !== undefined);
 }
 
 export async function saveAccountList(db: D1Database, userId: string, provider: Provider, ids: readonly string[], now: Date): Promise<AccountList> {

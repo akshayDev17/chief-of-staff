@@ -32,7 +32,10 @@ let key: TestKey;
 beforeAll(async () => {
   key = await generateKey("kid-budgets");
 });
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 // The signed-in user is the Access token's subject (access-fixture: "test-sub").
 const send = async (path: string, init: RequestInit = {}, claims: Record<string, unknown> = {}): Promise<Response> => {
@@ -206,6 +209,8 @@ describe("Models › Setup › Budgets, before the budget is set", () => {
   });
 
   it("says what the month has spent already, which the budget counts, only once there is some", async () => {
+    // The page counts the month from the clock; the row below is dated NOW.
+    vi.setSystemTime(NOW);
     expect(await page()).not.toContain("Already spent this month");
     // The page counts this month by the real clock, so the row is stamped by it.
     await writeLedgerRow(env.DB, {

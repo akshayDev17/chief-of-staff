@@ -370,8 +370,14 @@ describe("the model for each task", () => {
   it("lists the paid models once credit is added, on the next visit, with no click", async () => {
     await tieredPrices();
     plugin = testPlugin("openrouter", { routers: ["openrouter/auto"], account: NO_CREDIT });
-    const visit = async () =>
-      (await handleTaskModels(new Request(`${ORIGIN}${TASK_MODELS_PATH}`), { db: env.DB, plugins: plugins(), userId, viewer: "owner", now: NOW })).text();
+    // A visit as the browser makes it: the page, then, where it was drawn
+    // from the figures last read (AKS-179), its own live request.
+    const asked = async (headers: Record<string, string> = {}) =>
+      handleTaskModels(new Request(`${ORIGIN}${TASK_MODELS_PATH}`, { headers }), { db: env.DB, plugins: plugins(), userId, viewer: "owner", now: NOW });
+    const visit = async () => {
+      const drawn = await (await asked()).text();
+      return drawn.includes('id="screen" data-live>') ? ((await (await asked({ accept: "application/json" })).json()) as { main: string }).main : drawn;
+    };
     const before = await visit();
     expect(listOf(before, "main", "match")).toEqual([or("test-free:free")]);
     expect(rowOf(before, "score")).toContain("No Middle model is ready yet. Paid ones need credit.");

@@ -1,7 +1,7 @@
 // The tasks the app routes model calls by, and the model each one uses
 // (design-v3 1.5 and decision 6, T18).
 //
-//   readTaskRoutes(db, plugins, userId) -> { offered, routes }   one route per task, in TASKS order
+//   readTaskRoutes(db, plugins, userId, readIfNone?) -> { offered, routes }   one route per task, in TASKS order
 //   routeTask(db, plugins, userId, task) -> Route | undefined
 //   acceptProposals(db, plugins, userId, now, changes?)    the one tap
 //   useFreeModels(db, plugins, userId, now, changes?)      the one tap for free models, where nothing is proposed
@@ -188,8 +188,8 @@ const offeredOf = (r: TableRow): Offered => {
 // Every row of the model list the provider offers the user (nothing blocks
 // it), each as its Providers row shows it, and why each of the others is not
 // offered, from one read of the list (models/ready.ts readAllRows).
-async function readOfferedModels(db: D1Database, plugins: PluginRegistry, userId: string): Promise<{ offered: Offered[]; whyNot: (m: { provider: Provider; model: string }) => NotUsable }> {
-  const rows = await readAllRows(db, plugins, userId);
+async function readOfferedModels(db: D1Database, plugins: PluginRegistry, userId: string, readIfNone = true): Promise<{ offered: Offered[]; whyNot: (m: { provider: Provider; model: string }) => NotUsable }> {
+  const rows = await readAllRows(db, plugins, userId, readIfNone);
   const byKey = new Map(rows.map((r) => [modelKey(r), r]));
   const whyNot = (m: { provider: Provider; model: string }): NotUsable => {
     const r = byKey.get(modelKey(m));
@@ -273,13 +273,13 @@ export async function readTaskRoutes(
   db: D1Database,
   plugins: PluginRegistry,
   userId: string,
+  readIfNone = true,
 ): Promise<{ offered: Offered[]; routes: TaskRoute[]; whyNot: (m: { provider: Provider; model: string }) => NotUsable }> {
-  const { offered, whyNot } = await readOfferedModels(db, plugins, userId);
+  const [{ offered, whyNot }, { results }] = await Promise.all([
+    readOfferedModels(db, plugins, userId, readIfNone),
+    db.prepare(`SELECT ${CHOICE_COLUMNS} FROM task_routes WHERE user_id = ?`).bind(userId).all<ChoiceRecord>(),
+  ]);
   const byKey = new Map(offered.map((m) => [modelKey(m), m]));
-  const { results } = await db
-    .prepare(`SELECT ${CHOICE_COLUMNS} FROM task_routes WHERE user_id = ?`)
-    .bind(userId)
-    .all<ChoiceRecord>();
   const saved = new Map(results.map((r) => [r.task, r]));
   // Every saved model that is not offered now, main or fallback, and why.
   const why = new Map(

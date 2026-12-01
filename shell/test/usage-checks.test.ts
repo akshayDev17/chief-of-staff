@@ -6,6 +6,7 @@ import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { attentionText, exactUsd, renderChecksCard, type ChecksCardInput } from "../src/models/usage-checks";
 import { handleUsage } from "../src/models/usage-page";
+import { USAGE_PATH } from "../src/paths";
 import { checkDueCalls, type MonthChecks } from "../src/proxy/checks";
 import { writeConnection } from "../src/proxy/connections";
 import { writeLedgerRow, type LedgerRow } from "../src/proxy/ledger";
@@ -162,7 +163,10 @@ describe("on the page", () => {
     openrouter.records["gen-a"] = { promptTokens: 1000, completionTokens: 100, cachedTokens: 0, reasoningTokens: 0, costUsd: 0.5 };
     openrouter.records["gen-b"] = { promptTokens: 1000, completionTokens: 100, cachedTokens: 0, reasoningTokens: 0, costUsd: 0.26 };
     expect((await checkDueCalls(env.DB, async () => ({ openrouter }), LATER)).states).toEqual({ agrees: 1, corrected: 1 });
-    const response = await handleUsage({ db: env.DB, userId, now: LATER, secrets: testSecrets(), plugins: { openrouter }, fetcher: fakeFetch({ currentKey: () => keyReply({ usage: 0.76, usage_monthly: 0.76 }) }) });
+    const response = await handleUsage(
+      { db: env.DB, userId, now: LATER, secrets: testSecrets(), plugins: { openrouter }, fetcher: fakeFetch({ currentKey: () => keyReply({ usage: 0.76, usage_monthly: 0.76 }) }) },
+      new Request(`https://cos.example.com${USAGE_PATH}?live=1`),
+    );
     const html = await response.text();
     const checks = text(html.slice(html.indexOf('aria-labelledby="checks-h"'), html.indexOf('aria-labelledby="by-models-h"')));
     // OpenRouter billed more for gen-b: the app now counts its cost.

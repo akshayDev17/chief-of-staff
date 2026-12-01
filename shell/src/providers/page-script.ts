@@ -19,6 +19,10 @@
 //   release, or a Refresh that left them to the background read), it reads
 //   itself again every POLL_MS, in turn with those requests and with the
 //   provider card kept, and redraws in place when they land. No other timer.
+// - A page drawn from the credit figure last read (main is marked
+//   data-live, AKS-179) asks for its <main> once as it opens, before any
+//   other request: that answer carries the account line read live, and the
+//   parts it changed are swapped in. That one request is the open's read.
 // - Back from the provider's consent page (main is marked data-land), the
 //   search field takes focus once.
 // - An address with strength=<Smallest|Middle|Strongest> (and show=<ready|
@@ -27,7 +31,9 @@
 //   the count line names it, and its Show all shows every model again.
 // Focus, the table's scroll position, typed cap values and the open details
 // survive every swap. Without the script, every form posts and redirects
-// back (page.ts), and every link is a plain address.
+// back (page.ts), every link is a plain address, and an open drawn from the
+// figure last read goes straight on to its `live=1` address, which reads
+// the account before it renders.
 
 import { MAKER_FILTER_JS } from "../models/maker-filter";
 import { ICON } from "./models-table";
@@ -363,6 +369,13 @@ export const PAGE_SCRIPT = String.raw`
   var makers = makerFilter({ scope: main, rows: rows, changed: apply });
   remember();
   apply();
+  // Drawn from the credit figure last read (data-live): the open's live
+  // read, the page's <main> asked for once, first in line.
+  if (main.getAttribute("data-live") !== null) {
+    main.removeAttribute("data-live");
+    S.queue.push({ url: location.pathname + "?" + S.view, init: { method: "GET" } });
+    next();
+  }
   poll();
   // Back from the consent page: the search field, once, with the section in view.
   if (main.hasAttribute("data-land")) {
