@@ -77,7 +77,7 @@ async function probe(appKey: string, path: string, fetcher: typeof fetch, label 
   }
   if (response.ok) return { row: { call, status: String(response.status), code: "", message: "OK (body not shown)" }, body };
   const refusal = readRefusal(response.status, body);
-  return { row: { call, status: String(response.status), code: refusal.code ?? "", message: refusal.message.slice(0, 300) }, body: undefined };
+  return { row: { call, status: String(response.status), code: refusal.code ?? "", message: refusal.message.slice(0, 300) }, body };
 }
 
 const skipped = (call: string, why: string): Row => ({ call, status: "skipped", code: "", message: why });
@@ -123,7 +123,7 @@ const shown = (v: unknown): string => (typeof v === "string" && v ? v : v === nu
 // Maharashtra's own NodeMaven code from PaginatedRegionList { results: [{ code, name }] }.
 function maharashtraCode(body: unknown): string | undefined {
   const results = field(body, "results");
-  const row = Array.isArray(results) ? results.find((r) => field(r, "name") === "Maharashtra") : undefined;
+  const row = Array.isArray(results) ? results.find((r) => String(field(r, "name")).toLowerCase() === "maharashtra") : undefined;
   const code = field(row, "code");
   return typeof code === "string" && code ? code : undefined;
 }
@@ -162,14 +162,22 @@ async function writeProbe(link: Link, fetcher: typeof fetch): Promise<{ rows: Ro
   try {
     const regions = await probe(key, `/locations/regions/?${new URLSearchParams({ country__code: "in", connection_type: "residential", limit: "1000", offset: "0" })}`, fetcher, "/locations/regions/ (India, for Maharashtra's code)");
     rows.push(regions.row);
-    const region = maharashtraCode(regions.body) ?? "maharashtra";
+    const listed = maharashtraCode(regions.body);
+    const region = listed ?? "maharashtra";
+    // Not a secret: shown so the region value sent can be checked against the list.
+    regions.row.message += listed ? `; Maharashtra's code in the list: ${listed}` : "; Maharashtra not found in the list, sent the fallback maharashtra";
     const request = {
       credentials: { username: credentials.proxy_username, password: credentials.proxy_password },
       config: { proxy_type: "residential", protocol: "http", session_mode: "sticky", ttl_seconds: 600, targeting: { country: "in", region } },
       timeout_seconds: 30,
     };
-    const check = await probe(key, "/proxy-checks/location", fetcher, "/proxy-checks/location (its credentials, India, Maharashtra, sticky)", "POST", request, 45_000);
-    if (check.row.status.startsWith("2")) {
+    const check = await probe(key, "/proxy-checks/location", fetcher, `/proxy-checks/location (its credentials, country in, region ${region}, http, sticky, ttl 600, timeout 30)`, "POST", request, 45_000);
+    if (!check.row.status.startsWith("2")) {
+      // ValidationErrorResponse { error: { code, message, details: [{ field, issue }] } }: each field and its reason.
+      const details = field(field(check.body, "error"), "details");
+      const issues = Array.isArray(details) ? details.map((d) => `${shown(field(d, "field"))}: ${shown(field(d, "issue"))}`) : [];
+      if (issues.length) check.row.message = `${check.row.message}. Details: ${issues.join("; ")}`.slice(0, 1000);
+    } else {
       const b = check.body;
       const mismatched = field(b, "mismatched");
       const levels = Array.isArray(mismatched) ? mismatched.map((m) => shown(field(m, "level"))).join(", ") : "";
