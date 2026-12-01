@@ -424,14 +424,17 @@ describe("Disconnect and Connect a different NodeMaven account", () => {
     expect(nm.calls.filter((c) => c.method === "GET" && c.path === "/account/").length).toBeGreaterThan(0);
   });
 
-  it("keeps the connection and the key when NodeMaven refuses the revoke (403) for a key it still accepts, with a link to delete it there", async () => {
+  it("keeps the connection and the key when NodeMaven refuses the revoke (403) for a key it still accepts, saying only that", async () => {
     await connectAndChoose();
     nm.state.fail.revoke = { status: 403, body: { error: { code: "forbidden", message: "Forbidden", retryable: false } } };
     const refused = await post("disconnect");
     expect(refused.status).toBe(400);
     const card = await main(refused);
-    expect(text(card.main)).toContain("NodeMaven refused to revoke the app's key, so it is still connected. Delete the key named chief-of-staff in NodeMaven's dashboard.");
-    expect(card.main).toContain('href="https://dashboard.nodemaven.com/"');
+    const banner = card.main.match(/<div class="banner warn" role="alert">[\s\S]*?<\/div>/)?.[0] ?? "";
+    expect(text(banner)).toContain("NodeMaven refused to revoke the app's key, so it is still connected.");
+    expect(text(banner)).not.toContain("Delete the key");
+    expect(banner).not.toContain("Open NodeMaven");
+    expect(banner).toContain("403: Forbidden");
     expect(await readLink(env.DB, vault())).toBeDefined();
     expect((await env.DB.prepare("SELECT COUNT(*) AS n FROM vault_items").first<{ n: number }>())?.n).toBeGreaterThan(0);
   });

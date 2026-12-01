@@ -23,7 +23,7 @@
 // twice at once.
 
 import { AppNotConfigured } from "../app-config";
-import { createSubUser, readAccountStatus, type AccountStatus, type NodeMavenRefusal } from "./api";
+import { createSubUser, readAccountStatus, SUB_USER_PREFIX, type AccountStatus, type NodeMavenRefusal } from "./api";
 import { ALNUM, GATEWAY_HOST, GATEWAY_HTTP_PORT, LOWER_ALNUM, newSessionId, randomText, sessionUsername, ttlText } from "./session";
 import { readLink, readSubUser, saveSubUser, type Link, type OwnerVault, type SubUser } from "./store";
 import type { IndianState } from "./api";
@@ -106,10 +106,12 @@ export interface Session {
 }
 
 // A new sub-user's name and password: 9 to 100 letters, digits or
-// underscores (POST /sub-users/). The name is random, not the user's id or
-// address, so it says nothing about the user, and a second account the
-// owner connects later can never already hold it.
-const newSubUserCredentials = () => ({ username: `cos_${randomText(LOWER_ALNUM, 24)}`, password: randomText(ALNUM, 40) });
+// underscores (POST /sub-users/). The name is the deployment's own prefix
+// (api.ts SUB_USER_PREFIX: "cos_", or the sandbox's "cos_sbx_") and then
+// random, not the user's id or address, so it says nothing about the user,
+// a second account the owner connects later can never already hold it, and
+// the owner can tell the real app's sub-users from the sandbox's.
+const newSubUserCredentials = () => ({ username: `${SUB_USER_PREFIX}${randomText(LOWER_ALNUM, 24)}`, password: randomText(ALNUM, 40) });
 
 async function ensureSubUser(deps: GateDeps, link: Link, userId: string, now: Date): Promise<{ sub: SubUser } | { stop: Stop }> {
   const existing = await readSubUser(deps.db, deps.vault, link, userId);

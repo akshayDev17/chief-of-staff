@@ -17,6 +17,25 @@ without sign-in), and https://docs.nodemaven.com/proxy-api/, both read
 the tests' stand-in NodeMaven (`test/fake-nodemaven.ts`) holds every request
 to it and answers with its schemas. No test or check calls NodeMaven.
 
+## Each deployment's own names (`api.ts`)
+
+The real app and the sandbox may be connected to the same NodeMaven
+account, so each names its key and its sub-users as its own, and the owner
+can tell them apart in NodeMaven's dashboard:
+
+| | Real app | Sandbox |
+| --- | --- | --- |
+| The app's key (`APP_KEY_NAME`) | `chief-of-staff` | `chief-of-staff-sandbox` |
+| Each sub-user's name (`SUB_USER_PREFIX`, then 24 random characters) | `cos_…` | `cos_sbx_…` |
+
+Both are written into the Worker when it is built, as
+`define.COS_NODEMAVEN_KEY_NAME` and `define.COS_NODEMAVEN_SUBUSER_PREFIX`
+in `shell/wrangler.jsonc` and `shell/wrangler.sandbox.jsonc`. The sandbox's
+config is refused when either is missing or the real app's
+(`src/release/sandbox-config.ts`). Below, "the app's key" is the
+deployment's own key, under its own name. Each deployment revokes only the
+key it minted, by the id it keeps, and forgets only its own records.
+
 ## Connect NodeMaven (`connect.ts`, `page.ts`)
 
 `/chief-of-staff/admin/nodemaven`, owner only.
@@ -27,7 +46,8 @@ to it and answers with its schemas. No test or check calls NodeMaven.
    details collapsed with their "checked on" date and NodeMaven's pages.
 2. The owner pastes their NodeMaven API key and taps **Connect NodeMaven**.
    The app uses it for one call, `POST /api-keys` with
-   `{ name: "chief-of-staff", expires_at: null }`, which mints the app's own
+   `{ name: APP_KEY_NAME, expires_at: null }` (`"chief-of-staff"`, the
+   sandbox's `"chief-of-staff-sandbox"`), which mints the app's own
    key (`201 { id, secret, ... }`), and drops the owner's key. It is never
    stored, logged, echoed back or put in a problem. The vault must open
    before the call, and a key that cannot be kept is revoked again, so no
@@ -53,8 +73,8 @@ connection and says so, so the key is never left valid at NodeMaven while the
 card says Disconnected. A 403 may mean the key is dead or that it may not
 revoke itself, so the app reads `GET /account/` once with that key: refused
 again (401 or 403), the key is dead and is forgotten too; answered, the key
-is live, so the card says NodeMaven refused the revoke and links to NodeMaven
-to delete the key named `chief-of-staff` there. Disconnect forgets the
+is live, so the connection stays and the card says only that NodeMaven
+refused to revoke the app's key, so it is still connected. Disconnect forgets the
 sub-user records only; nothing is deleted at NodeMaven for them. **Connect a
 different NodeMaven account** is Disconnect followed by Connect: in v1
 everything tied to the old account is lost, its sub-users and their usage
@@ -84,7 +104,8 @@ There is no fallback to Cloudflare's own addresses.
 `openSession(deps, userId, ttlSeconds, now)` is what a sitting or an
 application calls as its browser is about to start (T27, T29). It reads the
 condition, makes the user's own sub-user on the connected account when they
-have none (`POST /sub-users/`, a random `cos_` name and password of NodeMaven's
+have none (`POST /sub-users/`, a random name after the deployment's prefix,
+`cos_` or the sandbox's `cos_sbx_`, and a random password, of NodeMaven's
 9 to 100 letters, digits or underscores, kept in the owner's vault), and
 builds a new session:
 

@@ -20,8 +20,16 @@
   // Every path the sandbox serves sits under this prefix (src/paths.ts), so
   // the real app's route and Access application never match it. Every page
   // it serves carries the "Sandbox" banner and a "Sandbox · " title prefix
-  // (src/deployment-mark.ts), so it is never mistaken for the real app.
-  "define": { "COS_BASE_PATH": "\"/sandbox/chief-of-staff\"", "COS_DEPLOYMENT_LABEL": "\"Sandbox\"" },
+  // (src/deployment-mark.ts), so it is never mistaken for the real app. Its
+  // NodeMaven key and sub-users are named as its own (src/nodemaven/api.ts),
+  // so on an account the real app shares they are never taken for the real
+  // app's.
+  "define": {
+    "COS_BASE_PATH": "\"/sandbox/chief-of-staff\"",
+    "COS_DEPLOYMENT_LABEL": "\"Sandbox\"",
+    "COS_NODEMAVEN_KEY_NAME": "\"chief-of-staff-sandbox\"",
+    "COS_NODEMAVEN_SUBUSER_PREFIX": "\"cos_sbx_\""
+  },
   "routes": [{ "pattern": "akshayprabhakant.com/sandbox/chief-of-staff*", "zone_name": "akshayprabhakant.com" }],
   // Its own D1 database, created by the portfolio-app tool, which writes its
   // id here (README "The sandbox"). The sandbox pipeline refuses to run with

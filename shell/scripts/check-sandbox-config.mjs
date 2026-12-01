@@ -3,14 +3,16 @@
 // scripts/sandbox-config.mjs for real on copies of the repository's own
 // wrangler.jsonc and wrangler.sandbox.jsonc, and checks that it refuses while
 // the sandbox's database id is the placeholder, writes the real app's config
-// with the sandbox's own Worker, path, page label, route, database and
-// container once it is not, and refuses a resource the real app adds that
-// the sandbox does not replace, any of the real app's own names, a sandbox
-// with no page label, a sandbox that would run other classes, a route that
-// could match a path outside the sandbox's own, a class that would start
-// any container but the sandbox's own, and a sandbox file that restates a
-// key it takes as it is, such as `durable_objects`
-// bound to the real app's objects. It also runs scripts/container-applications.mjs with a
+// with the sandbox's own Worker, path, page label, NodeMaven names, route,
+// database and container once it is not, and refuses a resource the real
+// app adds that the sandbox does not replace, any of the real app's own
+// names, a sandbox with no page label, a sandbox whose NodeMaven key name or
+// sub-user prefix is missing or the real app's, a sandbox that would run
+// other classes, a route that could match a path outside the sandbox's own,
+// a class that would start any container but the sandbox's own, and a
+// sandbox file that restates a key it takes as it is, such as
+// `durable_objects` bound to the real app's objects. It also runs
+// scripts/container-applications.mjs with a
 // stand-in `npx`: on the real app's config it names this app's and the
 // sandbox's applications and no other, and on the sandbox's config it prints
 // nothing and reads nothing. These check the scripts' rules only: that the
@@ -64,7 +66,13 @@ try {
   const config = JSON.parse(readFileSync(out, "utf8"));
   const expect = (what, got, want) => JSON.stringify(got) === JSON.stringify(want) || fail(`${what} is ${JSON.stringify(got)}, not ${JSON.stringify(want)}`);
   expect("name", config.name, "chief-of-staff-shell-sandbox");
-  expect("define", config.define, { COS_BASE_PATH: '"/sandbox/chief-of-staff"', COS_DEPLOYMENT_LABEL: '"Sandbox"' });
+  expect("define", config.define, {
+    COS_BASE_PATH: '"/sandbox/chief-of-staff"',
+    COS_DEPLOYMENT_LABEL: '"Sandbox"',
+    COS_NODEMAVEN_KEY_NAME: '"chief-of-staff-sandbox"',
+    COS_NODEMAVEN_SUBUSER_PREFIX: '"cos_sbx_"',
+  });
+  expect("the real app's NodeMaven names", [base.define.COS_NODEMAVEN_KEY_NAME, base.define.COS_NODEMAVEN_SUBUSER_PREFIX], ['"chief-of-staff"', '"cos_"']);
   expect("routes", config.routes.map((r) => r.pattern), ["akshayprabhakant.com/sandbox/chief-of-staff*"]);
   expect("database", config.d1_databases.map((d) => d.database_name), ["chief-of-staff-sandbox"]);
   expect("containers", config.containers.map((c) => c.name), ["sandbox-agent"]);
@@ -99,6 +107,15 @@ try {
   for (const label of ['""', '"  "', "Sandbox", "undefined"]) {
     refused(`a sandbox label of ${label}`, run(base, { ...created, define: { ...created.define, COS_DEPLOYMENT_LABEL: label } }), "gives no COS_DEPLOYMENT_LABEL");
   }
+  // The sandbox's NodeMaven key and sub-users are named as its own
+  // (src/nodemaven/api.ts), never as the real app's.
+  const defining = (constant, value) => run(base, { ...created, define: { ...created.define, [constant]: value } });
+  for (const name of ['""', "undefined", "chief-of-staff-sandbox"]) {
+    refused(`a sandbox key name of ${name}`, defining("COS_NODEMAVEN_KEY_NAME", name), "gives no COS_NODEMAVEN_KEY_NAME");
+  }
+  refused("the real app's key name", defining("COS_NODEMAVEN_KEY_NAME", '"chief-of-staff"'), "COS_NODEMAVEN_KEY_NAME is chief-of-staff, the real app's own");
+  refused("no sub-user prefix", defining("COS_NODEMAVEN_SUBUSER_PREFIX", '""'), "gives no COS_NODEMAVEN_SUBUSER_PREFIX");
+  refused("the real app's sub-user prefix", defining("COS_NODEMAVEN_SUBUSER_PREFIX", '"cos_"'), "COS_NODEMAVEN_SUBUSER_PREFIX is cos_, the real app's own");
   refused("a binding only the sandbox has", run(base, { ...created, kv_namespaces: [{ binding: "KV", id: "x" }] }), 'sets "kv_namespaces", which wrangler.jsonc does not have');
   // The sandbox file restates nothing it takes as it is: its own
   // `durable_objects` could bind the real app's objects.

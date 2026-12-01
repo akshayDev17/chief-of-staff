@@ -7,14 +7,15 @@
 //   disconnectNodeMaven(deps)                            revoke the app's key at NodeMaven, then forget it
 //
 // Connect takes the owner's NodeMaven API key and uses it for exactly one
-// call, minting the app's own key (POST /api-keys, named "chief-of-staff");
+// call, minting the app's own key (POST /api-keys, named the deployment's
+// own api.ts APP_KEY_NAME: "chief-of-staff", the sandbox's "chief-of-staff-sandbox");
 // the owner's key is then dropped: never stored, logged, echoed back or put
 // in a problem. Only the app's key goes into the owner's vault, and the state
 // once chosen (store.ts). Connecting while connected is refused: the card's
 // "Connect a different NodeMaven account" disconnects first.
 
 import { AppNotConfigured } from "../app-config";
-import { APP_KEY_NAME, mintAppKey, readAccountStatus, readIndianStates, revokeAppKey, type IndianState } from "./api";
+import { mintAppKey, readAccountStatus, readIndianStates, revokeAppKey, type IndianState } from "./api";
 import { checkVaultOpens, clearLink, readConnectionOwner, readLink, saveAppKey, saveState, type OwnerVault } from "./store";
 
 export interface ConnectDeps {
@@ -113,7 +114,7 @@ export function disconnectNodeMaven(deps: ConnectDeps): Promise<Outcome> {
         alreadyGone = status === 401 || status === 404 || deadKey;
         if (!alreadyGone) {
           const details = status ? { details: `${status}: ${message}` } : {};
-          if (status === 403) return { problem: `NodeMaven refused to revoke the app's key, so it is still connected. Delete the key named ${APP_KEY_NAME} in NodeMaven's dashboard.`, ...details, openNodeMaven: true };
+          if (status === 403) return { problem: "NodeMaven refused to revoke the app's key, so it is still connected.", ...details };
           return { problem: status === 0 ? "NodeMaven didn't answer, so the app's key is still connected. Try again." : "NodeMaven didn't revoke the app's key, so it is still connected. Try again.", ...details };
         }
       }
