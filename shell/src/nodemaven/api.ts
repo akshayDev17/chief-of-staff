@@ -9,6 +9,8 @@
 //
 //   mintAppKey(ownerKey) -> { id, secret }        POST   /api-keys   named APP_KEY_NAME
 //   revokeAppKey(appKey, id) -> void              DELETE /api-keys/{id}
+//   readApiKeys(appKey) -> ApiKeyRow[]            GET    /api-keys
+//   revokeEveryKey(key) -> number | undefined     POST   /api-keys/revoke-all
 //   readIndianStates(appKey) -> State[]           GET    /locations/regions/?country__code=in
 //   readAccountStatus(appKey) -> AccountStatus    GET    /account/
 //   createSubUser(appKey, credentials) -> id      POST   /sub-users/
@@ -124,6 +126,58 @@ export async function revokeAppKey(appKey: string, id: string, fetcher: typeof f
   const r = await send(fetcher, appKey, "DELETE", `/api-keys/${encodeURIComponent(id)}`);
   if (isRefusal(r)) return refused(r);
   return r.status === 204 || r.status === 200 ? { ok: true, value: undefined } : refused(readRefusal(r.status, r.body));
+}
+
+// One sub-key on the account, as GET /api-keys lists it. Never its secret:
+// NodeMaven's list does not carry one.
+export interface ApiKeyRow {
+  id: string;
+  name: string;
+  createdAt: string;
+  // null: the key never expires.
+  expiresAt: string | null;
+  // NodeMaven's `enabled`; false is read as revoked (see readApiKeys).
+  enabled: boolean;
+}
+
+// Every sub-key on the account (AKS-182): NodeMaven's dashboard lists only
+// the main key, so this is the owner's one view of the extra keys.
+// Documented (docs.nodemaven.com/proxy-api/api-keys and the OpenAPI
+// reference, read 2026-12-01): GET /api-keys, no query parameters and no
+// paging, answers 200 ApiKeyListResponse { results: ApiKeyResponse[] }, an
+// ApiKeyResponse { id (<= 36), name, enabled, expires_at (date-time,
+// nullable), created_at } with `name` and `created_at` required. Revoking is
+// documented as a soft delete that marks the record revoked, but no field is
+// named for that; `enabled` is the only candidate, so a key NodeMaven lists
+// with `enabled: false` is shown as revoked, and one without `enabled` as on.
+export async function readApiKeys(appKey: string, fetcher: typeof fetch = fetch): Promise<Answer<ApiKeyRow[]>> {
+  const r = await send(fetcher, appKey, "GET", "/api-keys");
+  if (isRefusal(r)) return refused(r);
+  if (r.status !== 200) return refused(readRefusal(r.status, r.body));
+  const results = record(r.body)?.results;
+  if (!Array.isArray(results)) return refused({ status: r.status, message: "NodeMaven's answer had no list of keys" });
+  const rows = results.flatMap((row): ApiKeyRow[] => {
+    const o = record(row);
+    if (!o || typeof o.name !== "string" || typeof o.created_at !== "string") return [];
+    return [{ id: typeof o.id === "string" ? o.id : "", name: o.name, createdAt: o.created_at, expiresAt: typeof o.expires_at === "string" ? o.expires_at : null, enabled: o.enabled !== false }];
+  });
+  return { ok: true, value: rows.sort((a, b) => a.createdAt.localeCompare(b.createdAt)) };
+}
+
+// Revokes every sub-key on the account at once, the calling key's own
+// included when it is one (AKS-182, the emergency button). Documented:
+// POST /api-keys/revoke-all, no body, answers 200 ApiKeyRevokeAllResponse
+// { revoked (integer, required) }, "a soft delete"; NodeMaven's page warns
+// that every integration using a sub-key "stops working immediately". No
+// error status is documented for it, nor whether a sub-key may call it; the
+// card treats 401 and 403 as NodeMaven refusing that key. The count is
+// answered when NodeMaven gives one; a 200 without it is still done.
+export async function revokeEveryKey(key: string, fetcher: typeof fetch = fetch): Promise<Answer<number | undefined>> {
+  const r = await send(fetcher, key, "POST", "/api-keys/revoke-all");
+  if (isRefusal(r)) return refused(r);
+  if (r.status !== 200 && r.status !== 204) return refused(readRefusal(r.status, r.body));
+  const revoked = record(r.body)?.revoked;
+  return { ok: true, value: typeof revoked === "number" && Number.isFinite(revoked) ? revoked : undefined };
 }
 
 export interface IndianState {

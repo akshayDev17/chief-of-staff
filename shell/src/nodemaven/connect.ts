@@ -5,6 +5,7 @@
 //   connectNodeMaven(deps, ownerUserId, ownerKey, now)   the owner's key, used once to mint the app's own
 //   chooseState(deps, code, now)                         the state every session goes to
 //   disconnectNodeMaven(deps)                            revoke the app's key at NodeMaven, then forget it
+//   revokeEveryExtraKey(deps, ownerKey?)                 revoke every sub-key on the account, the app's too, then forget it
 //
 // Connect takes the owner's NodeMaven API key and uses it for exactly one
 // call, minting the app's own key (POST /api-keys, named the deployment's
@@ -15,7 +16,7 @@
 // "Connect a different NodeMaven account" disconnects first.
 
 import { AppNotConfigured } from "../app-config";
-import { mintAppKey, readAccountStatus, readIndianStates, revokeAppKey, type IndianState } from "./api";
+import { mintAppKey, readAccountStatus, readIndianStates, revokeAppKey, revokeEveryKey, type IndianState } from "./api";
 import { checkVaultOpens, clearLink, readConnectionOwner, readLink, saveAppKey, saveState, type OwnerVault } from "./store";
 
 export interface ConnectDeps {
@@ -25,9 +26,11 @@ export interface ConnectDeps {
 }
 
 // `alreadyGone`: Disconnect found the key unknown to NodeMaven, so there was
-// nothing left to revoke. `openNodeMaven`: the problem is one the owner
-// settles in NodeMaven's dashboard.
-export type Outcome = { ok: true; state?: IndianState; alreadyGone?: boolean } | { problem: string; details?: string; openNodeMaven?: true };
+// nothing left to revoke. `revoked`: how many keys "Revoke every extra key"
+// revoked, when NodeMaven said. `openNodeMaven`: the problem is one the owner
+// settles in NodeMaven's dashboard. `askOwnerKey`: NodeMaven refused the
+// app's key for it, so the card asks for the owner's main key.
+export type Outcome = { ok: true; state?: IndianState; alreadyGone?: boolean; revoked?: number } | { problem: string; details?: string; openNodeMaven?: true; askOwnerKey?: true };
 
 export const NOT_CONFIGURED = "The app's vault key is not set, so nothing can be kept in your vault yet.";
 const COPY_AGAIN = "Copy it again from Profile, then API key, in NodeMaven's dashboard.";
@@ -42,12 +45,19 @@ async function inVault<T extends Outcome>(work: () => Promise<T>): Promise<T | {
   }
 }
 
+// What is wrong with a pasted main key before it goes to NodeMaven, if anything.
+function ownerKeyProblem(key: string): string | undefined {
+  if (!key) return `Paste your NodeMaven API key. ${COPY_AGAIN}`;
+  if (key.length > 500 || /\s/.test(key)) return `That isn't a NodeMaven API key. ${COPY_AGAIN}`;
+  return undefined;
+}
+
 export function connectNodeMaven(deps: ConnectDeps, ownerUserId: string, ownerKey: string, now: Date): Promise<Outcome> {
   return inVault(async (): Promise<Outcome> => {
     if (await readLink(deps.db, deps.vault)) return { problem: "NodeMaven is already connected. Disconnect it first." };
     const key = ownerKey.trim();
-    if (!key) return { problem: `Paste your NodeMaven API key. ${COPY_AGAIN}` };
-    if (key.length > 500 || /\s/.test(key)) return { problem: `That isn't a NodeMaven API key. ${COPY_AGAIN}` };
+    const pasteProblem = ownerKeyProblem(key);
+    if (pasteProblem) return { problem: pasteProblem };
     // The vault must open before a key is minted, or the key would be left
     // valid at NodeMaven with nowhere to keep it (AppNotConfigured here).
     await checkVaultOpens(deps.vault, ownerUserId);
@@ -121,5 +131,45 @@ export function disconnectNodeMaven(deps: ConnectDeps): Promise<Outcome> {
     }
     await clearLink(deps.db, deps.vault, { ownerUserId: owner });
     return { ok: true, ...(alreadyGone ? { alreadyGone: true } : {}) };
+  });
+}
+
+// The emergency (AKS-182): every sub-key on the account stops at once, the
+// app's own included (POST /api-keys/revoke-all), so the app then forgets its
+// key, its state and every sub-user record, as Disconnect does. Sent with the
+// app's key; when NodeMaven refuses that key (401, 403), the card asks for the
+// owner's main key, which is used for that one call and dropped: never
+// stored, logged, echoed back or put in a problem. Afterwards the app's key is
+// read once (GET /account/): if NodeMaven still accepts it (a main key from
+// another account, say), the connection stays and the card says so, so the
+// key is never left valid while the card says not connected.
+export function revokeEveryExtraKey(deps: ConnectDeps, ownerKey?: string): Promise<Outcome> {
+  return inVault(async (): Promise<Outcome> => {
+    const link = await readLink(deps.db, deps.vault);
+    if (!link) return { problem: "Connect NodeMaven first." };
+    const withOwnerKey = ownerKey !== undefined;
+    const key = withOwnerKey ? ownerKey.trim() : link.appKey.secret;
+    const pasteProblem = withOwnerKey ? ownerKeyProblem(key) : undefined;
+    if (pasteProblem) return { problem: pasteProblem, askOwnerKey: true };
+    const answer = await revokeEveryKey(key, deps.fetcher);
+    if (!answer.ok) {
+      const { status, message } = answer.refusal;
+      const details = status ? { details: `${status}: ${message}` } : {};
+      if (status === 401 || status === 403) {
+        return withOwnerKey
+          ? { problem: `NodeMaven didn't accept that API key, so no key was revoked. ${COPY_AGAIN}`, ...details, askOwnerKey: true }
+          : { problem: "NodeMaven refused the app's key for this, so no key was revoked. Paste your main API key to revoke them with it.", ...details, askOwnerKey: true };
+      }
+      const again = withOwnerKey ? { askOwnerKey: true as const } : {};
+      return { problem: status === 0 ? "NodeMaven didn't answer. Try again." : "NodeMaven didn't revoke the keys. Try again.", ...details, ...again };
+    }
+    const stillLive = await readAccountStatus(link.appKey.secret, deps.fetcher);
+    if (stillLive.ok) {
+      return withOwnerKey
+        ? { problem: "NodeMaven revoked the extra keys of the key you pasted but still accepts the app's key, so the app stays connected. Paste this account's main key.", askOwnerKey: true }
+        : { problem: "NodeMaven said it revoked every extra key but still accepts the app's key, so the app stays connected. Try again." };
+    }
+    await clearLink(deps.db, deps.vault, link);
+    return { ok: true, ...(answer.value !== undefined ? { revoked: answer.value } : {}) };
   });
 }
