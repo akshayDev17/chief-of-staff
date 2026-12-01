@@ -151,7 +151,8 @@ describe("Connect NodeMaven", () => {
     expect(t).toContain("Every session now goes to Maharashtra.");
     expect(t).toContain("NodeMaven Connected · key in your vault");
     expect(t).toContain("State Maharashtra · Change");
-    expect(t).toContain("Traffic left 612 MB as of 09:58 UTC · Top up");
+    // As of the app's read (NOW), not NodeMaven's later balance.updated_at.
+    expect(t).toContain("Traffic left 612 MB as of 10:00 UTC · Top up");
     expect(t).toContain("Browsers Can start through NodeMaven.");
     expect((await readLink(env.DB, vault()))?.state).toEqual({ code: "maharashtra", name: "Maharashtra" });
     // The state is in the vault, not in D1.
