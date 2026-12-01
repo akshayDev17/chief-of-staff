@@ -8,7 +8,7 @@ import { handleProviders } from "../src/providers/page";
 import { BAR_JS, barParts, readKeyFigure, renderBudgetBar, type KeyFigure } from "../src/proxy/budget-bar";
 import { setBudget } from "../src/proxy/budgets";
 import { handleBudgets } from "../src/proxy/budgets-page";
-import { writeConnection } from "../src/proxy/connections";
+import { readHasCredit, writeConnection } from "../src/proxy/connections";
 import { writeLedgerRow } from "../src/proxy/ledger";
 import { fakeFetch, ISSUED_KEY, keyReply } from "./fake-sources";
 import { seedPrices, testPlugin, testSecrets, userFor } from "./test-plugin";
@@ -164,8 +164,24 @@ describe("the bar on the Models pages", () => {
 
   // The page as first drawn, and (`live`) its script's own request, whose <main> carries the bar read live.
   const budgetsPage = (headers: Record<string, string> = {}) =>
-    handleBudgets(new Request(`${ORIGIN}/chief-of-staff/models/setup/budgets`, { headers }), env.DB, userId, NOW, { secrets: testSecrets(), fetcher, plugins: { openrouter: testPlugin() } });
+    handleBudgets(new Request(`${ORIGIN}/chief-of-staff/models/setup/budgets`, { headers }), env.DB, userId, NOW, {
+      secrets: testSecrets(),
+      fetcher,
+      plugins: { openrouter: testPlugin("openrouter", { account: { freeTier: false, usageUsd: 0, usageMonthlyUsd: 0 } }) },
+    });
   const liveMain = async () => ((await (await budgetsPage({ accept: "application/json" })).json()) as { main: string }).main;
+
+  it("is drawn at once where the credit figure was never read, even with no budget set, and its own request reads it (AKS-179)", async () => {
+    const drawn = await (await budgetsPage()).text();
+    expect(fetcher.sent).toHaveLength(0);
+    expect(drawn).toContain('<main class="screen" id="screen" data-live>');
+    expect(drawn).toContain('<noscript><meta http-equiv="refresh" content="0; url=/chief-of-staff/models/setup/budgets?live=1"></noscript>');
+    expect(await readHasCredit(env.DB, userId, "openrouter")).toBeUndefined();
+    await liveMain();
+    expect(await readHasCredit(env.DB, userId, "openrouter")).not.toBeUndefined();
+    // With the figure kept and no budget set, there is nothing left to read.
+    expect(await (await budgetsPage()).text()).not.toContain('<main class="screen" id="screen" data-live>');
+  });
 
   it("is on Budgets once the budget is set, read from OpenRouter server side, the key never on the page", async () => {
     expect(await (await budgetsPage()).text()).not.toContain('<div class="bb" data-budget-bar>');

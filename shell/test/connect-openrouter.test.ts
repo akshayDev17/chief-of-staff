@@ -283,6 +283,24 @@ describe("Connect OpenRouter", () => {
     expect(plain).toContain("<strong>Account:</strong> has bought credits");
   });
 
+  it("draws the page at once where the credit figure was never read, and the page's own request reads it (AKS-179)", async () => {
+    await connect({ currentKey: () => keyReply({ is_free_tier: false }) });
+    // The landing's message is shown once, by a page that reads first.
+    await get();
+    await env.DB.prepare("UPDATE provider_connections SET has_credit = NULL WHERE user_id = ?").bind(userId).run();
+    fetcher = fakeFetch({ currentKey: () => keyReply({ is_free_tier: false }) });
+    const drawn = await (await get()).text();
+    expect(fetcher.sent).toEqual([]);
+    expect(drawn).toContain('<main class="screen" id="screen" data-view="provider=openrouter" data-live>');
+    expect(drawn).toContain("<strong>Account:</strong> reading it from OpenRouter now.");
+    expect(rowOf(drawn, "openai/gpt-6-luna")).toContain('data-state="credit"');
+    const live = (await json(await get("", { json: true }))).main;
+    expect(fetcher.sent.map((s) => new URL(s.url).pathname)).toEqual(["/api/v1/key"]);
+    expect(live).toContain("<strong>Account:</strong> has bought credits");
+    expect(rowOf(live, "openai/gpt-6-luna")).toContain('data-state="ready"');
+    expect(await readHasCredit(env.DB, userId, "openrouter")).toBe(true);
+  });
+
   it("tests a model in place: one call, a JSON answer with the result under its row, and no redirect", async () => {
     await connect();
     // The landing visit reads the account line once.

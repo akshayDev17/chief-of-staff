@@ -36,14 +36,15 @@ beforeEach(async () => {
 });
 
 // Every screen, rendered for a connected user with two usable models, so each
-// shows its dropdowns.
+// shows its dropdowns, as a page opened without the script gets it (`?live=1`,
+// read first): these tests' scripts make no request of their own on opening.
 async function screens(): Promise<Record<string, string>> {
   const plugins = { openrouter: testPlugin() };
-  const providers = await handleProviders(new Request(`${ORIGIN}${PROVIDERS_PATH}`), {
+  const providers = await handleProviders(new Request(`${ORIGIN}${PROVIDERS_PATH}?live=1`), {
     db: env.DB, plugins, readPlugins: async () => plugins, secrets: testSecrets(), userId, viewer: "owner", appOrigin: ORIGIN, now: NOW, fetcher: fakeFetch(),
   });
   const budgets = await handleBudgets(new Request(`${ORIGIN}${BUDGETS_PATH}`), env.DB, userId, NOW, { secrets: testSecrets(), fetcher: fakeFetch(), plugins });
-  const tasks = await handleTaskModels(new Request(`${ORIGIN}${TASK_MODELS_PATH}`), { db: env.DB, plugins, userId, viewer: "owner", now: NOW });
+  const tasks = await handleTaskModels(new Request(`${ORIGIN}${TASK_MODELS_PATH}?live=1`), { db: env.DB, plugins, userId, viewer: "owner", now: NOW });
   return { [PROVIDERS_PATH]: await providers.text(), [BUDGETS_PATH]: await budgets.text(), [TASK_MODELS_PATH]: await tasks.text() };
 }
 
@@ -164,7 +165,7 @@ describe("Models › Setup", () => {
   it("saves nothing when a friend asks Admin for help with a row changed, and keeps the row changed on the page", async () => {
     const plugins = { openrouter: testPlugin() };
     const handle = (req: Request) => handleTaskModels(req, { db: env.DB, plugins, userId, viewer: "friend", now: NOW });
-    const html = await (await handle(new Request(`${ORIGIN}${TASK_MODELS_PATH}`))).text();
+    const html = await (await handle(new Request(`${ORIGIN}${TASK_MODELS_PATH}?live=1`))).text();
     const doc = documentOf(html);
     const sent: Sent = [];
     let posted: FormData | undefined;
@@ -194,7 +195,7 @@ describe("Models › Setup", () => {
   it("leaves no button disabled with nothing in flight: a tap while help is waiting sends nothing, and help's answer gives both back", async () => {
     const plugins = { openrouter: testPlugin() };
     const handle = (req: Request) => handleTaskModels(req, { db: env.DB, plugins, userId, viewer: "friend", now: NOW });
-    const html = await (await handle(new Request(`${ORIGIN}${TASK_MODELS_PATH}`))).text();
+    const html = await (await handle(new Request(`${ORIGIN}${TASK_MODELS_PATH}?live=1`))).text();
     const doc = documentOf(html);
     const sent: Sent = [];
     let release: () => void = () => {};

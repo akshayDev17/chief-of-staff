@@ -50,7 +50,7 @@ import {
   type Budget,
   type SuggestionBasis,
 } from "./budgets";
-import { readConnection } from "./connections";
+import { readConnection, readHasCredit } from "./connections";
 import { monthSpend } from "./ledger";
 import type { ConnectionFields, PluginRegistry } from "./plugin";
 
@@ -438,17 +438,18 @@ export interface KeyReader {
   plugins: PluginRegistry;
 }
 
-// `liveHref`: the open may be drawn before OpenRouter's figure is read
-// (AKS-179), the page's script then reading it; without the script, this
-// address, which reads first.
+// `liveHref`: the open is drawn at once (AKS-179), without OpenRouter's own
+// figure for the bar and with no credit where none is kept yet; the page's
+// script then reads them, and without the script, this address reads first.
 async function readState(db: D1Database, userId: string, view: View, flash: Flash, now: Date, reader: KeyReader, liveHref?: string): Promise<BudgetsState> {
-  const [connection, budget, spentThisMonth, basis] = await Promise.all([
+  const [connection, budget, spentThisMonth, basis, heldCredit] = await Promise.all([
     readConnection(db, userId, PROVIDER),
     readBudget(db, userId, PROVIDER),
     monthSpend(db, userId, PROVIDER, now),
-    readSuggestionBasis(db, reader.plugins, userId),
+    readSuggestionBasis(db, reader.plugins, userId, liveHref === undefined),
+    liveHref ? readHasCredit(db, userId, PROVIDER) : undefined,
   ]);
-  const held = budget !== undefined && liveHref !== undefined;
+  const held = liveHref !== undefined && (budget !== undefined || (connection !== undefined && heldCredit === undefined && reader.plugins[PROVIDER]?.connect.readAccount !== undefined));
   return {
     connection,
     budget,

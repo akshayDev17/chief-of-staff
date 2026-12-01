@@ -62,7 +62,7 @@ import { HOST_READS_NOW, refreshPrices } from "../prices/refresh";
 import { currentSnapshot, readCurrentCatalog } from "../prices/store";
 import { isProvider, PROVIDERS, type Provider } from "../prices/types";
 import { readBudget } from "../proxy/budgets";
-import { readConnection, readHasCredit } from "../proxy/connections";
+import { readConnection } from "../proxy/connections";
 import type { AccountInfo, ConnectionFields, PluginRegistry, ProviderPlugin } from "../proxy/plugin";
 
 import { callbackUrl, connectProvider, disconnectProvider, finishConsent, isConnected, readCheck, removedText, CONNECT_AGAIN, type Check } from "./check";
@@ -245,9 +245,9 @@ ${renderMain(state)}
 
 // For each of `models`: the tasks whose saved main model it is, each with
 // the fallback its calls fall to when it fails, if any.
-async function tasksUsing(db: D1Database, plugins: PluginRegistry, userId: string, provider: Provider, models: string[]): Promise<Map<string, Array<{ task: string; fallback?: string }>>> {
+async function tasksUsing(db: D1Database, plugins: PluginRegistry, userId: string, provider: Provider, models: string[], readIfNone: boolean): Promise<Map<string, Array<{ task: string; fallback?: string }>>> {
   if (!models.length) return new Map();
-  const { routes } = await readTaskRoutes(db, plugins, userId);
+  const { routes } = await readTaskRoutes(db, plugins, userId, readIfNone);
   return new Map(
     models.map((model) => [
       model,
@@ -265,28 +265,24 @@ export async function readPageState(
 ): Promise<PageState> {
   const { userId, provider, view, flash, now } = input;
   const plugin = plugins[provider]!;
-  const [connection, check, budget, heldCredit] = await Promise.all([
-    readConnection(db, userId, provider),
-    readCheck(db, userId, provider),
-    readBudget(db, userId, provider),
-    input.liveHref ? readHasCredit(db, userId, provider) : undefined,
-  ]);
+  const [connection, check, budget] = await Promise.all([readConnection(db, userId, provider), readCheck(db, userId, provider), readBudget(db, userId, provider)]);
   const connected = isConnected(connection, check);
   const monthlyBudget = budget?.monthlyUsd;
   const state: PageState = { viewer: input.viewer, plugin, connection, check, connected, monthlyBudget, ready: 0, view, flash, keepCard: input.keepCard && connected };
   if (connection && connected) {
     // The live read first: its credit figure is the one the rows' Ready rule
-    // takes. A page drawn from the figure last read (there is one, and the
-    // open may be drawn from it) says its read is coming.
-    if (input.liveHref && heldCredit !== undefined && !state.keepCard) {
+    // takes. An open drawn at once, from the figure last read (none yet
+    // counts as no credit), says its read is coming.
+    const reading = input.liveHref !== undefined && !state.keepCard;
+    if (reading) {
       state.account = "reading";
       state.liveHref = input.liveHref;
     } else if (!state.keepCard) state.account = (await readAccountLive(db, plugin, userId)) ?? "unread";
-    const [{ rows, lines }, catalog, hosts] = await Promise.all([readTable(db, plugins, userId, provider), readCurrentCatalog(db), readHostsWaiting(db, now)]);
+    const [{ rows, lines }, catalog, hosts] = await Promise.all([readTable(db, plugins, userId, provider, !reading), readCurrentCatalog(db), readHostsWaiting(db, now)]);
     state.ready = rows.filter((r) => r.state === "ready").length;
     // A failed result under a row names the tasks that fall to their fallback.
     const failed = (view.results ?? []).filter((res) => rows.find((r) => r.model === res.model)?.latest?.state === "failed");
-    const usedBy = await tasksUsing(db, plugins, userId, provider, failed.map((r) => r.model));
+    const usedBy = await tasksUsing(db, plugins, userId, provider, failed.map((r) => r.model), !reading);
     const catalogCurrent = isCurrentCatalog(catalog);
     const noToolUse = (catalog?.models ?? []).filter((m) => plugin.connect.noToolUse?.(m.id) !== undefined).length;
     state.table = {
@@ -417,10 +413,10 @@ export async function handleProviders(
     // Every visit, and every view, reads the account line live; the page's
     // own read while hosts are being read (x-cos-poll) keeps its card. An
     // open does not wait for that read (AKS-179): drawn from the credit
-    // figure last read, the page's script asks for its <main> again, which
-    // reads it, and swaps in the parts it changed. Without the script, the
-    // page goes on to `&live=1`, which reads first; so does an open with a
-    // message to show once, or with no figure read yet.
+    // figure last read (none yet counts as no credit), the page's script asks
+    // for its <main> again, which reads it, and swaps in the parts it
+    // changed. Without the script, the page goes on to `&live=1`, which reads
+    // first; so does an open with a message to show once.
     const view = parseView(url.searchParams);
     const held = !wantsJson && !flash && url.searchParams.get("live") !== "1";
     return show(provider, view, flash ?? {}, { clearFlash: flash !== undefined, keepCard: request.headers.get("x-cos-poll") === "1", held });

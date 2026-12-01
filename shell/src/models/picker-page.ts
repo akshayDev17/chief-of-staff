@@ -89,7 +89,7 @@ import { budgetText, money } from "../proxy/budget-bar";
 import { modelsHead, nextAction, SETUP_TABS } from "./setup-tabs";
 import { tryTask, type TryFailure, type TryOutcome } from "./try-task";
 import { readModelNames, readToReady } from "./picker-data";
-import { openReadsHeld, readAllowedLive } from "./account-list";
+import { anyConnected, readAllowedLive } from "./account-list";
 import { readAccountLive, readBlockedByCalls } from "./ready";
 import { PROVIDERS } from "../prices/types";
 import { PICKER_SCRIPT } from "./picker-script";
@@ -809,17 +809,17 @@ export async function handleTaskModels(
   type Flash = { said?: string; problem?: string; notSaved?: string; blockedAt?: Provider };
   // The settings page that unblocks a model, beside the words that name it.
   const linkFor = (f: Flash): Link | undefined => (f.blockedAt ? plugins[f.blockedAt]?.connect.guide.accountSettings : undefined);
-  const state = async ({ blockedAt, ...flash }: Flash): Promise<PickerPageInput> => {
+  const state = async ({ blockedAt, ...flash }: Flash, readIfNone = true): Promise<PickerPageInput> => {
     // What does not wait on the routes is read beside them.
     const beside = Promise.all([readModelNames(db), readLinesInForce(db), readHostsWaiting(db), readBlockedByCalls(db, plugins, userId)]);
-    const { offered, routes } = await readTaskRoutes(db, plugins, userId);
+    const { offered, routes } = await readTaskRoutes(db, plugins, userId, readIfNone);
     const noToolUse = (m: Ref) => plugins[m.provider]?.connect.noToolUse?.(m.model) !== undefined;
     const freeTerms = offered.filter((m) => m.free && m.state === "ready").map((m) => plugins[m.provider]?.connect.freeModelTerms).find(Boolean);
     const accountSettings = (p: Provider) => plugins[p]?.connect.guide.accountSettings;
     const credits = (p: Provider) => plugins[p]?.connect.guide.credits;
     // Only a strength with fewer than two Ready models links to what makes more Ready.
     const short = TASKS.some((t) => offeredFor(t, offered).length < 2);
-    const [[nameOf, lines, hosts, blockedByCalls], toReady] = await Promise.all([beside, short ? readToReady(db, plugins, userId) : undefined]);
+    const [[nameOf, lines, hosts, blockedByCalls], toReady] = await Promise.all([beside, short ? readToReady(db, plugins, userId, readIfNone) : undefined]);
     const link = linkFor({ blockedAt });
     return { viewer, offered, routes, providerName, noToolUse, freeTerms, accountSettings, credits, nameOf, toReady, blockedByCalls, ...(lines ? { lines } : {}), ...(hosts ? { hostsReading: true } : {}), ...(link ? { link } : {}), ...flash };
   };
@@ -848,16 +848,16 @@ export async function handleTaskModels(
     // list that cannot be read stays as last read), without making the page
     // wait for them (AKS-179): the page is drawn at once from the figures
     // last read, and its script asks for its <main> again (as JSON), which
-    // makes the reads, and swaps it in. A page opened without the script
-    // goes on to `?live=1`, which reads before it renders, as does an open
-    // that finds a provider never read yet.
+    // makes the reads, and swaps it in. A provider never read yet counts as
+    // having no figure until then. A page opened without the script goes on
+    // to `?live=1`, which reads before it renders.
     const asked = wantsJson || url.searchParams.get("live") === "1";
-    const [held, nameOf] = await Promise.all([asked ? undefined : openReadsHeld(db, plugins, userId), names()]);
-    const live = asked || held !== "held";
-    if (live) await readOpenLive();
-    const page = await state(flashFrom(url.searchParams, nameOf, providerName));
+    const [connected, nameOf] = await Promise.all([asked ? undefined : anyConnected(db, plugins, userId), names()]);
+    const drawnAtOnce = connected === true;
+    if (!drawnAtOnce) await readOpenLive();
+    const page = await state(flashFrom(url.searchParams, nameOf, providerName), !drawnAtOnce);
     if (wantsJson) return json({ main: renderMain(page) });
-    const liveHref = live ? undefined : `${TASK_MODELS_PATH}?${new URLSearchParams([...url.searchParams.entries(), ["live", "1"]])}`;
+    const liveHref = drawnAtOnce ? `${TASK_MODELS_PATH}?${new URLSearchParams([...url.searchParams.entries(), ["live", "1"]])}` : undefined;
     return new Response(renderPickerPage({ ...page, ...(liveHref ? { liveHref } : {}) }), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
   }
   if (request.method !== "POST") return new Response(null, { status: 405 });

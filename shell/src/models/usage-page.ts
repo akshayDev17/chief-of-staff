@@ -569,16 +569,15 @@ export async function usagePageInput(deps: UsageDeps, liveHref?: string): Promis
 // being read, and its script asks again with Accept: application/json, which
 // reads it and answers with the two cards that show it, swapped in place.
 // Without the script, the page goes on to `?live=1`, which reads first.
-// Without a request (the tests' own calls), the page reads first.
-export async function handleUsage(deps: UsageDeps, request?: Request): Promise<Response> {
-  const url = request ? new URL(request.url) : undefined;
-  if (request && (request.headers.get("accept") ?? "").includes("application/json")) {
+export async function handleUsage(deps: UsageDeps, request: Request): Promise<Response> {
+  const url = new URL(request.url);
+  if ((request.headers.get("accept") ?? "").includes("application/json")) {
     const input = await usagePageInput(deps);
     return new Response(JSON.stringify({ spend: spendCard(input, nextStep(input)), checks: checksCard(input) }), {
       headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" },
     });
   }
-  const liveHref = url && url.searchParams.get("live") !== "1" ? `${USAGE_PATH}?${new URLSearchParams([...url.searchParams.entries(), ["live", "1"]])}` : undefined;
+  const liveHref = url.searchParams.get("live") !== "1" ? `${USAGE_PATH}?${new URLSearchParams([...url.searchParams.entries(), ["live", "1"]])}` : undefined;
   const html = renderUsagePage(await usagePageInput(deps, liveHref));
   return new Response(html, { headers: { "content-type": "text/html; charset=utf-8" } });
 }

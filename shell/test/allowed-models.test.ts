@@ -19,6 +19,7 @@ import { providerPlugins } from "../src/providers/index";
 import { handleProviders } from "../src/providers/page";
 import { vaultSecrets } from "../src/providers/secrets";
 import { setBudget } from "../src/proxy/budgets";
+import { readHasCredit } from "../src/proxy/connections";
 import { chatReply, fakeFetch, MODELS, type Sent } from "./fake-sources";
 import { userFor, VAULT_KEY } from "./test-plugin";
 
@@ -143,13 +144,19 @@ describe("Model for each task, opened", () => {
 
   it("is drawn at once from the figures last read, and makes its one live read by its own request (AKS-179)", async () => {
     // A key whose credit figure was never read (as a Connect with another
-    // key leaves it): the open reads both before it renders, and asks for
-    // no read of its own.
+    // key leaves it): the open is drawn at once all the same, reading
+    // nothing, and its own request makes both reads.
     await env.DB.prepare("UPDATE provider_connections SET has_credit = NULL WHERE user_id = ?").bind(userId).run();
+    const keyReads = () => fetcher.sent.filter((s) => new URL(s.url).pathname === "/api/v1/key").length;
     const first = await openDrawn();
+    expect(listReads()).toBe(0);
+    expect(keyReads()).toBe(0);
+    expect(first).toContain('<main class="screen" id="screen" data-live>');
+    expect(first).toContain("Checking your OpenRouter account. A row it changes updates here.");
+    await openLive();
     expect(listReads()).toBe(1);
-    expect(first).toContain('<main class="screen" id="screen">');
-    expect(first).not.toContain("<noscript><meta");
+    expect(keyReads()).toBe(1);
+    expect(await readHasCredit(env.DB, userId, "openrouter")).toBe(true);
     // Blocked on OpenRouter since: the page itself waits for nothing and
     // reads nothing, drawn from the list last read, which still has it.
     blocked.add(smallest[0].model);
