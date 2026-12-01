@@ -16,8 +16,13 @@
 //
 //   POST /sandbox/chief-of-staff/admin/nodemaven/diag   the sub-user write probe (the owner's go, 2026-12-01)
 //
-// The page's one button posts here (a POST, so no reload or prefetch repeats
-// it; a form from another site is refused). It answers whether a sub-user the
+// Each button posts here with its `action` (a POST, so no reload or prefetch
+// repeats it; a form from another site is refused): `probe` (below),
+// `create-test` (one test sub-user, its login shown once on that no-store page,
+// never logged or kept), `delete-test` (that sub-user by its id, checked to be
+// a probe sub-user first, then confirmed gone) and `delete-leftovers` (every
+// sub-user named with the probe prefix, never one the app has on record).
+// The `probe` button's run: It answers whether a sub-user the
 // app makes can be used as a proxy (writeProbe below): create one throwaway
 // sub-user, run NodeMaven's location check with its credentials, read it,
 // delete it at once and confirm it is gone. The table shows each call, status
@@ -28,7 +33,7 @@ import { DEPLOYMENT_LABEL } from "../deployment-mark";
 import { ADMIN_NODEMAVEN_PATH } from "../paths";
 import { esc } from "../prices/page";
 import { APP_KEY_NAME, NODEMAVEN_API, readRefusal, SUB_USER_PREFIX } from "./api";
-import { ALNUM, LOWER_ALNUM, randomText } from "./session";
+import { ALNUM, GATEWAY_HOST, GATEWAY_HTTP_PORT, LOWER_ALNUM, newSessionId, randomText, sessionUsername } from "./session";
 import { readLink, readSubUser, readSubUserIds, type Link, type OwnerVault } from "./store";
 
 export const NODEMAVEN_DIAG_PATH = `${ADMIN_NODEMAVEN_PATH}/diag`;
@@ -115,7 +120,14 @@ async function probeAll(db: D1Database, vault: OwnerVault, link: Link, fetcher: 
 }
 
 // NodeMaven's dashboard place to delete a sub-user by hand.
-const DELETE_BY_HAND = `In NodeMaven's dashboard, Proxy Setup, Users: delete the newest sub-user whose name starts with ${SUB_USER_PREFIX} (traffic limit 1 MB).`;
+// Every sub-user this page makes is named PROBE_PREFIX and 20 random letters
+// and digits. The app's own sub-users are SUB_USER_PREFIX and 24 lowercase
+// letters and digits, never another underscore, so none starts with it.
+const PROBE_PREFIX = `${SUB_USER_PREFIX}probe_`;
+const newProbeCredentials = () => ({ proxy_username: `${PROBE_PREFIX}${randomText(LOWER_ALNUM, 20)}`, proxy_password: randomText(ALNUM, 40) });
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const DELETE_BY_HAND = `Use "Delete every leftover probe sub-user" on the diagnostic page, or in NodeMaven's dashboard, Proxy Setup, Users, delete the sub-users whose name starts with ${PROBE_PREFIX}.`;
 
 const field = (o: unknown, name: string): unknown => (typeof o === "object" && o !== null ? (o as Record<string, unknown>)[name] : undefined);
 const shown = (v: unknown): string => (typeof v === "string" && v ? v : v === null || v === undefined ? "none" : String(v));
@@ -147,7 +159,7 @@ function maharashtraCode(body: unknown): string | undefined {
 // password are blanked out of every message shown.
 async function writeProbe(link: Link, fetcher: typeof fetch): Promise<{ rows: Row[]; warning?: string; exit?: string }> {
   const key = link.appKey.secret;
-  const credentials = { proxy_username: `${SUB_USER_PREFIX}${randomText(LOWER_ALNUM, 24)}`, proxy_password: randomText(ALNUM, 40) };
+  const credentials = newProbeCredentials();
   const hide = (r: Row): Row => ({ ...r, message: r.message.split(credentials.proxy_username).join("<it>").split(credentials.proxy_password).join("<it>") });
   const create = await probe(key, "/sub-users/", fetcher, "/sub-users/ (one throwaway sub-user, 1 MB limit)", "POST", { ...credentials, is_traffic_limited: true, traffic_limit: 1_000_000 });
   const rows = [hide(create.row)];
@@ -196,10 +208,99 @@ async function writeProbe(link: Link, fetcher: typeof fetch): Promise<{ rows: Ro
   return { rows, ...(exit ? { exit } : {}) };
 }
 
+// A sub-user list as an array, whether NodeMaven's `payload` is one object or several.
+const payloadList = (body: unknown): unknown[] => {
+  const p = field(body, "payload");
+  return Array.isArray(p) ? p : p ? [p] : [];
+};
+
+// "Create a test sub-user and show its login once": one sub-user under the
+// probe prefix, 1 MB limit, its login answered on this one page only. The
+// app keeps none of it.
+async function createTestSubUser(link: Link, fetcher: typeof fetch): Promise<{ rows: Row[]; warning?: string; login?: { username: string; password: string; id: string } }> {
+  const credentials = newProbeCredentials();
+  const hide = (r: Row): Row => ({ ...r, message: r.message.split(credentials.proxy_username).join("<it>").split(credentials.proxy_password).join("<it>") });
+  const create = await probe(link.appKey.secret, "/sub-users/", fetcher, "/sub-users/ (one test sub-user, 1 MB limit)", "POST", { ...credentials, is_traffic_limited: true, traffic_limit: 1_000_000 });
+  const rows = [hide(create.row)];
+  if (!create.row.status.startsWith("2")) return { rows, warning: "NodeMaven refused to create the test sub-user, so there is nothing to delete." };
+  const id = field(payloadList(create.body)[0], "id");
+  if (typeof id !== "string" || !UUID.test(id)) return { rows, warning: `NodeMaven answered that it made the sub-user but gave no id. Next step: ${DELETE_BY_HAND}` };
+  return { rows, login: { username: credentials.proxy_username, password: credentials.proxy_password, id } };
+}
+
+// "Delete the test sub-user": deletes it by id only after reading it and
+// finding a probe sub-user's name, then reads it again to confirm it is gone.
+async function deleteTestSubUser(link: Link, fetcher: typeof fetch, id: string): Promise<{ rows: Row[]; warning?: string }> {
+  if (!UUID.test(id)) return { rows: [], warning: `That isn't a sub-user id, so nothing was deleted. ${DELETE_BY_HAND}` };
+  const key = link.appKey.secret;
+  const byId = new URLSearchParams({ id });
+  const read = await probe(key, `/sub-users/?${byId}`, fetcher, "/sub-users/?id=<it> (check it is a probe sub-user)");
+  const rows = [read.row];
+  if (read.row.status === "404") return { rows };
+  if (!read.row.status.startsWith("2")) return { rows, warning: `It couldn't be read, so nothing was deleted. Try again, or: ${DELETE_BY_HAND}` };
+  const name = field(payloadList(read.body)[0], "proxy_username");
+  if (typeof name !== "string" || !name.startsWith(PROBE_PREFIX)) return { rows, warning: "That id isn't one of this page's probe sub-users, so nothing was deleted." };
+  const removed = await probe(key, `/sub-users/?${byId}`, fetcher, "/sub-users/?id=<it>", "DELETE");
+  rows.push(removed.row);
+  const gone = await probe(key, `/sub-users/?${byId}`, fetcher, "/sub-users/?id=<it> (confirm it is gone)");
+  rows.push(gone.row);
+  if (!removed.row.status.startsWith("2") || gone.row.status !== "404") return { rows, warning: `The test sub-user is NOT confirmed deleted. Next step: ${DELETE_BY_HAND}` };
+  return { rows };
+}
+
+// "Delete every leftover probe sub-user": lists the sub-users and deletes
+// only those named with the probe prefix, never one the app has on record.
+async function deleteLeftovers(db: D1Database, link: Link, fetcher: typeof fetch): Promise<{ rows: Row[]; deleted: number; warning?: string }> {
+  const key = link.appKey.secret;
+  const list = await probe(key, "/sub-users/", fetcher);
+  const rows = [list.row];
+  if (!list.row.status.startsWith("2")) return { rows, deleted: 0, warning: "The sub-users couldn't be listed, so nothing was deleted. Try again." };
+  const appIds = new Set((await db.prepare("SELECT nodemaven_id FROM nodemaven_sub_users").all<{ nodemaven_id: string }>()).results.map((r) => r.nodemaven_id));
+  const targets = payloadList(list.body).flatMap((s) => {
+    const id = field(s, "id");
+    const name = field(s, "proxy_username");
+    return typeof id === "string" && UUID.test(id) && typeof name === "string" && name.startsWith(PROBE_PREFIX) && !appIds.has(id) ? [id] : [];
+  });
+  let deleted = 0;
+  for (const [i, id] of targets.entries()) {
+    const removed = await probe(key, `/sub-users/?${new URLSearchParams({ id })}`, fetcher, `/sub-users/?id=<probe sub-user ${i + 1} of ${targets.length}>`, "DELETE");
+    rows.push(removed.row);
+    if (removed.row.status.startsWith("2")) deleted++;
+  }
+  const failed = targets.length - deleted;
+  return { rows, deleted, ...(failed ? { warning: `${failed} probe sub-user${failed === 1 ? " was" : "s were"} NOT deleted. Try again, or delete them in NodeMaven's dashboard, Proxy Setup, Users (names starting with ${PROBE_PREFIX}).` } : {}) };
+}
+
 const tableOf = (rows: Row[]) =>
   `<table border="1" cellpadding="6"><thead><tr><th>Call (app's key)</th><th>Status</th><th>Code</th><th>Message</th></tr></thead><tbody>${rows
     .map((r) => `<tr><td>${esc(r.call)}</td><td>${esc(r.status)}</td><td>${esc(r.code)}</td><td>${esc(r.message)}</td></tr>`)
     .join("")}</tbody></table>`;
+
+const warningOf = (warning: string | undefined) => (warning ? `<p role="alert" style="color: #b00020; font-weight: 700;">${esc(warning)}</p>` : "");
+
+// One POST button; it turns off after one press.
+const actionForm = (action: string, label: string, about: string, hidden = "") =>
+  `<form method="post" action="${esc(NODEMAVEN_DIAG_PATH)}" style="margin-top: 16px;" onsubmit="this.querySelector('button').disabled = true;"><input type="hidden" name="action" value="${esc(action)}">${hidden}<p>${esc(about)}</p><button type="submit" style="min-height: 44px; padding: 0 16px;">${esc(label)}</button></form>`;
+
+// The test sub-user's login, shown once on this no-store page: the gateway,
+// its plain name and password, a name targeted at India, Maharashtra on a
+// 10-minute sticky session (the app's own session format, session.ts;
+// "maharashtra" is the value NodeMaven's regions list gave at 07:37 UTC), and
+// NodeMaven's own curl check. Then the button that deletes it by id.
+function loginOf(login: { username: string; password: string; id: string }): string {
+  const targeted = sessionUsername({ subUser: login.username, state: "maharashtra", sid: newSessionId(), ttlSeconds: 600 });
+  const gateway = `${GATEWAY_HOST}:${GATEWAY_HTTP_PORT}`;
+  const cell = (v: string) => `<td><code style="overflow-wrap: anywhere;">${esc(v)}</code></td>`;
+  return `<p role="alert" style="font-weight: 700;">Shown once: copy it now. The app keeps none of it. Its traffic is limited to 1 MB.</p>
+<div style="overflow-x: auto;"><table border="1" cellpadding="6"><tbody>
+<tr><th scope="row">Gateway (HTTP)</th>${cell(gateway)}</tr>
+<tr><th scope="row">Username</th>${cell(login.username)}</tr>
+<tr><th scope="row">Password</th>${cell(login.password)}</tr>
+<tr><th scope="row">Username for India, Maharashtra, sticky 10 min</th>${cell(targeted)}</tr>
+<tr><th scope="row">Try it (NodeMaven's own check)</th>${cell(`curl -x http://${targeted}:${login.password}@${gateway} http://ip-api.com -v`)}</tr>
+</tbody></table></div>
+${actionForm("delete-test", "Delete the test sub-user", "Deletes this test sub-user by its id, then checks it is gone.", `<input type="hidden" name="id" value="${esc(login.id)}">`)}`;
+}
 
 export async function handleNodeMavenDiag(request: Request, deps: { db: D1Database; vault: OwnerVault; fetcher?: typeof fetch }): Promise<Response> {
   if (request.method !== "GET" && request.method !== "POST") return new Response(null, { status: 405 });
@@ -215,17 +316,34 @@ export async function handleNodeMavenDiag(request: Request, deps: { db: D1Databa
   if (!link) {
     body = "<p>NodeMaven is not connected, so there is no app key to try.</p>";
   } else if (request.method === "POST") {
-    const result = await writeProbe(link, fetcher);
-    const warning = result.warning ? `<p role="alert" style="color: #b00020; font-weight: 700;">${esc(result.warning)}</p>` : "";
-    const exit = result.exit ? `<p><strong>Exit (NodeMaven's check):</strong> ${esc(result.exit)}</p>` : "";
-    body = `<h2 style="font-size: 16px;">Sub-user write probe</h2><p>Made with the app's key (${esc(APP_KEY_NAME)}) at ${esc(readAt)}. No name, id, password or body is shown.</p>${warning}${exit}<div style="overflow-x: auto;">${tableOf(result.rows)}</div>
-<p><a href="${esc(NODEMAVEN_DIAG_PATH)}">Back to the read-only table</a></p>
+    const form = await request.formData();
+    const action = String(form.get("action") ?? "");
+    const back = `<p><a href="${esc(NODEMAVEN_DIAG_PATH)}">Back to the diagnostic page</a></p>
 <script>history.replaceState(null, "", ${JSON.stringify(NODEMAVEN_DIAG_PATH)});</script>`;
+    if (action === "probe") {
+      const result = await writeProbe(link, fetcher);
+      const exit = result.exit ? `<p><strong>Exit (NodeMaven's check):</strong> ${esc(result.exit)}</p>` : "";
+      body = `<h2 style="font-size: 16px;">Sub-user write probe</h2><p>Made with the app's key (${esc(APP_KEY_NAME)}) at ${esc(readAt)}. No name, id, password or body is shown.</p>${warningOf(result.warning)}${exit}<div style="overflow-x: auto;">${tableOf(result.rows)}</div>${back}`;
+    } else if (action === "create-test") {
+      const result = await createTestSubUser(link, fetcher);
+      body = `<h2 style="font-size: 16px;">Test sub-user</h2>${warningOf(result.warning)}${result.login ? loginOf(result.login) : ""}<div style="overflow-x: auto;">${tableOf(result.rows)}</div>${back}`;
+    } else if (action === "delete-test") {
+      const result = await deleteTestSubUser(link, fetcher, String(form.get("id") ?? ""));
+      const said = result.warning ? "" : "<p><strong>The test sub-user is gone.</strong></p>";
+      body = `<h2 style="font-size: 16px;">Delete the test sub-user</h2>${warningOf(result.warning)}${said}<div style="overflow-x: auto;">${tableOf(result.rows)}</div>${back}`;
+    } else if (action === "delete-leftovers") {
+      const result = await deleteLeftovers(deps.db, link, fetcher);
+      body = `<h2 style="font-size: 16px;">Delete every leftover probe sub-user</h2>${warningOf(result.warning)}<p><strong>Deleted ${result.deleted} probe sub-user${result.deleted === 1 ? "" : "s"}</strong> (names starting with ${esc(PROBE_PREFIX)}; the app's own are never touched).</p><div style="overflow-x: auto;">${tableOf(result.rows)}</div>${back}`;
+    } else {
+      return new Response("Unknown action", { status: 400 });
+    }
   } else {
     const rows = await probeAll(deps.db, deps.vault, link, fetcher);
     body = `<p>Each call made once with the app's key (${esc(APP_KEY_NAME)}), at ${esc(readAt)}. No body or key is shown; nothing is created or deleted.</p>
 <div style="overflow-x: auto;">${tableOf(rows)}</div>
-<form method="post" action="${esc(NODEMAVEN_DIAG_PATH)}" style="margin-top: 16px;" onsubmit="this.querySelector('button').disabled = true;"><p>The write probe creates one throwaway sub-user (1 MB limit), runs NodeMaven's location check with it (India, Maharashtra, sticky), reads it, deletes it at once and checks it is gone.</p><button type="submit" style="min-height: 44px; padding: 0 16px;">Run the sub-user write probe</button></form>`;
+${actionForm("probe", "Run the sub-user write probe", "The write probe creates one throwaway sub-user (1 MB limit), runs NodeMaven's location check with it (India, Maharashtra, sticky), reads it, deletes it at once and checks it is gone.")}
+${actionForm("create-test", "Create a test sub-user and show its login once", "Creates one test sub-user (1 MB limit) and shows its proxy login on the next page only, with a button there to delete it. The app keeps none of it.")}
+${actionForm("delete-leftovers", "Delete every leftover probe sub-user", `Lists the sub-users and deletes only those whose name starts with ${PROBE_PREFIX}, in case a test sub-user's id was lost.`)}`;
   }
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>NodeMaven key diagnostic</title></head>
 <body style="font-family: system-ui, sans-serif; padding: 16px;"><h1 style="font-size: 18px;">NodeMaven key diagnostic</h1>
