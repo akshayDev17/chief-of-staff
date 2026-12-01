@@ -13,7 +13,9 @@
 // (src/agent/start-run.ts).
 //
 // States: running -> parked -> running -> ... -> finished, or -> failed when
-// the run ends because a step failed (isOver: either ends it). Each change is a
+// the run ends because a step failed, or, running or parked, when a
+// sandbox deploy leaves its image behind (`abandon`, saying why; ADR-019.5)
+// (isOver: either ends it). Each change is a
 // row in `run_moves` with its time, and each step in a container a row in
 // `run_steps`, with the tag it ran on, its container's instance type and
 // start time, and how it ended.
@@ -290,6 +292,14 @@ export const RUN_STEPS: readonly StorageStep[] = [
 ];
 
 const MOVES: Record<RunState, readonly RunState[]> = { running: ["parked", "finished", "failed"], parked: ["running"], finished: [], failed: [] };
+// A run this Worker cannot continue (`abandon`) ends failed from parked too.
+const ABANDON_MOVES: Record<RunState, readonly RunState[]> = { running: ["failed"], parked: ["failed"], finished: [], failed: [] };
+
+// Why an abandoned run ended, in the object's key-value storage, beside its
+// SQL tables rather than in a storage step: a sandbox Run object can hold the
+// storage steps of another branch's Worker (ADR-019.5), and a key needs no
+// step to be read by any of them.
+const ENDED_WHY = "ended_why";
 
 type RunRow = {
   run_id: string;
@@ -525,15 +535,23 @@ export class Run extends DurableObject<RunEnv> {
     return toRecord(this.held());
   }
 
-  private move(to: RunState, at: Date): RunRecord {
+  // A move with `why` is an abandon: it may end a parked run, and keeps why
+  // in the same write.
+  private move(to: RunState, at: Date, why: string | null = null): RunRecord {
     const row = this.held();
-    if (!MOVES[row.state].includes(to)) throw new Error(`run ${row.run_id} is ${row.state} and cannot become ${to}`);
+    if (!(why === null ? MOVES : ABANDON_MOVES)[row.state].includes(to)) throw new Error(`run ${row.run_id} is ${row.state} and cannot become ${to}`);
     const when = at.toISOString();
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("UPDATE run SET state = ?, updated_at = ?", to, when);
       this.ctx.storage.sql.exec("INSERT INTO run_moves (at, from_state, to_state) VALUES (?, ?, ?)", when, row.state, to);
+      if (why !== null) this.ctx.storage.kv.put(ENDED_WHY, why);
     });
     return toRecord(this.held());
+  }
+
+  // Why the run was abandoned, or null for a run that was not.
+  endedWhy(): string | null {
+    return this.ctx.storage.kv.get<string>(ENDED_WHY) ?? null;
   }
 
   park(at: Date = new Date()): RunRecord {
@@ -559,8 +577,27 @@ export class Run extends DurableObject<RunEnv> {
     return this.end("failed", at);
   }
 
-  private async end(to: "finished" | "failed", at: Date): Promise<RunRecord> {
-    const record = this.move(to, at);
+  // Ends a run this Worker cannot continue, running or parked, by the same
+  // path as `fail`, keeping `why` for its page (the sandbox only:
+  // src/agent/sandbox-runs.ts). Its D1 row is marked finished whatever
+  // state the run is in, so a run that ended while that write failed frees
+  // its tag now. An object holding no run marks the named run's row finished
+  // and returns null. Mid-step it is refused, and the sweep asks again.
+  async abandon(run: { userId: string; runId: string }, why: string, at: Date = new Date()): Promise<RunRecord | null> {
+    const named = this.ctx.id.name;
+    if (named !== undefined && named !== runObjectName(run.userId, run.runId)) throw new Error(`this Run object is named for ${named}`);
+    if (!why) throw new Error("an abandoned run says why");
+    const row = this.row();
+    if (row && !isOver(row.state)) {
+      if (this.stepping) throw new Error(`run ${row.run_id} is in a step`);
+      return this.end("failed", at, why);
+    }
+    await this.env.DB.prepare("UPDATE agent_runs SET finished_at = ? WHERE run_id = ? AND user_id = ? AND finished_at IS NULL").bind(at.toISOString(), run.runId, run.userId).run();
+    return row ? toRecord(row) : null;
+  }
+
+  private async end(to: "finished" | "failed", at: Date, why: string | null = null): Promise<RunRecord> {
+    const record = this.move(to, at, why);
     const ended = this.waits()
       .filter((w) => w.state === "open")
       .filter((w) => closeWait(this.ctx.storage.sql, w.callId, { status: "run_finished" }, "finish", at))

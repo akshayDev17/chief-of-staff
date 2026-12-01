@@ -98,6 +98,8 @@ export interface RunView {
   // _sql_schema_migrations rows), against RUN_STEPS: a release that adds a
   // step shows here as the version moving up one.
   storageSteps: AppliedStep[];
+  // Why the run was abandoned (Run.abandon), or null.
+  endedWhy: string | null;
 }
 
 class Refused extends Error {}
@@ -117,17 +119,18 @@ export async function readRunView(env: ReplyControlEnv, userId: string, runId: s
   const stub = runStubFor(env, userId, runId);
   const record = await stub.record();
   if (!record) throw new Refused("That run holds nothing yet.");
-  const [waits, steps, moves, storageSteps, calls] = await Promise.all([
+  const [waits, steps, moves, storageSteps, endedWhy, calls] = await Promise.all([
     stub.waits(),
     stub.steps(),
     stub.moves(),
     stub.storageSteps(),
+    stub.endedWhy(),
     env.DB.prepare("SELECT at, task, model, status, input_tokens, cached_input_tokens, output_tokens, cost_usd FROM model_calls WHERE user_id = ? AND run_id = ? ORDER BY at, id")
       .bind(userId, runId)
       .all<ModelCallRow>()
       .then((r) => r.results),
   ]);
-  return { record, waits, steps, moves, calls, storageSteps };
+  return { record, waits, steps, moves, calls, storageSteps, endedWhy };
 }
 
 // "Storage step 4 of 4, the last applied at …": the object's own storage
@@ -631,7 +634,9 @@ function renderRun(view: RunView, addresses: string[], sitting = ""): string {
   const lastStep = steps.at(-1);
   const blocked = lastStep?.outcome === "failed" ? blockedNoticeHtml(lastStep.detail) : undefined;
   const status =
-    blocked
+    record.state === "failed" && view.endedWhy
+      ? banner(`${esc(view.endedWhy)}.`, "warn")
+      : blocked
       ? banner(blocked, "warn", "alert")
       : record.state === "failed"
       ? banner(`Failed: its last step failed${lastStep?.detail ? `: ${esc(lastStep.detail)}` : ""}.`, "warn")
@@ -689,7 +694,7 @@ function renderRun(view: RunView, addresses: string[], sitting = ""): string {
   return `<p><a href="${REPLY_CONTROL_PATH}">All runs</a></p>
 <h2>${typeName(record.type)} <span class="small muted mono">${esc(runId)}</span></h2>
 ${status}${stuck}${asks}${sitting}
-<section class="card"><h2>Record</h2><p class="small">Started on image tag <span class="mono">${esc(record.imageTag)}</span>, prompts <span class="mono">${esc(record.promptVersion ?? "not yet reported")}</span>, at ${when(record.createdAt)}. It resumes on this tag whatever tag new runs start on.</p><p class="small">${storageVersion(storageSteps)}</p>
+<section class="card"><h2>Record</h2><p class="small">Started on image tag <span class="mono">${esc(record.imageTag)}</span>, prompts <span class="mono">${esc(record.promptVersion ?? "not yet reported")}</span>, at ${when(record.createdAt)}.${view.endedWhy ? "" : " It resumes on this tag whatever tag new runs start on."}</p><p class="small">${storageVersion(storageSteps)}</p>
 <h2>What it waited on</h2>${table(["Tool", "What", "Opened", "Gives up", "State", "Result"], waitRows, "Nothing yet.")}
 <h2>Its steps, each in its own container</h2><p class="small muted">Container start: from the start request to the image's first answer, timed by the Worker. Memory: the instance type the step asked for, at Cloudflare's published size. Cloudflare's container API reports neither to the Worker.</p>${table(["Step", "Image tag", "Prompts", "Started", "Ended", "Container start", "Memory", "Outcome", "Detail"], stepRows, "None yet.")}
 <h2>Its model calls</h2><p class="small muted">From the usage ledger. A resumed step replays the earlier calls from the run's record; it does not make them again.</p>${table(["At", "In step", "Task", "Model", "Status", "Input tokens", "Output tokens", "Cost"], callRows, "None yet.")}

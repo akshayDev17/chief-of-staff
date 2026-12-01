@@ -6,6 +6,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
+import { endOtherImageRuns, SANDBOX_RUN_ENDED } from "../src/agent/sandbox-runs";
 import { containerMemory, containerStart, EMAIL_START_TEXT, PROOF_TYPES } from "../src/objects/reply-control";
 import { RUN_STEPS, type RunStepRecord } from "../src/objects/run";
 import { ENV, generateKey, serveCerts, signToken, type TestKey } from "./access-fixture";
@@ -147,6 +148,7 @@ describe("the reply control", () => {
     expect(html).toContain("Your answer to “Notice period?”");
     expect(html).toContain("If no answer comes by");
     expect(html).toContain("the run stops, unanswered");
+    expect(html).toContain("It resumes on this tag whatever tag new runs start on.");
     expect(html).not.toContain('http-equiv="refresh"');
     const home = await (await send(BASE)).text();
     expect(home).toContain("asks: “Notice period?”");
@@ -166,6 +168,20 @@ describe("the reply control", () => {
     expect(again.headers.get("location")).toContain("said=already");
     expect(await (await send(again.headers.get("location")!)).text()).toContain("That question was already answered, so this answer changed nothing.");
     expect(await stub.steps()).toHaveLength(2);
+  });
+
+  it("says plainly that a parked run was ended by a sandbox redeploy whose Worker cannot continue it, and asks nothing more", async () => {
+    const { runId, stub } = await startedRun(asks);
+    await parked(stub);
+    // The next sandbox deploy points new runs at its own image.
+    await release("agent-v0.1.0-2");
+    const swept = await endOtherImageRuns(env.DB, (run) => stub.abandon(run, SANDBOX_RUN_ENDED));
+    expect(swept).toEqual({ ended: [runId], failed: [] });
+    const html = await (await send(`${BASE}?run=${runId}`)).text();
+    expect(html).toContain("Ended: the sandbox was redeployed with an agent that can&#39;t continue this run.");
+    expect(html).not.toContain("<h2>It asks you</h2>");
+    expect(html).toContain("ended: the run finished before it was answered");
+    expect(html).not.toContain("It resumes on this tag");
   });
 
   it("asks nothing for a run that finished with its question still open, and an answer to it changes nothing", async () => {

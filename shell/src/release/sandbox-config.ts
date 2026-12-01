@@ -9,8 +9,9 @@
 // in. It refuses, naming what to change, whenever the result could reach one
 // of the real app's resources, take a request outside the sandbox's own
 // address, or would run differently from the real app, when its pages
-// would not say they are the sandbox's, and when its NodeMaven key and
-// sub-users would not be named as its own.
+// would not say they are the sandbox's, when the real app's would carry a
+// deployment label, and when its NodeMaven key and sub-users would not be
+// named as its own.
 
 type Raw = Record<string, unknown>;
 type Entry = Record<string, unknown>;
@@ -36,7 +37,7 @@ const PLACEHOLDER_ID = "00000000-0000-0000-0000-000000000000";
 // matches `/sandbox/chief-of-staff?<query>` (wrangler.jsonc, "routes").
 const SANDBOX_ADDRESS = "akshayprabhakant.com/sandbox/chief-of-staff";
 const SANDBOX_ROUTES = new Set([SANDBOX_ADDRESS, `${SANDBOX_ADDRESS}*`, `${SANDBOX_ADDRESS}/*`]);
-const SANDBOX_CONTAINER = "sandbox-agent";
+export const SANDBOX_CONTAINER = "sandbox-agent";
 
 const entries = (value: unknown): Entry[] => (Array.isArray(value) ? value.filter((e): e is Entry => typeof e === "object" && e !== null) : []);
 const strings = (values: unknown[]): string[] => values.filter((v): v is string => typeof v === "string" && v !== "");
@@ -121,6 +122,12 @@ export function sandboxConfig(base: Raw, sandbox: Raw): Raw {
   // The sandbox's every page says it is the sandbox (src/deployment-mark.ts).
   if (definedText(sandbox.define, "COS_DEPLOYMENT_LABEL").trim() === "") {
     problems.push("wrangler.sandbox.jsonc \"define\" gives no COS_DEPLOYMENT_LABEL: the sandbox's pages must say they are the sandbox's");
+  }
+  // Only the sandbox has a deployment label: the sandbox-only run sweep
+  // keys on it (src/index.ts, src/agent/sandbox-runs.ts).
+  const baseLabel = (base.define as Entry | null | undefined)?.COS_DEPLOYMENT_LABEL;
+  if (baseLabel !== '""') {
+    problems.push(`wrangler.jsonc "define" gives COS_DEPLOYMENT_LABEL ${String(baseLabel)}, not the empty string: only the sandbox has a deployment label, because the sandbox-only run sweep, which ends runs, keys on it`);
   }
   // The sandbox's NodeMaven key and sub-users are named as its own
   // (src/nodemaven/api.ts), so on an account the real app shares neither

@@ -6,7 +6,7 @@
 // with the sandbox's own Worker, path, page label, NodeMaven names, route,
 // database and container once it is not, and refuses a resource the real
 // app adds that the sandbox does not replace, any of the real app's own
-// names, a sandbox with no page label, a sandbox whose NodeMaven key name or
+// names, a sandbox with no page label, a real app with one, a sandbox whose NodeMaven key name or
 // sub-user prefix is missing or the real app's, a sandbox that would run
 // other classes, a route that could match a path outside the sandbox's own,
 // a class that would start any container but the sandbox's own, and a
@@ -106,6 +106,11 @@ try {
   // Every sandbox page says it is the sandbox's (src/deployment-mark.ts).
   for (const label of ['""', '"  "', "Sandbox", "undefined"]) {
     refused(`a sandbox label of ${label}`, run(base, { ...created, define: { ...created.define, COS_DEPLOYMENT_LABEL: label } }), "gives no COS_DEPLOYMENT_LABEL");
+  }
+  // Only the sandbox has a deployment label: the sandbox-only run sweep
+  // keys on it (src/agent/sandbox-runs.ts).
+  for (const label of ['"Staging"', '" "', "undefined"]) {
+    refused(`a real app label of ${label}`, run({ ...base, define: { ...base.define, COS_DEPLOYMENT_LABEL: label } }, created), `wrangler.jsonc "define" gives COS_DEPLOYMENT_LABEL ${label}, not the empty string: only the sandbox has a deployment label`);
   }
   // The sandbox's NodeMaven key and sub-users are named as its own
   // (src/nodemaven/api.ts), never as the real app's.

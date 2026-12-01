@@ -413,7 +413,8 @@ Every HTML page the sandbox serves is marked as the sandbox's, so it is
 never mistaken for the real app (`shell/src/deployment-mark.ts`). The label
 is `define.COS_DEPLOYMENT_LABEL`, written into the Worker when it is built:
 empty in `shell/wrangler.jsonc`, `"Sandbox"` in `shell/wrangler.sandbox.jsonc`.
-The sandbox's config is refused without one.
+The sandbox's config is refused without one, and so is a `wrangler.jsonc`
+whose label is not empty: the sandbox's run sweep (below) keys on the label.
 
 The sandbox starts with no OpenRouter or NodeMaven account connected, and has
 no `CF_ANALYTICS_TOKEN`, so its Admin · Users says Cloudflare's figures could
@@ -492,14 +493,26 @@ in the release order:
 
 1. the branch's migrations, applied to the sandbox's database;
 2. the image, recorded as kept there;
-3. the Worker, deployed as `sandbox-v<version>-<run>` with that image in its
-   map;
+3. the Worker, deployed as `sandbox-v<version>-<run>` with that image alone
+   in its map;
 4. the image, checked live on that Worker version;
-5. new runs, pointed at it.
+5. new runs, pointed at it;
+6. the runs on any other tag, ended, and every other kept tag forgotten.
 
 The run's summary names the branch, commit, tags and migrations. There is
-one sandbox, so the last run wins. To deploy again, run it again: a re-run
-of the same run is refused when it records its image.
+one sandbox, so the last run wins (ADR-019.5). On the real app every kept
+tag stays in the Worker's image map, so a parked run can resume on the image
+it started on, and a Worker that does not speak every kept tag's seam is
+refused. The sandbox's runs are walk runs and it needs no history, so its
+deploy keeps only its own image
+(`node scripts/agent-images.mjs release-config <out> sandbox <tag>`): no
+older image, whatever its seam or state, can stop it. Once new runs point
+at that image, the Worker's every-minute cron ends each unfinished run on
+any other tag (`shell/src/agent/sandbox-runs.ts`), and the run's page says
+"Ended: the sandbox was redeployed with an agent that can't continue this
+run." Then the deploy forgets every other kept tag (`forget-others <tag>`),
+waiting up to twenty minutes for the cron. To deploy again, run it again: a
+re-run of the same run is refused when it records its image.
 
 **The walk.** Open the sandbox's address in a real browser, sign in, and
 walk the ticket's live checks as a user, on a phone and a desktop width,

@@ -7,8 +7,11 @@
 // stops the release, that an image in such a seam is never recorded, that
 // recording the same image again passes and another under its tag does not,
 // that a live check passes for a release only on its own Worker version,
-// and that retiring keeps the current tag, the previous one and any an
-// unfinished run uses (migration 0021). No account is touched.
+// that retiring keeps the current tag, the previous one and any an
+// unfinished run uses (migration 0021), and that the sandbox alone keeps
+// only its own image in its map and forgets every other kept tag once no
+// unfinished run uses one, while the real app's config still refuses
+// (ADR-019.5). No account is touched.
 import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -83,6 +86,27 @@ try {
   const refused = run(["release-config", "wrangler.release.json"], [...kept, row("agent-v0.2.0-3", "c", 2)]);
   if (refused.status === 0 || !refused.stderr.includes("agent-v0.2.0-3 (seam 2)")) fail(`a kept tag in seam 2 did not stop the release: ${refused.stderr}`);
   if (existsSync(join(dir, "wrangler.release.json"))) fail("it wrote a release config anyway");
+
+  // The sandbox's release keeps only its own image in the map, whatever the
+  // other kept tags' seams (ADR-019.5), and only a kept one; the real app's
+  // config cannot ask for that, nor forget a tag.
+  const sandboxKept = [...kept, row("agent-v0.2.0-3", "c", 2)];
+  const own = run(["release-config", "wrangler.release.json", "sandbox", "agent-v0.1.0-2"], sandboxKept, { SHELL_CONFIG: "wrangler.sandbox.json" });
+  if (own.status !== 0) fail(`the sandbox's release-config failed: ${own.stderr}`);
+  const ownSaid = JSON.parse(own.stdout.trim().split("\n").at(-1));
+  if (ownSaid.tags.join() !== "agent-v0.1.0-2" || ownSaid.leftOut.join() !== "agent-v0.1.0-1,agent-v0.2.0-3") fail(`the sandbox's release-config printed ${own.stdout}`);
+  const ownMap = JSON.parse(readFileSync(join(dir, "wrangler.release.json"), "utf8")).containers[0].images;
+  if (Object.keys(ownMap).join() !== "agent-v0.1.0-2") fail(`the sandbox's map holds ${Object.keys(ownMap)}`);
+  rmSync(join(dir, "wrangler.release.json"));
+  const notKept = run(["release-config", "wrangler.release.json", "sandbox", "agent-v0.1.0-9"], sandboxKept, { SHELL_CONFIG: "wrangler.sandbox.json" });
+  if (notKept.status === 0 || !notKept.stderr.includes("agent-v0.1.0-9 is not a kept tag")) fail(`the sandbox's release-config took a tag that is not kept: ${notKept.stderr}`);
+  if (existsSync(join(dir, "wrangler.release.json"))) fail("the sandbox wrote a release config for a tag that is not kept");
+  for (const args of [["release-config", "wrangler.release.json", "sandbox", "agent-v0.1.0-2"], ["forget-others", "agent-v0.1.0-2"]]) {
+    const realApp = run(args, [...kept, row("agent-v0.2.0-3", "c", 2)]);
+    if (realApp.status === 0 || !realApp.stderr.includes("wrangler.jsonc is not the sandbox's config")) fail(`the real app's config ran ${args.join(" ")}: ${realApp.stderr}`);
+    if (existsSync(sqlLog)) fail(`the real app's ${args[0]} read D1 before refusing`);
+  }
+  if (existsSync(join(dir, "wrangler.release.json"))) fail("the real app's config wrote a sandbox release config");
 
   const by = "https://github.com/owner/chief-of-staff/actions/runs/1";
   const unspoken = run(["record", "agent-v0.2.0-3", `sha256:${"c".repeat(64)}`, "2", "prompts-v1", "a".repeat(40), by], []);
@@ -181,7 +205,36 @@ exec node --no-warnings "${join(d1Bin, "d1.mjs")}" "$@"
   const retiredAgain = retire();
   if (retiredAgain.status !== 0 || JSON.parse(retiredAgain.stdout.trim().split("\n").at(-1)).retired.length !== 0) fail(`a second retire did something: ${retiredAgain.stdout}${retiredAgain.stderr}`);
 
-  console.log("check-agent-images: 6 cases passed");
+  // Forgetting, in the sandbox, on the same database, where new runs start
+  // on agent-v0.1.0-4: refused for a tag new runs do not start on; every
+  // other kept tag stays kept while an unfinished run uses one, and all of
+  // them, a seam 2 tag among them, are retired once those runs have ended; a
+  // second forget changes nothing.
+  const forgetDb = new DatabaseSync(d1);
+  forgetDb.exec(`INSERT INTO agent_images (tag, digest, seam, prompts, commit_sha, pushed_at) VALUES ('agent-v0.2.0-6', 'sha256:${"f".repeat(64)}', 2, 'prompts-v1', '${"a".repeat(40)}', '2026-11-29T06:00:00Z')`);
+  forgetDb.exec("INSERT INTO agent_runs (run_id, user_id, type, image_tag, started_at) VALUES ('r-seam-2', 'u-1', 'proof', 'agent-v0.2.0-6', '2026-11-29T06:10:00Z')");
+  forgetDb.close();
+  const forget = (tag = "agent-v0.1.0-4") =>
+    spawnSync("node", [script, "forget-others", tag], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: `${d1Bin}:${process.env.PATH}`, CLOUDFLARE_ACCOUNT_ID: ACCOUNT, SHELL_CONFIG: "wrangler.sandbox.json", CHECK_TIMEOUT_S: "0" },
+    });
+  const notCurrent = forget("agent-v0.1.0-3");
+  if (notCurrent.status === 0 || !notCurrent.stderr.includes("new runs do not start on agent-v0.1.0-3")) fail(`forget took a tag new runs do not start on: ${notCurrent.stdout}${notCurrent.stderr}`);
+  const inUse = forget();
+  if (inUse.status === 0 || !inUse.stderr.includes("r-parked (agent-v0.1.0-1), r-seam-2 (agent-v0.2.0-6)")) fail(`a tag an unfinished run uses was forgotten: ${inUse.stdout}${inUse.stderr}`);
+  if (retiredRows() !== "agent-v0.1.0-2,agent-v0.1.0-5") fail(`forgetting while a run was unfinished retired ${retiredRows()}`);
+  const endRuns = new DatabaseSync(d1);
+  endRuns.exec("UPDATE agent_runs SET finished_at = '2026-11-29T06:20:00Z' WHERE run_id IN ('r-parked', 'r-seam-2')");
+  endRuns.close();
+  const forgot = forget();
+  if (forgot.status !== 0 || JSON.parse(forgot.stdout.trim().split("\n").at(-1)).forgot.sort().join() !== "agent-v0.1.0-1,agent-v0.1.0-3,agent-v0.2.0-6") fail(`forget printed ${forgot.stdout}${forgot.stderr}`);
+  if (retiredRows() !== "agent-v0.1.0-1,agent-v0.1.0-2,agent-v0.1.0-3,agent-v0.1.0-5,agent-v0.2.0-6") fail(`forget retired ${retiredRows()}`);
+  const forgotAgain = forget();
+  if (forgotAgain.status !== 0 || JSON.parse(forgotAgain.stdout.trim().split("\n").at(-1)).forgot.length !== 0) fail(`a second forget did something: ${forgotAgain.stdout}${forgotAgain.stderr}`);
+
+  console.log("check-agent-images: 9 cases passed");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
