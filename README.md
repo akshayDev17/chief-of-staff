@@ -491,7 +491,8 @@ progress. It runs both components' checks and tests, builds and smoke-runs
 the branch's agent image, and pushes it to the sandbox's repository. Then,
 in the release order:
 
-1. the branch's migrations, applied to the sandbox's database;
+1. the sandbox's database, rebuilt for the branch (below, "Its clean
+   database");
 2. the image, recorded as kept there;
 3. the Worker, deployed as `sandbox-v<version>-<run>` with that image alone
    in its map;
@@ -499,7 +500,8 @@ in the release order:
 5. new runs, pointed at it;
 6. the runs on any other tag, ended, and every other kept tag forgotten.
 
-The run's summary names the branch, commit, tags and migrations. There is
+The run's summary names the branch, commit, tags, the migrations applied,
+the rows carried and the Time Travel bookmark taken before the rebuild. There is
 one sandbox, so the last run wins (ADR-019.5). On the real app every kept
 tag stays in the Worker's image map, so a parked run can resume on the image
 it started on, and a Worker that does not speak every kept tag's seam is
@@ -514,6 +516,48 @@ run." Then the deploy forgets every other kept tag (`forget-others <tag>`),
 waiting up to twenty minutes for the cron. To deploy again, run it again: a
 re-run of the same run is refused when it records its image.
 
+**Its clean database** (T122, ADR-020.5). Every sandbox deploy rebuilds the
+sandbox's database for its branch, so the database always matches the
+deployed code and a dropped branch's tables and columns never outlive it:
+`node scripts/sandbox-rebuild.mjs --remote` (`src/release/sandbox-rebuild.ts`)
+
+1. reads the owner's own rows the walks rely on: `users` (the owner's id,
+   which every vault seal binds and their `Chief` object is named by),
+   `vault_keys`, `vault_items`, `provider_connections`,
+   `nodemaven_connection`, `nodemaven_sub_users`, `provider_budgets`,
+   `task_routes`, `user_models`, `provider_model_lists`, `model_price_caps`,
+   `model_latest_tests`, the unfinished `agent_runs`, and the current price
+   snapshot (its `price_snapshots` row, `model_price_rows`,
+   `openrouter_catalogs`, `model_price_figures` and `price_host_reads`) with
+   `strength_lines`, without which every saved task model reads as withdrawn
+   until Refresh model list;
+2. records D1's Time Travel bookmark;
+3. empties the database in place: every table dropped, newest first,
+   leaving its id, so its Time Travel history stays;
+4. applies the branch's own `migrations/` folder, all of it, to it;
+5. puts those rows back, naming only the columns the rebuilt tables have; a
+   text value too long for one D1 statement (the stored catalogue) goes back
+   in pieces, by the row's primary key.
+
+It is refused, touching nothing, unless `SHELL_CONFIG` binds the very
+database `wrangler.sandbox.jsonc` names, by name and id, and its pages carry
+the Sandbox label; the real app's pipelines never run it. It prints no row.
+The vault rows are ciphertext under the sandbox's own `VAULT_KEY`, a Worker
+secret the rebuild does not touch, so the owner's sandbox connections keep
+working, with the task models they picked. The sandbox's spend restarts
+from zero; nothing else is carried.
+`make rebuild-check` runs it against local D1 databases.
+
+When it fails after emptying the database, it prints the restore command
+with its bookmark:
+`npx wrangler d1 time-travel restore chief-of-staff-sandbox --bookmark=<bookmark>`
+(in `shell/`, with `CLOUDFLARE_API_TOKEN` set) puts the database back as it
+was, and the next deploy rebuilds it again. If the owner's rows ever cannot
+be put back, the one step that restores them is: on the sandbox, Connect
+OpenRouter on its Connect OpenRouter screen, connect NodeMaven on Admin · NodeMaven
+(first revoking the sandbox's old `chief-of-staff-sandbox` key in NodeMaven's
+dashboard), and set the budget and task models again.
+
 **The walk.** Open the sandbox's address in a real browser, sign in, and
 walk the ticket's live checks as a user, on a phone and a desktop width,
 with screenshots, recorded on the ticket. The walk ticks the PR's acceptance
@@ -522,12 +566,12 @@ checklist (the ticket's live checks plus the fixed awkward cases, from
 owner to merge, and after the merge the walk is repeated briefly on the real
 app.
 
-**What it does not prove.** The sandbox starts empty. It proves the branch's
+**What it does not prove.** The sandbox holds only the owner's own carried rows. It proves the branch's
 code at its own address, on its own data. It does not prove anything about
-the real app's existing records, secrets or route. A branch's migrations
-stay applied to the sandbox's database after another branch is deployed.
-Each is expand-only, so the next branch still runs, but the sandbox's schema
-can hold tables from a branch that never merged.
+the real app's existing records, secrets or route. Since each deploy
+rebuilds the sandbox's database, a branch's migration there never runs on
+existing rows either: `make migrations` (every migration applied on top of
+the made-up persona's rows) covers that.
 
 **What it costs to run.** Docs figures. Every included amount is the
 account's, shared with the real app.

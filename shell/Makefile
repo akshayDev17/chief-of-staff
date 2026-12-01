@@ -6,7 +6,7 @@
 NPM := npx --yes npm@11.21.3
 INSTALLED := node_modules/.package-lock.json
 
-.PHONY: test check migrations rollback-check roll-back-prices release-deploy-check
+.PHONY: test check migrations rollback-check rebuild-check roll-back-prices release-deploy-check
 
 $(INSTALLED): package.json package-lock.json
 	$(NPM) ci
@@ -15,7 +15,7 @@ $(INSTALLED): package.json package-lock.json
 check: $(INSTALLED)
 	$(NPM) run typecheck
 
-test: $(INSTALLED) migrations rollback-check release-deploy-check
+test: $(INSTALLED) migrations rollback-check rebuild-check release-deploy-check
 	$(NPM) test
 
 # Apply every migration, in order, to a fresh local D1 database holding only
@@ -33,6 +33,14 @@ rollback-check: $(INSTALLED)
 	rm -rf $(ROLLBACK_CHECK_DB)
 	CI=1 npx wrangler d1 migrations apply chief-of-staff --local --persist-to $(ROLLBACK_CHECK_DB) < /dev/null
 	node scripts/check-price-rollback.mjs $(ROLLBACK_CHECK_DB)
+
+# Run the sandbox's clean-database rebuild against local D1 databases: a
+# dropped branch's table and column are gone after it, the owner's rows come
+# back under the same ids, and any config but the sandbox's is refused
+# (scripts/check-sandbox-rebuild.mjs). Touches no account.
+REBUILD_CHECK_DIR := .wrangler/rebuild-check
+rebuild-check: $(INSTALLED)
+	node scripts/check-sandbox-rebuild.mjs $(REBUILD_CHECK_DIR)
 
 # Run the release's deploy step with a stand-in for npx and check which
 # config and variables it passes to `wrangler deploy`
