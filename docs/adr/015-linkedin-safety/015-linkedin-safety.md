@@ -23,11 +23,9 @@ design-v3 compares the options in the table "Options considered and not used" at
 - **LinkedIn's official data-portability interface, for reading only** (section 4.3).
 - **Provoking a challenge to learn LinkedIn's behaviour** (section 4.3).
 
-## Decision
+## Rejected options and why
 
-Each account has its own controls (alert and notification mail does the reading; one steady profile, from Residential addresses in the user's own place; a few short sittings within the user's waking hours; one daily page budget and a cap per action, as ceilings for base users; fixed scripts; no stored password; high acceptance; practice mode first). Every sitting records its signals. Any challenge stops that account's LinkedIn work before the next page load, with the stop alert and a stop record, under decision 9's stop rule. A learning record keeps what each sitting taught, the exit address used and what preceded each challenge, and is summarised at every gate from M4 on.
-
-### Rejected alternatives
+Who rejected each option: design-v3, in the section the entry cites, unless the entry names the owner, whose words it then quotes.
 
 - **Cloudflare Browser Run for LinkedIn**: "Every request carries a signature proving it is an automated Cloudflare browser (section 3.1)" (section 4.3).
 - **Reading LinkedIn's public job pages without signing in**: "LinkedIn's `robots.txt` opens: "The use of robots or other automated means to access LinkedIn without the express permission of LinkedIn is strictly prohibited", and disallows everything for any crawler it has not named. It would also not remove the need to sign in to apply" (section 4.3).
@@ -36,6 +34,10 @@ Each account has its own controls (alert and notification mail does the reading;
 - **LinkedIn Premium**: "Declined by the owner (decision 10). Outreach is built for a free account's limits (section 4.8)" (section 4.3).
 - **LinkedIn's official data-portability interface, for reading only**: "Open only to members whose profile location is in the EU, the EEA or Switzerland. Raised with T67 only if the owner wants that route (A6)" (section 4.3).
 - **Provoking a challenge**: "A challenge must never be provoked to see what happens: provoking a real challenge harms the account. So the stop path cannot be tested on purpose, and stays **not proven live** per account until LinkedIn really shows a challenge (M4)" (section 4.3).
+
+## Decision
+
+Each account has its own controls (alert and notification mail does the reading; one steady profile, from Residential addresses in the user's own place; a few short sittings within the user's waking hours; one daily page budget and a cap per action, as ceilings for base users; fixed scripts; no stored password; high acceptance; practice mode first). Every sitting records its signals. Any challenge stops that account's LinkedIn work before the next page load, with the stop alert and a stop record, under decision 9's stop rule. A learning record keeps what each sitting taught, the exit address used and what preceded each challenge, and is summarised at every gate from M4 on.
 
 ## Consequences
 

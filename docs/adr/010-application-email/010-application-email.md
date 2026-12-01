@@ -22,11 +22,9 @@ design-v3 compares no alternatives for this decision. Its text names these, in s
 - **The Google project left in "Testing" status** (section 9.3).
 - **An application email that is not Gmail, in v1** (sections 9.6 and 15.6).
 
-## Decision
+## Rejected options and why
 
-Each user sets their application email, offered from the Gmail account they connect at Google and confirmed by them. Connect Gmail stores a `gmail.readonly` token in the user's vault; Disconnect revokes it. The app fetches only mail matching LinkedIn's senders, the applicant-tracking systems on a fixed list in the app's code, companies the user applied to or contacted, and the sites the user's runs worked on, through Gmail's own search; the user keeps no list of senders. A run that hears nothing within a short wait gets one narrower search of its own time window by company or site name before the inbox alert. The Worker's fixed rules pass only such mail with `dmarc=pass`; everything else is discarded unstored with one log line. Passed codes, links and notices wake only that user's waiting runs. The app's own mail goes only to each user's application email, which the app verifies with Cloudflare itself. The Google project stays unverified in v1, in production status. Gmail only in v1.
-
-### Rejected alternatives
+Who rejected each option: design-v3, in the section the entry cites, unless the entry names the owner, whose words it then quotes.
 
 - **A dedicated address on the owner's domain**: "Approved as recommended on 2026-11-21 (a dedicated address on the owner's domain, copied to the inbox); the owner's decision of 2026-11-23 replaces it: each user's own application email, set in a dashboard field, with no app-owned address on applications (C13)" (section 15.1).
 - **A separate alert email**: "there is no separate alert email (the owner, 2026-11-24: "drop the step entirely because why shouldnt the application email be used? ...")" (section 9.2).
@@ -35,6 +33,10 @@ Each user sets their application email, offered from the Gmail account they conn
 - **Google verification in v1**: it requires "an annual security assessment from an independent, third-party assessor that is approved by Google", and "can potentially take several weeks"; "v1 does not seek it; it is a v2 item" (the owner, 2026-11-23: "skip it for v1, but document it as a v2 item") (sections 9.3 and 15.6).
 - **"Testing" status**: a project in it "is issued a refresh token expiring in 7 days", so "the Google project is set to production, not Testing (T39)" (section 9.3).
 - **An application email that is not Gmail**: "v1 supports Gmail only; anything else is a v2 requirement" (section 9.6), with the points for designing it in section 15.6.
+
+## Decision
+
+Each user sets their application email, offered from the Gmail account they connect at Google and confirmed by them. Connect Gmail stores a `gmail.readonly` token in the user's vault; Disconnect revokes it. The app fetches only mail matching LinkedIn's senders, the applicant-tracking systems on a fixed list in the app's code, companies the user applied to or contacted, and the sites the user's runs worked on, through Gmail's own search; the user keeps no list of senders. A run that hears nothing within a short wait gets one narrower search of its own time window by company or site name before the inbox alert. The Worker's fixed rules pass only such mail with `dmarc=pass`; everything else is discarded unstored with one log line. Passed codes, links and notices wake only that user's waiting runs. The app's own mail goes only to each user's application email, which the app verifies with Cloudflare itself. The Google project stays unverified in v1, in production status. Gmail only in v1.
 
 ## Consequences
 

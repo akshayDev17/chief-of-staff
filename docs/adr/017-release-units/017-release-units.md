@@ -18,14 +18,16 @@ design-v3 compares no alternatives for this decision. The record's own context, 
 - **A separate section listing the components** (section 2.7).
 - **Each component's boundary, contract and release facts stated in the section that designs it** (decided; section 2.7).
 
-## Decision
+## Rejected options and why
 
-Each component's boundary, contract and release facts are stated in the section that designs it: the shell Worker, the agent image and Durable Object migrations (2.4), prompts (2.5), the price table (1.3), the provider plug-in and the vault key (1.4), NodeMaven (3.4), LinkedIn fixed scripts (4.10), portal paths (6.3), D1 migrations, data migrations, the objects' own storage upgrades, the saved-example store and secrets (8.4), email templates (9.5), the dashboard and installed app, the Web Push key pair, guides and static assets (10.5), the site team's pieces (10.3), owner settings (10.1) and the Access-list Worker (11.7). Units with their own pipeline and version tag: the shell Worker, the agent image, the dashboard front end, D1 migrations, Durable Object migrations, the Access-list Worker, the price table data (dated snapshots), the saved-example store and the Web Push key pair. Deploy order: schema migrations before the Worker that needs them, each schema change in two releases (expand, then contract), a D1 restore bookmark recorded before any migration that changes or removes data, and every migration run first on a fresh test database in CI; the Worker before the image that needs it; every Worker release still accepts the previous image and the previous dashboard; a parked run resumes on the image tag it started on, and a tag is kept until no parked run uses it. The repository has one shared CI skeleton; each unit's build ticket owns its own pipeline, tag and rollback.
-
-### Rejected alternatives
+Who rejected each option: design-v3, in the section the entry cites, unless the entry names the owner, whose words it then quotes.
 
 - **A single pipeline**: it "would couple them" (section 2.7).
 - **A separate section listing the components**: it "would drift from the design (the owner, 2026-11-24: "i agree with the components as demaracated in the cos-release-units report. by i disagree with a separate section. why should we do that? why cant we bake it into the design v3 doc within the appropriate sections?")" (section 2.7).
+
+## Decision
+
+Each component's boundary, contract and release facts are stated in the section that designs it: the shell Worker, the agent image and Durable Object migrations (2.4), prompts (2.5), the price table (1.3), the provider plug-in and the vault key (1.4), NodeMaven (3.4), LinkedIn fixed scripts (4.10), portal paths (6.3), D1 migrations, data migrations, the objects' own storage upgrades, the saved-example store and secrets (8.4), email templates (9.5), the dashboard and installed app, the Web Push key pair, guides and static assets (10.5), the site team's pieces (10.3), owner settings (10.1) and the Access-list Worker (11.7). Units with their own pipeline and version tag: the shell Worker, the agent image, the dashboard front end, D1 migrations, Durable Object migrations, the Access-list Worker, the price table data (dated snapshots), the saved-example store and the Web Push key pair. Deploy order: schema migrations before the Worker that needs them, each schema change in two releases (expand, then contract), a D1 restore bookmark recorded before any migration that changes or removes data, and every migration run first on a fresh test database in CI; the Worker before the image that needs it; every Worker release still accepts the previous image and the previous dashboard; a parked run resumes on the image tag it started on, and a tag is kept until no parked run uses it. The repository has one shared CI skeleton; each unit's build ticket owns its own pipeline, tag and rollback.
 
 ## Consequences
 

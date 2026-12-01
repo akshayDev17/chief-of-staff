@@ -19,15 +19,17 @@ design-v3 compares no alternatives for this decision. Its text names these, in s
 - **Per-friend overrides of the owner settings** (sections 11.5 and 15.6).
 - **The guest list kept through T52's option (b), a separate Access-list Worker** (decided; section 11.7). design-v3 does not describe T52's other options.
 
-## Decision
+## Rejected options and why
 
-Two tiers: the owner, with no tier caps; and base users, invited by the owner, who bring their own model provider; their browsers go out through NodeMaven residential proxies on the owner's plan, with their own sticky sessions in their own city or country, never sharing an address (section 3.4). Entry is only by an invite bound to the invited email, through the site's sign-in, with the guest list kept by a separate Access-list Worker reachable only through a service binding. Each user has their own `Chief`, `Run` objects, D1 rows, R2 prefix and key, and vault. Every account has an owner-cost meter; each base user has a daily owner-cost cap, the base tier a monthly ceiling, one run at a time, and LinkedIn ceilings they may lower and never raise. Every owner number is set in Admin · Owner settings. A friend switches their own work on after setup, with no owner go; the owner is told the first time a friend goes live on applications. Pause and remove follow tier report D6, with a removal email, a notice page and an export until the grace period ends.
-
-### Rejected alternatives
+Who rejected each option: design-v3, in the section the entry cites, unless the entry names the owner, whose words it then quotes.
 
 - **A single `Chief` for every user**: it "would be a choke point and would let one user's fault affect the others" (section 11.2).
 - **"Owner's runs go first" and a base-tier "runs at once" cap**: "**Not used** (tier report D2) ... Spend is capped by A1 and A2 whatever the concurrency, and the owner's runs are never counted against base limits, so they never wait behind a friend" (section 11.5).
 - **Per-friend overrides**: "Not in v1 (the owner, 2026-11-24: "... how am i the admin supposed to add custom overrides for my users? lets not put that feature for now because it will create more confusion.")"; a v2 item (sections 11.5 and 15.6).
+
+## Decision
+
+Two tiers: the owner, with no tier caps; and base users, invited by the owner, who bring their own model provider; their browsers go out through NodeMaven residential proxies on the owner's plan, with their own sticky sessions in their own city or country, never sharing an address (section 3.4). Entry is only by an invite bound to the invited email, through the site's sign-in, with the guest list kept by a separate Access-list Worker reachable only through a service binding. Each user has their own `Chief`, `Run` objects, D1 rows, R2 prefix and key, and vault. Every account has an owner-cost meter; each base user has a daily owner-cost cap, the base tier a monthly ceiling, one run at a time, and LinkedIn ceilings they may lower and never raise. Every owner number is set in Admin · Owner settings. A friend switches their own work on after setup, with no owner go; the owner is told the first time a friend goes live on applications. Pause and remove follow tier report D6, with a removal email, a notice page and an export until the grace period ends.
 
 ## Consequences
 

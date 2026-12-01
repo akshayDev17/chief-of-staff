@@ -22,11 +22,9 @@ design-v3 compares the options in section 3.3 (a reader and an actor), section 3
 - **Network exit** (section 3.4): A. Cloudflare's own addresses; B. a rented residential address in the user's own city or country, NodeMaven residential proxies (decided); C. the user's home connection, through a small always-on device at home.
 - **A hosted browser company** (section 3.7): Browserbase; others (Steel, Hyperbrowser, Browserless, Anchor, Kernel).
 
-## Decision
+## Rejected options and why
 
-Browsing is split by purpose. Browser Run reads public pages and renders documents; no form is filled on it and it never opens LinkedIn. A stock Chrome in a Cloudflare Container, driven by Playwright in the same process as the agent runtime, with the user's own locale and time zone, performs every action taken as a user. Each user has one LinkedIn browser with one dedicated profile, used by one run at a time, and a separate browser per employer-portal application; the two never share cookies. Every LinkedIn and portal browser goes out through NodeMaven residential proxies, a sticky session per LinkedIn sitting and per portal application in the user's own city or country, checked before every start, with no fallback to Cloudflare's addresses, for every user from the first LinkedIn sign-in (decision 3). The remote view serves the user's own LinkedIn sign-in. No captcha is solved in v1 (ADR-016).
-
-### Rejected alternatives
+Who rejected each option: design-v3, in the section the entry cites, unless the entry names the owner, whose words it then quotes.
 
 - **Browser Run as the browser that acts as the user**: "Browser Run is an honest crawler. That is right for reading job descriptions and company pages, and wrong for acting as a person: a site that checks the signature knows with certainty that a Cloudflare automation is filling its form. So no form is ever filled on Browser Run" (section 3.1).
 - **Browser Run's built-in handoff**: "its built-in handoff is not used", for the same reason (section 3.1).
@@ -35,6 +33,10 @@ Browsing is split by purpose. Browser Run reads public pages and renders documen
 - **A. Cloudflare's own addresses**: "The signal Greenhouse lists as high-risk and the kind of location LinkedIn challenges. **Not used** for any user's LinkedIn or portal browser" (section 3.4).
 - **C. The user's home connection**: not rejected; "**The fallback**, as its own owner decision, if LinkedIn or the portals still challenge or block the browser through option B (proofs 3 and 4)" (section 3.4).
 - **A hosted browser company**: "Declined by the owner (decision 14). It would move users' signed-in sessions to another company and depart from "runs on Cloudflare" for the part that matters most. It comes back only as its own decision, if proof 3 or 4 fails (M4, M5 fallbacks)" (section 3.7).
+
+## Decision
+
+Browsing is split by purpose. Browser Run reads public pages and renders documents; no form is filled on it and it never opens LinkedIn. A stock Chrome in a Cloudflare Container, driven by Playwright in the same process as the agent runtime, with the user's own locale and time zone, performs every action taken as a user. Each user has one LinkedIn browser with one dedicated profile, used by one run at a time, and a separate browser per employer-portal application; the two never share cookies. Every LinkedIn and portal browser goes out through NodeMaven residential proxies, a sticky session per LinkedIn sitting and per portal application in the user's own city or country, checked before every start, with no fallback to Cloudflare's addresses, for every user from the first LinkedIn sign-in (decision 3). The remote view serves the user's own LinkedIn sign-in. No captcha is solved in v1 (ADR-016).
 
 ## Consequences
 

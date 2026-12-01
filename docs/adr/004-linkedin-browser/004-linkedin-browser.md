@@ -26,11 +26,9 @@ design-v3 compares the options in the table "Options considered and not used" in
 - **The app requesting or downloading the LinkedIn export itself** (section 4.4).
 - **"Sign in with LinkedIn" and "Apply with LinkedIn" buttons on an employer's own site** (section 6.6).
 
-## Decision
+## Rejected options and why
 
-One dedicated, persistent Chrome profile per user in a Cloudflare Container does all of that user's LinkedIn work, never Browser Run, one run at a time, through NodeMaven residential sessions in the user's own place. Every LinkedIn action is a fixed script; the model reads extracted text and writes prepared text and never steers the LinkedIn browser. Roles are discovered first from job-alert mail, and acceptances, replies and application updates from notification mail, fetched from the user's Gmail. Work is done in a few short sittings a day inside the user's waking hours, under one daily budget for all LinkedIn pages and a cap per action, enforced by the user's `Chief`. The user signs in through the remote view; the profile is saved encrypted and restored for each sitting; no LinkedIn password or authenticator secret is stored anywhere; a signed-out or expired page stops all of that user's LinkedIn work and raises an urgent alert. Any challenge stops all of that user's LinkedIn work at once; challenges are never worked around (ADR-015).
-
-### Rejected alternatives
+Who rejected each option: design-v3, in the section the entry cites, unless the entry names the owner, whose words it then quotes.
 
 - **Cloudflare Browser Run for LinkedIn**: "Every request carries a signature proving it is an automated Cloudflare browser (section 3.1)" (section 4.3).
 - **Reading LinkedIn's public job pages without signing in**: "LinkedIn's `robots.txt` opens: "The use of robots or other automated means to access LinkedIn without the express permission of LinkedIn is strictly prohibited", and disallows everything for any crawler it has not named. It would also not remove the need to sign in to apply" (section 4.3).
@@ -42,6 +40,10 @@ One dedicated, persistent Chrome profile per user in a Cloudflare Container does
 - **A model steering the LinkedIn browser**: "LinkedIn's dialog has one shape; a model steering LinkedIn adds risk for nothing (section 4.3)" (section 2.5). Fixed scripts keep "the pattern of page loads on LinkedIn short and the same every time, which matters for the account (section 4.3), and avoids a known limit" (section 6.2).
 - **The app requesting or downloading the export itself**: "that would add LinkedIn page loads and account-settings automation, a risk to the account, to save one step (T67)" (section 4.4).
 - **"Sign in with LinkedIn" and "Apply with LinkedIn" on employers' sites**: "They would hand a portal a session on the user's main accounts and put the LinkedIn account in front of every portal's bot checks" (section 6.6).
+
+## Decision
+
+One dedicated, persistent Chrome profile per user in a Cloudflare Container does all of that user's LinkedIn work, never Browser Run, one run at a time, through NodeMaven residential sessions in the user's own place. Every LinkedIn action is a fixed script; the model reads extracted text and writes prepared text and never steers the LinkedIn browser. Roles are discovered first from job-alert mail, and acceptances, replies and application updates from notification mail, fetched from the user's Gmail. Work is done in a few short sittings a day inside the user's waking hours, under one daily budget for all LinkedIn pages and a cap per action, enforced by the user's `Chief`. The user signs in through the remote view; the profile is saved encrypted and restored for each sitting; no LinkedIn password or authenticator secret is stored anywhere; a signed-out or expired page stops all of that user's LinkedIn work and raises an urgent alert. Any challenge stops all of that user's LinkedIn work at once; challenges are never worked around (ADR-015).
 
 ## Consequences
 

@@ -21,16 +21,18 @@ design-v3 compares the ways of reading LinkedIn's jobs in the table in section 5
 - **LinkedIn's official data-portability interface, for reading only** (section 4.3).
 - **Employer feeds, job aggregators, a company-discovery run, a list of companies to maintain, or web search** (section 5.1), kept as the main source or in reserve (section 4.10).
 
-## Decision
+## Rejected options and why
 
-Jobs come only from LinkedIn. Up to 20 saved job alerts deliver candidates by email with no page loaded; a fixed script in the single LinkedIn browser runs the user's searches and reads result cards; a cheap screen decides which job pages are opened, each once, within a daily page budget. No employer feed, aggregator, company list or web search is used.
-
-### Rejected alternatives
+Who rejected each option: design-v3, in the section the entry cites, unless the entry names the owner, whose words it then quotes.
 
 - **An official LinkedIn interface for reading jobs**: none exists. "The only permissions LinkedIn opens to any developer are sign-in and posting; its job interfaces are for employers' recruiting systems" (section 5.1).
 - **LinkedIn's public job pages read without signing in**: "Not used" (section 5.1). LinkedIn's `robots.txt` says "The use of robots or other automated means to access LinkedIn without the express permission of LinkedIn is strictly prohibited", and "It would also not remove the need to sign in to apply" (section 4.3).
 - **LinkedIn's official data-portability interface**: "Open only to members whose profile location is in the EU, the EEA or Switzerland" (section 4.3).
 - **Employer feeds, aggregators, a company list or web search, as a source or in reserve**: "the owner has ruled out keeping employers' feeds anywhere, even in reserve (HANDOFF.md:26)" (section 5); "The owner has decided that no other source of roles is kept, not even in reserve ... There is no fallback, by decision" (section 4.10). What this costs: "roles that are not on LinkedIn are never seen" (section 5.1).
+
+## Decision
+
+Jobs come only from LinkedIn. Up to 20 saved job alerts deliver candidates by email with no page loaded; a fixed script in the single LinkedIn browser runs the user's searches and reads result cards; a cheap screen decides which job pages are opened, each once, within a daily page budget. No employer feed, aggregator, company list or web search is used.
 
 ## Consequences
 

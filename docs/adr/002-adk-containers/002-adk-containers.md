@@ -21,11 +21,9 @@ design-v3 compares the options in four tables: section 2.1 (ways of running ADK 
 - **Where the loop and its memory live** (section 2.3): loop in the Durable Object; loop in a container with memory in the Durable Object (decided); everything in one container.
 - **Arrangements** (section 2.4): A. ADK (Python) in Cloudflare Containers, inside a Worker shell (decided); B. Cloudflare Agents SDK in TypeScript; C. ADK on a Google runtime, Cloudflare for browser and dashboard; D. ADK on Azure Container Apps, Cloudflare for browser and dashboard.
 
-## Decision
+## Rejected options and why
 
-One container image holds Python, ADK, Playwright and Chrome. Each run is an ADK `Workflow` around at most one model-driven loop, with `single_turn` sub-agents for narrow jobs. A TypeScript Worker is the shell: one `Chief` Durable Object per user for that user's schedule, caps, locks and alerts; one small owner-level object for the base-tier ceiling and user cap; one `Run` Durable Object per run, named by user, holding that run's ADK session and controlling its container; the mail fetch and gate; the dashboard. A container serves one user's run, holds no key and no data between runs, and reaches storage, secrets and models only through names the shell answers for that user. No Kubernetes. The arrangement is proven first on Cloudflare (proof 2, M3); its fallback is Cloudflare's Agents SDK in TypeScript or another container host, each as the owner's decision.
-
-### Rejected alternatives
+Who rejected each option: design-v3, in the section the entry cites, unless the entry names the owner, whose words it then quotes.
 
 - **ADK Python inside a Python Worker**: "Does not install." It "accepts only "pure and PyEmscripten Python packages on PyPI"", and "ADK depends on a compiled package, `watchdog`, that has no build for that target" (section 2.1, Appendix B.1).
 - **ADK TypeScript inside a Worker**: "Not supported, and not a documented route to these models": "nothing from Google says Workers are supported", in TypeScript Claude is reached "through Google Cloud Agent Platform only", and "The course is also written in Python" (section 2.1).
@@ -36,6 +34,10 @@ One container image holds Python, ADK, Playwright and Chrome. Each run is an ADK
 - **AWS Bedrock AgentCore Runtime**: "Another vendor, for nothing this app needs" (section 2.2).
 - **Loop in the Durable Object**: Cloudflare's preferred arrangement, but "Cloudflare itself says where a non-JavaScript agent loop should go: a container driven by a Durable Object, with the memory kept in the Durable Object" (section 2.3); a loop in the Durable Object is arrangement B.
 - **Everything in one container**: if the container dies, "The session and the run are lost." (section 2.3).
+
+## Decision
+
+One container image holds Python, ADK, Playwright and Chrome. Each run is an ADK `Workflow` around at most one model-driven loop, with `single_turn` sub-agents for narrow jobs. A TypeScript Worker is the shell: one `Chief` Durable Object per user for that user's schedule, caps, locks and alerts; one small owner-level object for the base-tier ceiling and user cap; one `Run` Durable Object per run, named by user, holding that run's ADK session and controlling its container; the mail fetch and gate; the dashboard. A container serves one user's run, holds no key and no data between runs, and reaches storage, secrets and models only through names the shell answers for that user. No Kubernetes. The arrangement is proven first on Cloudflare (proof 2, M3); its fallback is Cloudflare's Agents SDK in TypeScript or another container host, each as the owner's decision.
 
 ## Consequences
 

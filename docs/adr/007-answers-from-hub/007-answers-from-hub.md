@@ -21,11 +21,9 @@ design-v3 compares no alternatives for this decision. Its text names these, in s
 - **Re-asking a fact because of its age** (section 8.1).
 - **A separate answer bank** beside the fact sheet (section 8.1).
 
-## Decision
+## Rejected options and why
 
-Every value about a user is typed by the `answer` tool from that user's knowledge hub, with its source recorded. Legal and factual questions accept only fact-sheet entries the user gave, in any wording that matches strictly, or a derivation those entries settle for certain, recorded with its source; a generated value is never accepted for them. No answer waits for confirmation. If no source exists the tool returns `MISSING`, `submit` is refused in code, and the user receives one alert with the exact question; the answer is stored with its scope ("just this job" or "every job", the default), written before any waiting application resumes, and releases every application waiting on it. An option is chosen for a stored fact only when exactly one option matches it.
-
-### Rejected alternatives
+Who rejected each option: design-v3, in the section the entry cites, unless the entry names the owner, whose words it then quotes.
 
 - **A confirmation step**: "No confirmation steps (HANDOFF.md:29). A fact the user has entered is used as entered, on every form that asks for it, until the user changes it. The cost of that choice, stated plainly: a fact that has gone out of date ... keeps being used until the user updates it" (section 8.1).
 - **ADK's tool confirmation**: "The design does not use it: the owner wants no confirmation steps, and the page still says unsupported" (section 2.6).
@@ -33,6 +31,10 @@ Every value about a user is typed by the `answer` tool from that user's knowledg
 - **Reusing a near-miss wording**: "A near miss is not reused: for a legal or factual question it becomes a missing fact and goes to the user once; for a free-text question a fresh answer is written from evidence" (section 8.3).
 - **Re-asking a fact because of its age**: "Nothing is blocked or re-asked because of age"; the daily digest lists facts older than a year, "for information only" (section 8.1).
 - **A separate answer bank**: "One fact sheet, no separate answer bank"; the owner, 2026-11-24, found it a duplicate of the fact sheet ("answer bank: how come is this not a fact sheet?") (section 8.1).
+
+## Decision
+
+Every value about a user is typed by the `answer` tool from that user's knowledge hub, with its source recorded. Legal and factual questions accept only fact-sheet entries the user gave, in any wording that matches strictly, or a derivation those entries settle for certain, recorded with its source; a generated value is never accepted for them. No answer waits for confirmation. If no source exists the tool returns `MISSING`, `submit` is refused in code, and the user receives one alert with the exact question; the answer is stored with its scope ("just this job" or "every job", the default), written before any waiting application resumes, and releases every application waiting on it. An option is chosen for a stored fact only when exactly one option matches it.
 
 ## Consequences
 

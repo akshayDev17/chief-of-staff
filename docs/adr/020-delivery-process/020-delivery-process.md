@@ -21,6 +21,10 @@ Not recorded for this record as a whole; each sub-record quotes the owner's word
 
 Each sub-record lists the options for its own decision.
 
+## Rejected options and why
+
+Each sub-record lists its own rejected options, who rejected them and why.
+
 ## Decision
 
 A change goes from its Linear ticket to `main` in this order:
