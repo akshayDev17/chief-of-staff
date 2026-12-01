@@ -15,7 +15,7 @@
 // "Connect a different NodeMaven account" disconnects first.
 
 import { AppNotConfigured } from "../app-config";
-import { APP_KEY_NAME, mintAppKey, readAccountStatus, readIndianStates, revokeAppKey, type IndianState } from "./api";
+import { mintAppKey, readAccountStatus, readIndianStates, revokeAppKey, type IndianState } from "./api";
 import { checkVaultOpens, clearLink, readConnectionOwner, readLink, saveAppKey, saveState, type OwnerVault } from "./store";
 
 export interface ConnectDeps {
@@ -114,7 +114,7 @@ export function disconnectNodeMaven(deps: ConnectDeps): Promise<Outcome> {
         alreadyGone = status === 401 || status === 404 || deadKey;
         if (!alreadyGone) {
           const details = status ? { details: `${status}: ${message}` } : {};
-          if (status === 403) return { problem: `NodeMaven refused to revoke the app's key, so it is still connected. Delete the key named ${APP_KEY_NAME} in NodeMaven's dashboard.`, ...details, openNodeMaven: true };
+          if (status === 403) return { problem: "NodeMaven refused to revoke the app's key, so it is still connected.", ...details };
           return { problem: status === 0 ? "NodeMaven didn't answer, so the app's key is still connected. Try again." : "NodeMaven didn't revoke the app's key, so it is still connected. Try again.", ...details };
         }
       }
