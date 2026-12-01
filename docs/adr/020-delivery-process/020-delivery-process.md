@@ -7,7 +7,7 @@
 
 ## Status
 
-Accepted (2026-12-01).
+Accepted (2026-12-01). Amended by [020.4](020.4-pr-acceptance-checklist.md).
 
 ## Owner's words
 

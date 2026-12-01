@@ -18,7 +18,7 @@ Tick each one when checked, or write "not applicable: <reason>" after it and tic
 - [ ] A newer-then-older sandbox deploy where agent or migrations change
 - [ ] The real app checked briefly after merge
 
-A PR is not offered to merge with an unticked item.
+A PR is not offered to merge with an unticked item, except "The real app checked briefly after merge", which can only be checked after merge: tick it after merge, on the PR and in the Linear walk record.
 
 ## What changed
 
