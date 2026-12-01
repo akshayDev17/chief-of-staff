@@ -67,10 +67,15 @@ const today = (m: Meter) => meterDay(m, m.now.slice(0, 10));
 const todayCell = (l: MeterLine) => `<td class="num wide">${meterMoney(l.usd)}<span class="u-sub">${duration(l.ms)}</span></td>`;
 const todayLine = (l: MeterLine) => `<span class="u-sub u-phone">today ${meterMoney(l.usd)}</span>`;
 
+// An email may break onto a next line just after its "@" and just before a
+// "." or "+", in the name or the domain, so a long address fits a phone's
+// table (ACCOUNTS_CSS).
+const emailText = (email: string): string => esc(email).replaceAll("@", "@<wbr>").replace(/[.+]/g, "<wbr>$&");
+
 function accountRow(a: AccountMeter, viewerId: string): string {
   const you = a.userId === viewerId ? `<span class="u-sub">you, the owner</span>` : "";
   const day = today(a.meter);
-  return `<tr><td>${esc(a.email)}${runningPill(a.meter.total)}${you}${todayLine(day)}</td>${todayCell(day)}${figureCells(a.meter.total)}</tr>`;
+  return `<tr><td>${emailText(a.email)}${runningPill(a.meter.total)}${you}${todayLine(day)}</td>${todayCell(day)}${figureCells(a.meter.total)}</tr>`;
 }
 
 // Cloudflare's figures in dollars at the same rates the meter uses.
@@ -86,6 +91,22 @@ table.meter.cf tbody tr:last-child th { border-bottom: 0; }
 table.meter.cf .u-sub.unit { white-space: nowrap; }
 .tbl-wrap + ul.plain { margin-top: 12px; }
 .tbl-wrap + .tbl-wrap { margin-top: 20px; }
+`;
+
+// On a phone the owner-cost table keeps Account, Time and Cost. Numbers and
+// their units never wrap (READOUT_CSS), and an email used to have no break
+// point, so a long address made the table a few pixels wider than the card
+// and clipped Cost. There the email breaks at the points emailText gives it,
+// and only as a last resort inside a single segment wider than the column
+// ("anywhere", since "break-word" would still count that segment's whole
+// width toward the table's). The account's text is a touch smaller and the
+// gaps between columns tighter, so the columns fit with every figure whole.
+const ACCOUNTS_CSS = `
+@media (max-width: 639px) {
+  table.meter.accounts tbody td:first-child { font-size: .85rem; overflow-wrap: anywhere; }
+  table.meter.accounts th:not(:first-child), table.meter.accounts td:not(:first-child) { padding-left: 4px; }
+  table.meter.accounts th:not(:last-child), table.meter.accounts td:not(:last-child) { padding-right: 4px; }
+}
 `;
 
 // The meter minus Cloudflare, signed; "about 0" below the readout's smallest figure.
@@ -172,7 +193,7 @@ export function renderAdminUsersPage(input: AdminUsersInput): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Admin · Users · Chief of staff</title>
-<style>${PAGE_CSS}${CONTROLS_CSS}${READOUT_CSS}${CF_CSS}${TITLE_ROW_STYLE}</style>
+<style>${PAGE_CSS}${CONTROLS_CSS}${READOUT_CSS}${CF_CSS}${ACCOUNTS_CSS}${TITLE_ROW_STYLE}</style>
 </head>
 <body>
 <main class="screen">
@@ -182,7 +203,7 @@ ${adminHead(ADMIN_USERS_PATH)}
 <p class="small muted">Container time since ${dayMonth(input.from)}, for every account and the agent image's checks, as of ${hhmm(input.now)}. Today: ${meterMoney(allToday.usd)}.</p>
 </section>
 <section class="card" aria-labelledby="accounts-h"><h2 id="accounts-h">Owner-cost meter, per account</h2>
-<div class="tbl-wrap"><table class="meter" aria-labelledby="accounts-h">
+<div class="tbl-wrap"><table class="meter accounts" aria-labelledby="accounts-h">
 <thead><tr><th scope="col">Account</th><th scope="col" class="num wide">Today</th>${FIGURE_HEADS}</tr></thead>
 <tbody>
 ${rows}

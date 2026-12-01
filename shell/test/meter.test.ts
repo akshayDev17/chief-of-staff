@@ -376,7 +376,9 @@ describe("the readouts", () => {
       env.DB.prepare("INSERT INTO agent_image_checks (tag, requested_at, requested_by, started_at) VALUES ('t', '2026-11-19T00:00:00Z', 'x', '2026-11-19T00:02:00Z')"),
     ]);
     const html = await (await handleAdminUsers({ db: env.DB, viewerId: owner, now: NOW, cloudflare: NO_CLOUDFLARE })).text();
-    const order = ["owner-sub@example.com", "friend-sub@example.com", "idle-sub@example.com", "Image checks", "Total this month"].map((s) => html.indexOf(s));
+    const shown = html.replaceAll("<wbr>", "");
+    const order = ["owner-sub@example.com", "friend-sub@example.com", "idle-sub@example.com", "Image checks", "Total this month"].map((s) => shown.indexOf(s));
+    expect(html).toContain("owner-sub@<wbr>example<wbr>.com");
     expect(order.every((i) => i > 0)).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
     expect(html).toContain("you, the owner");
