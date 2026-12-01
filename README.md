@@ -516,7 +516,9 @@ re-run of the same run is refused when it records its image.
 
 **The walk.** Open the sandbox's address in a real browser, sign in, and
 walk the ticket's live checks as a user, on a phone and a desktop width,
-with screenshots, recorded on the ticket. Then the PR is offered to the
+with screenshots, recorded on the ticket. The walk ticks the PR's acceptance
+checklist (the ticket's live checks plus the fixed awkward cases, from
+`.github/pull_request_template.md`, ADR-020.4). Then the PR is offered to the
 owner to merge, and after the merge the walk is repeated briefly on the real
 app.
 
