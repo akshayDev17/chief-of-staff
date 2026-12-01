@@ -1,6 +1,6 @@
 # ADR-002: the agent is built with Google's ADK in Python and runs in Cloudflare Containers, inside a Worker shell that holds its memory, with one `Chief` per user
 
-Source: [design-v3](../design-v3.md), section 2.7 (decision record ADR-002).
+Source: [design-v3](../../design-v3.md), section 2.7 (decision record ADR-002).
 
 ## Status
 

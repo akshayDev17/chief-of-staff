@@ -1,6 +1,6 @@
 # ADR-008: generated text about the user must cite knowledge-hub evidence and pass an independent check
 
-Source: [design-v3](../design-v3.md), section 7.3 (decision record ADR-008).
+Source: [design-v3](../../design-v3.md), section 7.3 (decision record ADR-008).
 
 ## Status
 

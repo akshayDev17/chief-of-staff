@@ -1,10 +1,10 @@
 # ADR-018: OpenRouter is the only model provider; each user connects their own OpenRouter account with "Connect OpenRouter", authorizing a key on OpenRouter's own consent page, and the key OpenRouter issues goes straight into that user's vault; one proxy in the Worker calls OpenRouter on exactly the chosen model, takes tokens and cost from its reply, enforces the user's budget and keeps the usage ledger
 
-Source: [design-v3](../design-v3.md), section 1.9 (decision record ADR-018).
+Source: [design-v3](../../design-v3.md), section 1.9 (decision record ADR-018).
 
 ## Status
 
-Accepted (2026-11-27). Supersedes [ADR-001](001-models-three-providers-registered-per-user.md).
+Accepted (2026-11-27). Supersedes [ADR-001](../001-models/001-models.md).
 
 ## Context
 

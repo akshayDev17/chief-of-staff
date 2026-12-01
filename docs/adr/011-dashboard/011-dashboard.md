@@ -1,6 +1,6 @@
 # ADR-011: the dashboard is this app's own screens and API, per user, installable on the phone with push alerts, behind the site's sign-in, with Cloudflare Access allowing only the owner until that sign-in exists
 
-Source: [design-v3](../design-v3.md), section 10.7 (decision record ADR-011).
+Source: [design-v3](../../design-v3.md), section 10.7 (decision record ADR-011).
 
 ## Status
 

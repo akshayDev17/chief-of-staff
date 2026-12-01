@@ -1,6 +1,6 @@
 # ADR-016: no employer job-site captcha is solved in v1; it stops the application with a push alert and an email. A LinkedIn security check is solved by the user in the remote view
 
-Source: [design-v3](../design-v3.md), section 3.7 (decision record ADR-016).
+Source: [design-v3](../../design-v3.md), section 3.7 (decision record ADR-016).
 
 ## Status
 

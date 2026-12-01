@@ -1,6 +1,6 @@
 # ADR-010: each user applies with their own email; the app reads matching mail from that user's Gmail with a read-only token, behind a discard-first gate
 
-Source: [design-v3](../design-v3.md), section 9.6 (decision record ADR-010).
+Source: [design-v3](../../design-v3.md), section 9.6 (decision record ADR-010).
 
 ## Status
 

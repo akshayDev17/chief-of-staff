@@ -1,10 +1,10 @@
 # ADR-017: components and their release units, each designed and released where it lives
 
-Source: [design-v3](../design-v3.md), section 2.7 (decision record ADR-017).
+Source: [design-v3](../../design-v3.md), section 2.7 (decision record ADR-017).
 
 ## Status
 
-Accepted (2026-11-24). Amended 2026-11-27: with OpenRouter the only model provider (ADR-018), the Bedrock template, the Entra registration and the Vertex AI assets are no longer release units. The issuer key is no longer a unit: the app's own OpenID Connect issuer was kept that day for a planned Connect Anthropic, then removed the same day when the owner parked it ("ok, so lets not do the anthropic one just yet, lets get the openrouter one working at least"). The vault key, the Worker secret `VAULT_KEY`, is a secret, never a release, and is never rotated casually.
+Accepted (2026-11-24). Amended by [017.1](017.1-openrouter-units.md).
 
 ## Context
 

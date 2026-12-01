@@ -1,6 +1,6 @@
 # ADR-004: each user's LinkedIn work runs in one browser, as fixed scripts, a few short sittings a day, under one page budget; LinkedIn's own email does the reading; the user signs in and no password is stored; any challenge stops everything
 
-Source: [design-v3](../design-v3.md), section 4.10 (decision record ADR-004).
+Source: [design-v3](../../design-v3.md), section 4.10 (decision record ADR-004).
 
 ## Status
 

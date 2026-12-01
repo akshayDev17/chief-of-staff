@@ -1,6 +1,6 @@
 # ADR-003: Browser Run reads; a Chrome in a Cloudflare Container acts as the user, through residential proxies (NodeMaven, each user's own sessions in their own place)
 
-Source: [design-v3](../design-v3.md), section 3.7 (decision record ADR-003).
+Source: [design-v3](../../design-v3.md), section 3.7 (decision record ADR-003).
 
 ## Status
 

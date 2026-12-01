@@ -1,6 +1,6 @@
 # ADR-009: private data lives only in the owner's Cloudflare account, separated per user, with D1 as the system of record
 
-Source: [design-v3](../design-v3.md), section 8.6 (decision record ADR-009).
+Source: [design-v3](../../design-v3.md), section 8.6 (decision record ADR-009).
 
 ## Status
 

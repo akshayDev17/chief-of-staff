@@ -1,6 +1,6 @@
 # ADR-005: LinkedIn is the only source of jobs, read first from its own alert emails and then by the signed-in browser
 
-Source: [design-v3](../design-v3.md), section 5.7 (decision record ADR-005).
+Source: [design-v3](../../design-v3.md), section 5.7 (decision record ADR-005).
 
 ## Status
 

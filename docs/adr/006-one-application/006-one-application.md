@@ -1,6 +1,6 @@
 # ADR-006: one application per role group, guarded by a unique index and a two-step submit
 
-Source: [design-v3](../design-v3.md), section 5.7 (decision record ADR-006).
+Source: [design-v3](../../design-v3.md), section 5.7 (decision record ADR-006).
 
 ## Status
 

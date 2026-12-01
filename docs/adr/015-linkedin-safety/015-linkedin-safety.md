@@ -1,6 +1,6 @@
 # ADR-015: keeping each LinkedIn account safe is a designed system, with signals, a stop rule and a learning record, per account
 
-Source: [design-v3](../design-v3.md), section 4.3 (decision record ADR-015).
+Source: [design-v3](../../design-v3.md), section 4.3 (decision record ADR-015).
 
 ## Status
 

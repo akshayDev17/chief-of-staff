@@ -1,6 +1,6 @@
 # ADR-014: the app is multi-user and invite-only, with an owner tier and a base tier, per-user objects and data, and one cost meter on every account
 
-Source: [design-v3](../design-v3.md), section 11.10 (decision record ADR-014).
+Source: [design-v3](../../design-v3.md), section 11.10 (decision record ADR-014).
 
 ## Status
 

@@ -1,6 +1,6 @@
 # ADR-012: every wait is a long-running tool call recorded outside the model; the shell resumes the run; outside effects are recorded before they are made
 
-Source: [design-v3](../design-v3.md), section 2.7 (decision record ADR-012).
+Source: [design-v3](../../design-v3.md), section 2.7 (decision record ADR-012).
 
 ## Status
 

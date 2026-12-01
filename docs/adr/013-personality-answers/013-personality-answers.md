@@ -1,6 +1,6 @@
 # ADR-013: personality-style questions are answered from a stored presentation profile, with an item ledger for consistency
 
-Source: [design-v3](../design-v3.md), section 8.6 (decision record ADR-013).
+Source: [design-v3](../../design-v3.md), section 8.6 (decision record ADR-013).
 
 ## Status
 

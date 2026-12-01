@@ -1,6 +1,6 @@
 # ADR-019: a sandbox deployment, where every change is walked live before it merges
 
-Source: [design-v3](../design-v3.md), section 2.4; plan ticket T120 (milestone M4).
+Source: [design-v3](../../design-v3.md), section 2.4; plan ticket T120 (milestone M4).
 
 ## Status
 

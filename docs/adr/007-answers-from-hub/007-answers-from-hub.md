@@ -1,6 +1,6 @@
 # ADR-007: answers come only from the user's knowledge hub, with no confirmation step; a missing fact raises an alert once
 
-Source: [design-v3](../design-v3.md), section 6.10 (decision record ADR-007).
+Source: [design-v3](../../design-v3.md), section 6.10 (decision record ADR-007).
 
 ## Status
 
