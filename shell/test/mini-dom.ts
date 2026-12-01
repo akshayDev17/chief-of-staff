@@ -42,6 +42,7 @@ export class El {
   get disabled(): boolean { return "disabled" in this.attrs; }
   set disabled(v: boolean) { if (v) this.attrs.disabled = ""; else delete this.attrs.disabled; }
   get firstChild(): El | null { return this.children[0] ?? null; }
+  get firstElementChild(): El | null { return this.children.find((c) => c.tag !== "#text") ?? null; }
   get textContent(): string { return this.text + this.children.map((c) => c.textContent).join(""); }
   set textContent(v: string) { this.children = []; this.text = v; }
   get options(): El[] { return this.all("option"); }
@@ -86,6 +87,14 @@ export class El {
     parent.children.splice(at, 1, ...nodes);
     for (const c of nodes) c.parent = parent;
     this.parent = null;
+  }
+  after(n: El) {
+    const parent = this.parent;
+    if (!parent) return;
+    const nodes = El.nodesOf(n);
+    nodes.forEach(El.detach);
+    parent.children.splice(parent.children.indexOf(this) + 1, 0, ...nodes);
+    for (const c of nodes) c.parent = parent;
   }
   replaceChildren(...ns: El[]) {
     const nodes = ns.flatMap(El.nodesOf);

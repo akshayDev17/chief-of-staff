@@ -21,6 +21,8 @@ import { vaultSecrets } from "../src/providers/secrets";
 import { setBudget } from "../src/proxy/budgets";
 import { readHasCredit } from "../src/proxy/connections";
 import { chatReply, fakeFetch, MODELS, type Sent } from "./fake-sources";
+import { documentOf } from "./mini-dom";
+import { pageScripts, runScript } from "./script-dom";
 import { userFor, VAULT_KEY } from "./test-plugin";
 
 const NOW = new Date("2026-11-29T10:00:00Z");
@@ -180,6 +182,63 @@ describe("Model for each task, opened", () => {
     // A message in the address is carried on to the address that reads.
     expect(await openDrawn("?saved=match")).toContain(`url=${TASK_MODELS_PATH}?saved=match&amp;live=1`);
     expect(chatSent()).toEqual([]);
+  });
+
+  // The page as a browser with its script has it: drawn from the list last
+  // read, its own request answered by the app once `hold` is let go.
+  const inBrowser = async (hold: Promise<void> = Promise.resolve()) => {
+    const html = await openDrawn();
+    const doc = documentOf(html);
+    const sent: string[] = [];
+    runScript(pageScripts(html), doc, `${ORIGIN}${TASK_MODELS_PATH}`, sent, {
+      window: { addEventListener: () => {} },
+      fetch: async (url, init) => {
+        await hold;
+        return handleTaskModels(new Request(new URL(url, ORIGIN), { headers: init?.headers }), await input());
+      },
+    });
+    const listed = (model: Offered) => doc.querySelector(`#pl-main-match li[data-value="${modelKey(model)}"]`) !== null;
+    return { doc, sent, listed };
+  };
+  const settled = () => new Promise((r) => setTimeout(r, 50));
+
+  it("shows a model blocked on OpenRouter since as blocked once the page's own live read lands, in the browser (AKS-179)", async () => {
+    await openLive();
+    blocked.add(smallest[0].model);
+    const { doc, sent, listed } = await inBrowser();
+    expect(listed(smallest[0])).toBe(true);
+    await settled();
+    expect(sent).toEqual([`fetch ${TASK_MODELS_PATH}`]);
+    expect(listed(smallest[0])).toBe(false);
+    expect(listed(smallest[1])).toBe(true);
+    expect(doc.getElementById("screen")!.hasAttribute("data-live")).toBe(false);
+    expect(doc.querySelector("[data-live-note]")).toBeNull();
+    expect(chatSent()).toEqual([]);
+  });
+
+  it("holds the live answer while a row is changed and puts it in once the change is undone (AKS-179)", async () => {
+    await openLive();
+    blocked.add(smallest[0].model);
+    let release: () => void = () => {};
+    const { doc, sent, listed } = await inBrowser(new Promise<void>((r) => { release = r; }));
+    // The user changes Matching questions' main model while the read is out.
+    doc.fire("click", doc.getElementById("pb-main-match")!);
+    doc.fire("click", doc.querySelector(`#pl-main-match li[data-value="${modelKey(smallest[2])}"]`)!);
+    const row = doc.getElementById("task-match")!;
+    expect(row.hasAttribute("data-dirty")).toBe(true);
+    release();
+    await settled();
+    expect(sent).toEqual([`fetch ${TASK_MODELS_PATH}`]);
+    // The answer is in, but waits: the row is as the user left it.
+    expect(listed(smallest[0])).toBe(true);
+    expect(doc.getElementById("main-match")!.value).toBe(modelKey(smallest[2]));
+    expect(doc.getElementById("task-match")!.hasAttribute("data-dirty")).toBe(true);
+    // Undo ends the change; the answer goes in and the page is clean.
+    doc.fire("click", doc.querySelector("#savebar [data-undo]")!);
+    expect(listed(smallest[0])).toBe(false);
+    expect(listed(smallest[1])).toBe(true);
+    expect(doc.querySelectorAll(".task[data-dirty]")).toHaveLength(0);
+    expect(sent).toEqual([`fetch ${TASK_MODELS_PATH}`]);
   });
 
   it("keeps the list it last read when OpenRouter does not answer, and still renders", async () => {

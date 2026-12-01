@@ -21,6 +21,8 @@ import { monthSpend, writeLedgerRow, type LedgerRow } from "../src/proxy/ledger"
 import { ENV, generateKey, serveCerts, signToken } from "./access-fixture";
 import { fakeFetch, ISSUED_KEY, keyReply } from "./fake-sources";
 import { perModelBox } from "./maker-dom";
+import { documentOf } from "./mini-dom";
+import { pageScripts, runScript } from "./script-dom";
 import live from "./fixtures/usage-gap-live.json";
 import { seedPrices, TEST_CATALOG, testPlugin, testSecrets, userFor } from "./test-plugin";
 
@@ -321,6 +323,46 @@ describe("an open that does not wait for OpenRouter", () => {
     expect(body.spend).toContain("OpenRouter shows $0.00 for your current key; all $0.35 was spent this month on an earlier key.");
     expect(body.spend).not.toContain("is being read now");
     expect(typeof body.checks).toBe("string");
+  });
+
+  it("puts the live spend card in place of the one drawn, in the browser, with one request", async () => {
+    await connectedWithBudget();
+    const fetcher = keyFetch(0);
+    const html = await (await opened(fetcher)).text();
+    const doc = documentOf(html);
+    const sent: string[] = [];
+    let answer: { spend: string; checks: string } | undefined;
+    runScript(pageScripts(html), doc, `${ORIGIN}${USAGE_PATH}`, sent, {
+      window: { addEventListener: () => {}, fetch: () => {} },
+      fetch: async () => {
+        const response = await asked(fetcher);
+        answer = (await response.clone().json()) as { spend: string; checks: string };
+        return response;
+      },
+    });
+    const spend = () => doc.getElementById("spend-h")!.closest("section")!.textContent;
+    expect(spend()).toContain("is being read now");
+    expect(doc.querySelector("main[data-live]")).toBeNull();
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sent).toEqual([`fetch ${USAGE_PATH}`]);
+    expect(doc.querySelectorAll("#spend-h")).toHaveLength(1);
+    expect(spend()).toContain("OpenRouter shows $0.00 for your current key; all $0.35 was spent this month on an earlier key.");
+    expect(spend()).not.toContain("is being read now");
+    expect(doc.querySelectorAll("#checks-h")).toHaveLength(answer!.checks.trim() ? 1 : 0);
+  });
+
+  it("says so in place when the page's own request fails, and sends nothing more", async () => {
+    await connectedWithBudget();
+    const html = await (await opened(keyFetch(0))).text();
+    const doc = documentOf(html);
+    const sent: string[] = [];
+    runScript(pageScripts(html), doc, `${ORIGIN}${USAGE_PATH}`, sent, {
+      window: { addEventListener: () => {}, fetch: () => {} },
+      fetch: async () => new Response("down", { status: 503 }),
+    });
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sent).toEqual([`fetch ${USAGE_PATH}`]);
+    expect(doc.querySelector("[data-key-source]")!.textContent).toContain("Couldn't reach the app to read OpenRouter's own figure just now");
   });
 
   it("is not drawn at once at `?live=1`, which reads first", async () => {
