@@ -11,6 +11,8 @@ import { handleBudgets } from "../src/proxy/budgets-page";
 import { readHasCredit, writeConnection } from "../src/proxy/connections";
 import { writeLedgerRow } from "../src/proxy/ledger";
 import { fakeFetch, ISSUED_KEY, keyReply } from "./fake-sources";
+import { documentOf } from "./mini-dom";
+import { pageScripts, runScript, type Sent } from "./script-dom";
 import { seedPrices, testPlugin, testSecrets, userFor } from "./test-plugin";
 
 const NOW = new Date("2026-11-27T10:41:00Z");
@@ -181,6 +183,28 @@ describe("the bar on the Models pages", () => {
     expect(await readHasCredit(env.DB, userId, "openrouter")).not.toBeUndefined();
     // With the figure kept and no budget set, there is nothing left to read.
     expect(await (await budgetsPage()).text()).not.toContain('<main class="screen" id="screen" data-live>');
+  });
+
+  it("puts the live suggestion in place of the credit-less one the page was drawn with, keeping what was typed (AKS-179)", async () => {
+    const plugins = { openrouter: testPlugin("openrouter", { account: { freeTier: false, usageUsd: 0, usageMonthlyUsd: 0 } }) };
+    const open = (headers: Record<string, string> = {}) =>
+      handleBudgets(new Request(`${ORIGIN}/chief-of-staff/models/setup/budgets`, { headers }), env.DB, userId, NOW, { secrets: testSecrets(), fetcher, plugins });
+    const html = await (await open()).text();
+    expect(html).toContain("No suggestion yet: no model is ready.");
+    const doc = documentOf(html);
+    const sent: Sent = [];
+    runScript(pageScripts(html), doc, `${ORIGIN}/chief-of-staff/models/setup/budgets`, sent, {
+      window: { addEventListener: () => {}, fetch: () => {}, cosBudgetBars: () => {} },
+      fetch: () => open({ accept: "application/json" }),
+    });
+    // Typed while the live read is out.
+    doc.getElementById("amount")!.value = "12";
+    await new Promise((r) => setTimeout(r, 50));
+    expect(sent).toEqual(["fetch /chief-of-staff/models/setup/budgets"]);
+    expect(doc.querySelector(".panel.budget")!.textContent).not.toContain("No suggestion yet");
+    expect(doc.querySelector(".panel.budget")!.textContent).toContain("Suggested");
+    expect(doc.querySelector("[data-accept]")).not.toBeNull();
+    expect(doc.getElementById("amount")!.value).toBe("12");
   });
 
   it("is on Budgets once the budget is set, read from OpenRouter server side, the key never on the page", async () => {

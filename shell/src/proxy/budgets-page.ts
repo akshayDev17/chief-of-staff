@@ -408,9 +408,9 @@ const BUDGETS_SCRIPT = String.raw`
     if (to && main.contains(to)) { var f = document.getElementById("amount"); if (f) { e.preventDefault(); f.focus(); f.select(); } }
   });
   // Drawn before OpenRouter's figure was read (data-live, AKS-179): the
-  // page's <main> asked for once, which reads it, and only its bar put in
-  // place, so nothing typed is touched. A form sent meanwhile answers with
-  // its own read.
+  // page's <main> asked for once, which reads it, and only the budget panel
+  // (the bar, the suggestion) put in place, what was typed in it carried over.
+  // A form sent meanwhile answers with its own read.
   if (main.getAttribute("data-live") !== null) {
     main.removeAttribute("data-live");
     fetch(location.pathname + location.search, { headers: { accept: "application/json" }, credentials: "same-origin" })
@@ -418,10 +418,17 @@ const BUDGETS_SCRIPT = String.raw`
       .then(function (j) {
         var tpl = document.createElement("template");
         tpl.innerHTML = j.main;
-        var fresh = tpl.content.querySelector("[data-budget-bar]"), mine = main.querySelector("[data-budget-bar]");
+        var fresh = tpl.content.querySelector(".panel.budget"), mine = main.querySelector(".panel.budget");
         if (busy || !fresh || !mine) return;
+        var typed = mine.querySelector("#amount"), days = mine.querySelector("[data-per-day]"), active = document.activeElement, id = active && active.id;
+        var amount = typed && typed.value, perDayValue = days && days.value;
         mine.replaceWith(fresh);
+        var box = main.querySelector("#amount"), field = main.querySelector("[data-per-day]");
+        if (box && amount !== null) box.value = amount;
+        if (field && perDayValue !== null) { field.value = perDayValue; rework(field); }
         if (window.cosBudgetBars) window.cosBudgetBars();
+        var back = id && document.getElementById(id);
+        if (back && back.focus) back.focus({ preventScroll: true });
       })
       .catch(function () {
         var src = main.querySelector("[data-key-source]");
