@@ -88,6 +88,17 @@ table.meter.cf .u-sub.unit { white-space: nowrap; }
 .tbl-wrap + .tbl-wrap { margin-top: 20px; }
 `;
 
+// On a phone the owner-cost table keeps Account, Time and Cost; numbers
+// never wrap (READOUT_CSS) and an email has no break point, so together they
+// came out a few pixels wider than the card and clipped Cost. There the time
+// wraps at its spaces and an email breaks only when it must; Cost stays whole.
+const ACCOUNTS_CSS = `
+@media (max-width: 639px) {
+  table.meter.accounts td:first-child, table.meter.accounts th:first-child { overflow-wrap: anywhere; }
+  table.meter.accounts .num:not(:last-child) { white-space: normal; }
+}
+`;
+
 // The meter minus Cloudflare, signed; "about 0" below the readout's smallest figure.
 const gap = (n: number, show: (n: number) => string): string => (Math.abs(n) < 0.0001 ? "about 0" : `${n > 0 ? "+" : "−"}${show(Math.abs(n))}`);
 
@@ -172,7 +183,7 @@ export function renderAdminUsersPage(input: AdminUsersInput): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Admin · Users · Chief of staff</title>
-<style>${PAGE_CSS}${CONTROLS_CSS}${READOUT_CSS}${CF_CSS}${TITLE_ROW_STYLE}</style>
+<style>${PAGE_CSS}${CONTROLS_CSS}${READOUT_CSS}${CF_CSS}${ACCOUNTS_CSS}${TITLE_ROW_STYLE}</style>
 </head>
 <body>
 <main class="screen">
@@ -182,7 +193,7 @@ ${adminHead(ADMIN_USERS_PATH)}
 <p class="small muted">Container time since ${dayMonth(input.from)}, for every account and the agent image's checks, as of ${hhmm(input.now)}. Today: ${meterMoney(allToday.usd)}.</p>
 </section>
 <section class="card" aria-labelledby="accounts-h"><h2 id="accounts-h">Owner-cost meter, per account</h2>
-<div class="tbl-wrap"><table class="meter" aria-labelledby="accounts-h">
+<div class="tbl-wrap"><table class="meter accounts" aria-labelledby="accounts-h">
 <thead><tr><th scope="col">Account</th><th scope="col" class="num wide">Today</th>${FIGURE_HEADS}</tr></thead>
 <tbody>
 ${rows}
