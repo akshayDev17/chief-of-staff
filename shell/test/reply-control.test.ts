@@ -148,6 +148,7 @@ describe("the reply control", () => {
     expect(html).toContain("Your answer to “Notice period?”");
     expect(html).toContain("If no answer comes by");
     expect(html).toContain("the run stops, unanswered");
+    expect(html).toContain("It resumes on this tag whatever tag new runs start on.");
     expect(html).not.toContain('http-equiv="refresh"');
     const home = await (await send(BASE)).text();
     expect(home).toContain("asks: “Notice period?”");
@@ -180,6 +181,7 @@ describe("the reply control", () => {
     expect(html).toContain("Ended: the sandbox was redeployed with an agent that can&#39;t continue this run.");
     expect(html).not.toContain("<h2>It asks you</h2>");
     expect(html).toContain("ended: the run finished before it was answered");
+    expect(html).not.toContain("It resumes on this tag");
   });
 
   it("asks nothing for a run that finished with its question still open, and an answer to it changes nothing", async () => {
