@@ -12,7 +12,8 @@
 //
 //   1. reads the rows every rebuild carries (KEPT_TABLES), from the tables
 //      that exist, and stops, changing nothing, if one could not be written
-//      back as one D1 statement;
+//      back within D1's statement limit (a long text value goes back in
+//      pieces, by the row's primary key);
 //   2. records D1's Time Travel bookmark (remote only), the point to restore
 //      to whatever the rebuild does; with none it stops, changing nothing;
 //   3. drops every table, newest first, and the AUTOINCREMENT counters;
@@ -82,15 +83,21 @@ try {
     }
   };
   const tablesNewestFirst = () => query("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY rowid DESC").map((r) => r.name);
+  // Each table's columns, and its primary key's columns in key order.
   const columnsOf = (tables) =>
-    Object.fromEntries(queries(tables.map((t) => `SELECT name FROM pragma_table_info('${t}')`)).map((rows, i) => [tables[i], rows.map((r) => r.name)]));
+    Object.fromEntries(
+      queries(tables.map((t) => `SELECT name, pk FROM pragma_table_info('${t}')`)).map((rows, i) => [
+        tables[i],
+        { names: rows.map((r) => r.name), key: rows.filter((r) => r.pk > 0).sort((a, b) => a.pk - b.pk).map((r) => r.name) },
+      ]),
+    );
 
   // 1. The carried rows, from the tables that exist.
   const before = tablesNewestFirst();
   const present = KEPT_TABLES.filter((t) => before.includes(t));
   const columnsBefore = columnsOf(present);
   const kept = queries(present.map(keptRowsQuery)).map((rows, i) => ({ table: present[i], rows, columns: columnsBefore[present[i]] }));
-  const long = kept.flatMap(({ table, rows, columns }) => tooLong(restoreStatements(table, rows, columns)).map(() => table));
+  const long = kept.flatMap(({ table, rows, columns }) => tooLong(restoreStatements(table, rows, columns.names, columns.key)).map(() => table));
   if (long.length) throw new Error(`a carried row of ${[...new Set(long)].join(", ")} is longer than one D1 statement allows; nothing was changed`);
 
   // 2. The undo.
@@ -126,9 +133,9 @@ try {
       continue;
     }
     const now = columnsAfter[table];
-    const gone = columns.filter((c) => !now.includes(c));
+    const gone = columns.names.filter((c) => !now.names.includes(c));
     if (gone.length && rows.length) leftBehind[table] = gone;
-    restore.push(...restoreStatements(table, rows, now));
+    restore.push(...restoreStatements(table, rows, now.names, now.key));
     carried[table] = rows.length;
   }
   runFile(restore, "restore.sql", "putting the carried rows back");

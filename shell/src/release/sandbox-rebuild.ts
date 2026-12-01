@@ -5,7 +5,7 @@
 //   rebuildRefusal(config, base, sandbox) -> why not, or undefined   only the sandbox's own database
 //   keptRowsQuery(table) -> SQL                                        the rows a rebuild carries
 //   wipeStatements(tables) -> SQL[]                                    every table dropped, newest first
-//   restoreStatements(table, rows, columns) -> SQL[]                   the rows put back, by common columns
+//   restoreStatements(table, rows, columns, key) -> SQL[]              the rows put back, by common columns
 //   tooLong(statements) -> SQL[]                                       statements D1 would refuse
 //
 // Each sandbox deploy empties the sandbox's database in place, applies the
@@ -23,9 +23,14 @@ export type Row = Record<string, unknown>;
 // every vault seal and names their Chief object; the vault; the OpenRouter
 // and NodeMaven connections; the budget; the model picks; and the
 // unfinished runs, so the sandbox's run sweep still ends a previous branch's
-// runs (src/agent/sandbox-runs.ts). Anything else is rebuilt empty: prices
-// refill on Refresh model list or the daily refresh, the spend ledger
-// restarts, and the deploy records its own agent image.
+// runs (src/agent/sandbox-runs.ts); and the current price snapshot, with its
+// price rows, OpenRouter catalogue, strength figures, host-read state and the
+// strength lines. A task's saved model counts as offered only while the
+// current snapshot lists it (src/models/test-model.ts listOffer), so without
+// it every saved model reads as withdrawn and a run's first model call is
+// refused, until someone presses Refresh model list (walk of 2026-12-01).
+// Anything else is rebuilt empty: older snapshots, the spend ledger, and the
+// agent images (the deploy records its own).
 export const KEPT_TABLES: readonly string[] = [
   "users",
   "vault_keys",
@@ -40,14 +45,35 @@ export const KEPT_TABLES: readonly string[] = [
   "model_price_caps",
   "model_latest_tests",
   "agent_runs",
+  "price_snapshots",
+  "model_price_rows",
+  "openrouter_catalogs",
+  "model_price_figures",
+  "price_host_reads",
+  "strength_lines",
 ];
 
-const KEPT_WHERE: Record<string, string> = { agent_runs: "finished_at IS NULL" };
+// The snapshot the app reads as current (src/prices/store.ts currentSnapshot).
+const CURRENT_SNAPSHOT = "(SELECT id FROM price_snapshots WHERE status != 'rolled_back' ORDER BY id DESC LIMIT 1)";
+
+const KEPT_WHERE: Record<string, string> = {
+  agent_runs: "finished_at IS NULL",
+  price_snapshots: `id = ${CURRENT_SNAPSHOT}`,
+  model_price_rows: `snapshot_id = ${CURRENT_SNAPSHOT}`,
+  openrouter_catalogs: `snapshot_id = ${CURRENT_SNAPSHOT}`,
+  model_price_figures: `snapshot_id = ${CURRENT_SNAPSHOT}`,
+  price_host_reads: `snapshot_id = ${CURRENT_SNAPSHOT}`,
+};
 
 // D1's limit on one SQL statement ("Maximum SQL statement length | 100,000
 // bytes (100 KB)", developers.cloudflare.com/d1/platform/limits/, modified
 // 2026-11-30).
 export const MAX_STATEMENT_BYTES = 100_000;
+
+// A carried text value whose literal is longer than this goes back in
+// pieces: the row is inserted with it empty, then each piece is appended by
+// the row's primary key. The stored OpenRouter catalogue is one such value.
+export const PIECE_BYTES = 50_000;
 
 const NAME = /^[a-z_][a-z0-9_]*$/;
 const quoteName = (name: string): string => {
@@ -104,25 +130,55 @@ export function wipeStatements(tablesNewestFirst: readonly string[]): string[] {
   return [...drop.map((t) => `DROP TABLE ${quoteName(t)}`), ...counters];
 }
 
+const quoted = (text: string): string => `'${text.replaceAll("'", "''")}'`;
+const bytes = (text: string): number => new TextEncoder().encode(text).length;
+
 const literal = (value: unknown, where: string): string => {
   if (value === null) return "NULL";
   if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  if (typeof value === "string") return `'${value.replaceAll("'", "''")}'`;
+  if (typeof value === "string") return quoted(value);
   throw new Error(`${where} holds a value this rebuild cannot write back (${typeof value})`);
 };
+
+// `text` cut, by whole characters, into pieces whose literals each stay
+// within PIECE_BYTES.
+function pieces(text: string): string[] {
+  const out: string[] = [];
+  let piece = "";
+  let size = 0;
+  for (const ch of text) {
+    const n = bytes(ch) * (ch === "'" ? 2 : 1);
+    if (size + n > PIECE_BYTES && piece) {
+      out.push(piece);
+      piece = "";
+      size = 0;
+    }
+    piece += ch;
+    size += n;
+  }
+  if (piece) out.push(piece);
+  return out;
+}
 
 // One INSERT per row, naming only the columns the rebuilt table has: a
 // column a dropped branch added is left behind with its table, and a column
 // the new schema adds takes its default. `wrangler d1 execute` takes no
-// bound parameters, so each value is written as an SQL literal.
-export function restoreStatements(table: string, rows: readonly Row[], columns: readonly string[]): string[] {
+// bound parameters, so each value is written as an SQL literal. A text value
+// longer than PIECE_BYTES is inserted empty and then appended piece by piece
+// by the row's primary key (`key`), so no statement passes D1's limit.
+export function restoreStatements(table: string, rows: readonly Row[], columns: readonly string[], key: readonly string[]): string[] {
   const has = new Set(columns);
-  return rows.map((row) => {
+  return rows.flatMap((row) => {
     const names = Object.keys(row).filter((c) => has.has(c));
-    const values = names.map((c) => literal(row[c], `${table}.${c}`));
-    return `INSERT INTO ${quoteName(table)} (${names.map(quoteName).join(", ")}) VALUES (${values.join(", ")})`;
+    const long = names.filter((c) => typeof row[c] === "string" && bytes(quoted(row[c] as string)) > PIECE_BYTES);
+    if (long.length && !key.length) throw new Error(`${table} has a long value and no primary key to write it back by`);
+    const values = names.map((c) => (long.includes(c) ? "''" : literal(row[c], `${table}.${c}`)));
+    const where = key.map((k) => `${quoteName(k)} = ${literal(row[k], `${table}.${k}`)}`).join(" AND ");
+    return [
+      `INSERT INTO ${quoteName(table)} (${names.map(quoteName).join(", ")}) VALUES (${values.join(", ")})`,
+      ...long.flatMap((c) => pieces(row[c] as string).map((p) => `UPDATE ${quoteName(table)} SET ${quoteName(c)} = ${quoteName(c)} || ${quoted(p)} WHERE ${where}`)),
+    ];
   });
 }
 
-export const tooLong = (statements: readonly string[]): string[] =>
-  statements.filter((s) => new TextEncoder().encode(s).length > MAX_STATEMENT_BYTES);
+export const tooLong = (statements: readonly string[]): string[] => statements.filter((s) => bytes(s) > MAX_STATEMENT_BYTES);

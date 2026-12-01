@@ -526,20 +526,26 @@ deployed code and a dropped branch's tables and columns never outlive it:
    `vault_keys`, `vault_items`, `provider_connections`,
    `nodemaven_connection`, `nodemaven_sub_users`, `provider_budgets`,
    `task_routes`, `user_models`, `provider_model_lists`, `model_price_caps`,
-   `model_latest_tests` and the unfinished `agent_runs`;
+   `model_latest_tests`, the unfinished `agent_runs`, and the current price
+   snapshot (its `price_snapshots` row, `model_price_rows`,
+   `openrouter_catalogs`, `model_price_figures` and `price_host_reads`) with
+   `strength_lines`, without which every saved task model reads as withdrawn
+   until Refresh model list;
 2. records D1's Time Travel bookmark;
 3. empties the database in place: every table dropped, newest first,
    leaving its id, so its Time Travel history stays;
 4. applies the branch's own `migrations/` folder, all of it, to it;
-5. puts those rows back, naming only the columns the rebuilt tables have.
+5. puts those rows back, naming only the columns the rebuilt tables have; a
+   text value too long for one D1 statement (the stored catalogue) goes back
+   in pieces, by the row's primary key.
 
 It is refused, touching nothing, unless `SHELL_CONFIG` binds the very
 database `wrangler.sandbox.jsonc` names, by name and id, and its pages carry
 the Sandbox label; the real app's pipelines never run it. It prints no row.
 The vault rows are ciphertext under the sandbox's own `VAULT_KEY`, a Worker
 secret the rebuild does not touch, so the owner's sandbox connections keep
-working. Prices refill on Refresh model list or at the 06:00 UTC refresh,
-and the sandbox's spend restarts from zero; nothing else is carried.
+working, with the task models they picked. The sandbox's spend restarts
+from zero; nothing else is carried.
 `make rebuild-check` runs it against local D1 databases.
 
 When it fails after emptying the database, it prints the restore command

@@ -3,8 +3,9 @@
 // for real against local D1 databases (in the directory given), the way the
 // sandbox pipeline runs it against the sandbox's, and checks that a dropped
 // branch's table and column are gone after it, the schema is a fresh
-// database's, the carried rows are back under the same ids while everything
-// else is empty, a rebuild of an empty database and a second rebuild both
+// database's, the carried rows are back under the same ids (the current
+// price snapshot among them, its catalogue longer than one D1 statement
+// whole) while everything else is empty, a rebuild of an empty database and a second rebuild both
 // work, and it refuses, changing nothing, any config but the sandbox's.
 // Every row is made up. No account is touched.
 //
@@ -78,11 +79,22 @@ query(
     `INSERT INTO nodemaven_sub_users (user_id, nodemaven_id, created_at) VALUES ('${U}', 'example-sub-user', '${T}')`,
     `INSERT INTO agent_runs (run_id, user_id, type, image_tag, started_at) VALUES ('run-open', '${U}', 'example', 'agent-v0.0.0-1', '${T}')`,
     `INSERT INTO agent_runs (run_id, user_id, type, image_tag, started_at, finished_at) VALUES ('run-done', '${U}', 'example', 'agent-v0.0.0-1', '${T}', '${T}')`,
-    `INSERT INTO price_snapshots (taken_at, status, results) VALUES ('${T}', 'good', '[]')`,
+    `INSERT INTO price_snapshots (id, taken_at, status, results) VALUES (1, '${T}', 'good', '[]'), (2, '${T}', 'good', '[{"source":"o''r"}]'), (3, '${T}', 'rolled_back', '[]')`,
+    // The current snapshot's catalogue, about 280 KB with quotes in it: back in pieces.
+    `INSERT INTO openrouter_catalogs (snapshot_id, read_at, catalog) VALUES (1, '${T}', '{}'), (2, '${T}', '{"models":[' || replace(hex(zeroblob(20000)), '00', '{"id":"o''b"},') || '{}]}')`,
+    `INSERT INTO model_price_rows (snapshot_id, provider, model, deployment, region, token_kind, long_prompt, batch, usd_per_mtok, source, date_read) VALUES
+       (1, 'openrouter', 'example/model', 'global', 'global', 'input', 0, 0, 1, 'openrouter', '2026-12-01'),
+       (2, 'openrouter', 'example/model', 'global', 'global', 'input', 0, 0, 1.5, 'openrouter', '2026-12-01'),
+       (2, 'openrouter', 'example/model', 'global', 'global', 'output', 0, 0, 6, 'openrouter', '2026-12-01')`,
+    `INSERT INTO model_price_figures (snapshot_id, provider, model, usd_per_mtok, basis, read_at) VALUES (2, 'openrouter', 'example/model', 2.5, 'hosts', '${T}')`,
+    `INSERT INTO price_host_reads (snapshot_id, waiting, done, queued_at, finished_at) VALUES (2, 1, 1, '${T}', '${T}')`,
+    `INSERT INTO strength_lines (month, lower_usd, upper_usd, lower_raw, upper_raw, models, snapshot_id, computed_at) VALUES ('2026-12', 1, 5, 1.1, 4.9, 300, 2, '${T}')`,
     `INSERT INTO dropped_branch (y) VALUES ('a')`,
   ].join(";\n"),
 );
 rmSync(join(dir, "migrations", "9999_dropped_branch.sql"));
+const catalogBefore = query("sandbox", "SELECT length(catalog) AS n, catalog FROM openrouter_catalogs WHERE snapshot_id = 2")[0];
+if (catalogBefore.n < 200_000) throw new Error(`the test catalogue is only ${catalogBefore.n} characters`);
 
 // Refused, changing nothing: the real app's config, and SHELL_CONFIG unset.
 const counts = () => query("sandbox", "SELECT (SELECT count(*) FROM users) AS users, (SELECT count(*) FROM dropped_branch) AS dropped");
@@ -109,6 +121,12 @@ deepStrictEqual(result.carried, {
   model_price_caps: 0,
   model_latest_tests: 0,
   agent_runs: 1,
+  price_snapshots: 1,
+  model_price_rows: 2,
+  openrouter_catalogs: 1,
+  model_price_figures: 1,
+  price_host_reads: 1,
+  strength_lines: 1,
 });
 deepStrictEqual(result.leftBehind, { provider_connections: ["dropped_column"] });
 deepStrictEqual(schema("sandbox"), fresh);
@@ -120,7 +138,16 @@ deepStrictEqual(query("sandbox", "SELECT name, sealed FROM vault_items WHERE use
 deepStrictEqual(query("sandbox", "SELECT fields, has_credit FROM provider_connections"), [{ fields: '{"a":"b"}', has_credit: 1 }]);
 deepStrictEqual(query("sandbox", "SELECT monthly_usd FROM provider_budgets"), [{ monthly_usd: 7.5 }]);
 deepStrictEqual(query("sandbox", "SELECT run_id FROM agent_runs"), [{ run_id: "run-open" }]);
-deepStrictEqual(query("sandbox", "SELECT count(*) AS n FROM price_snapshots"), [{ n: 0 }]);
+deepStrictEqual(query("sandbox", "SELECT id, results FROM price_snapshots"), [{ id: 2, results: '[{"source":"o\'r"}]' }]);
+deepStrictEqual(query("sandbox", "SELECT snapshot_id, length(catalog) AS n, catalog FROM openrouter_catalogs"), [{ snapshot_id: 2, n: catalogBefore.n, catalog: catalogBefore.catalog }]);
+deepStrictEqual(query("sandbox", "SELECT snapshot_id, token_kind, usd_per_mtok FROM model_price_rows ORDER BY token_kind"), [
+  { snapshot_id: 2, token_kind: "input", usd_per_mtok: 1.5 },
+  { snapshot_id: 2, token_kind: "output", usd_per_mtok: 6 },
+]);
+deepStrictEqual(query("sandbox", "SELECT snapshot_id, basis FROM model_price_figures"), [{ snapshot_id: 2, basis: "hosts" }]);
+deepStrictEqual(query("sandbox", "SELECT month, snapshot_id FROM strength_lines"), [{ month: "2026-12", snapshot_id: 2 }]);
+// A refresh after the rebuild numbers its snapshot after the carried one.
+deepStrictEqual(query("sandbox", "SELECT seq FROM sqlite_sequence WHERE name = 'price_snapshots'"), [{ seq: 2 }]);
 
 // Again, on the database it just rebuilt: the same rows, the same schema.
 const again = rebuilt("sandbox");
