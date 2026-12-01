@@ -12,7 +12,7 @@ import { handleProviders, isProvidersPath } from "./providers/page";
 import { handleTaskModels, isTaskModelsPath } from "./models/picker-page";
 import { handleBudgets } from "./proxy/budgets-page";
 import { handleUsage, isUsagePath } from "./models/usage-page";
-import { ADD_MODEL_PATH, BUDGETS_PATH, HEALTH_PATH, isAppPath, isHomePath, PRICE_TABLE_PATH, PROVIDERS_PATH, REPLY_CONTROL_PATH, STORAGE_CHECK_PATH } from "./paths";
+import { ADD_MODEL_PATH, ADMIN_PATH, BUDGETS_PATH, HEALTH_PATH, isAppPath, isHomePath, PRICE_TABLE_PATH, PROVIDERS_PATH, REPLY_CONTROL_PATH, STORAGE_CHECK_PATH } from "./paths";
 import { userFromAccess } from "./users";
 import type { Chief } from "./objects/chief";
 import type { Owner } from "./objects/owner";
@@ -145,6 +145,11 @@ async function answerAppRequest(request: Request, env: Env): Promise<Response> {
   // opens the first of them until the dashboard has a home screen.
   if (isHomePath(url.pathname) && request.method === "GET") {
     return Response.redirect(`${url.origin}${PROVIDERS_PATH}`, 302);
+  }
+  // Admin's own address opens its first tab, Admin · Runs (admin-tabs.ts),
+  // whose heading row's tabs reach the other Admin pages (AKS-176).
+  if ((url.pathname === ADMIN_PATH || url.pathname === `${ADMIN_PATH}/`) && request.method === "GET") {
+    return Response.redirect(`${url.origin}${REPLY_CONTROL_PATH}`, 302);
   }
   // The signed-in user's own budgets; a token naming no person is refused.
   if (url.pathname === BUDGETS_PATH && (request.method === "GET" || request.method === "POST")) {

@@ -31,7 +31,7 @@
 import { BUDGETS_PATH, PROVIDERS_PATH } from "../paths";
 import { esc, nbDate } from "../prices/page";
 import type { Provider } from "../prices/types";
-import { modelsSubtabs, nextAction, SETUP_TABS } from "../models/setup-tabs";
+import { modelsHead, nextAction, SETUP_TABS } from "../models/setup-tabs";
 import { PAGE_STYLE } from "../providers/page-style";
 import type { SecretStore } from "../providers/secrets";
 import { BAR_CSS, BAR_JS, budgetText, money, readKeyFigure, renderBudgetBar, type KeyFigure } from "./budget-bar";
@@ -241,7 +241,7 @@ export function renderMain(state: BudgetsState): string {
   // A problem has its own place under the amount field; with no field (not
   // connected) it shows here.
   const problem = flash.problem && !state.connection ? `<div class="banner warn" role="alert">${esc(flash.problem)}</div>` : "";
-  return `<div class="title-row"><h1>Models</h1>${modelsSubtabs("setup")}</div>
+  return `${modelsHead("setup")}
 ${tabsLine()}
 ${said}${problem}
 <section class="block" aria-labelledby="h-budget">

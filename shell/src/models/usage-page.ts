@@ -68,7 +68,8 @@ import type { ConnectionFields, PluginRegistry } from "../proxy/plugin";
 import { TEST_TASK } from "../proxy/proxy";
 import { MAKER_CHIPS_HTML, MAKER_FILTER_CSS, MAKER_FILTER_HTML, MAKER_FILTER_JS, makerKey, makerRowAttrs, nameMakers } from "./maker-filter";
 import { readKeySpend, readMonthChecks, type KeySpend, type MonthChecks } from "../proxy/checks";
-import { modelsSubtabs } from "./setup-tabs";
+import { modelsHead } from "./setup-tabs";
+import { TITLE_ROW_STYLE } from "../providers/page-style";
 import { taskById } from "./tasks";
 import { readMonthUsage, type MonthUsage, type UsageLine } from "./usage";
 import { CHECKS_CSS, renderChecksCard } from "./usage-checks";
@@ -321,12 +322,11 @@ export function renderUsagePage(input: UsagePageInput): string {
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Models · Usage · Chief of staff</title>
-<style>${PAGE_CSS}${CONTROLS_CSS}${BAR_CSS}${MAKER_FILTER_CSS}${CSS}${CHECKS_CSS}</style>
+<style>${PAGE_CSS}${CONTROLS_CSS}${BAR_CSS}${MAKER_FILTER_CSS}${CSS}${CHECKS_CSS}${TITLE_ROW_STYLE}</style>
 </head>
 <body>
 <main class="screen">
-<h1>Models</h1>
-${modelsSubtabs("usage")}
+${modelsHead("usage")}
 ${connect}
 ${spendCard(input, step)}
 ${checksCard(input)}

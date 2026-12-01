@@ -46,7 +46,7 @@
 
 import { readAccountList, refreshAccountList } from "../models/account-list";
 import { parsePriceCap, savePriceCap } from "../models/price-caps";
-import { modelsSubtabs, nextAction, SETUP_TABS } from "../models/setup-tabs";
+import { modelsHead, nextAction, SETUP_TABS } from "../models/setup-tabs";
 import { readAccountLive, readReadyModels, readTable } from "../models/ready";
 import { readTaskRoutes } from "../models/tasks";
 import { isVerdict, MODEL_HELP_REASONS, PRECHECK_REFUSALS, refusalFix, refusalText, testOne, type TestRefusal } from "../models/test-model";
@@ -198,7 +198,7 @@ ${MAKER_CHIPS_HTML}
 </div>
 </section>`;
   }
-  return `<div class="title-row"><h1>Models</h1>${modelsSubtabs("setup")}</div>
+  return `${modelsHead("setup")}
 ${tabsLine()}
 <div data-part="banner">${bannerPart(state)}</div>
 <section class="block" aria-labelledby="h-provider">

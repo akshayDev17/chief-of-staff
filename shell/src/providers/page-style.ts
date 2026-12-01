@@ -5,8 +5,10 @@
 
 import { MAKER_FILTER_CSS } from "../models/maker-filter";
 
-export const PAGE_STYLE = `
-:root {
+// The sheet's tokens, set on `scope`: the whole page here, or one part of
+// a page that is on another sheet.
+const tokens = (scope: string) => `
+${scope} {
   color-scheme: light dark;
   --ground: #f6f5f3; --surface: #ffffff; --raised: #f8f7f5; --active: #ecebe7;
   --border: #e9e7e2; --rule: #f0eeea; --control: #cdc9c1; --control-hover: #a9a49a;
@@ -25,7 +27,7 @@ export const PAGE_STYLE = `
   --card-pad: 20px; --control-h: 36px; --row-h: 54px; --t: 150ms;
 }
 @media (prefers-color-scheme: dark) {
-  :root {
+  ${scope} {
     --ground: #171614; --surface: #201f1c; --raised: #262522; --active: #302e2a;
     --border: #3a3732; --rule: #2d2b27; --control: #4d4943; --control-hover: #6e695f;
     --text: #ece8e1; --muted: #a39d92; --faint: #9a9489; --disabled-ink: #7d776d;
@@ -38,6 +40,48 @@ export const PAGE_STYLE = `
     --mark: #5a4a12; --shadow: rgba(0, 0, 0, .5);
   }
 }
+`;
+
+// The page width and the heading row: the page's title on the left, its tab
+// control on the right. The scrollbar's space is kept on every tab page,
+// so the row is in one place whether the tab under it scrolls or fits
+// (where scrollbars take space: Windows, Linux, a Mac set to show them).
+const TITLE_ROW = `
+html { scrollbar-gutter: stable; }
+.screen { max-width: 1200px; margin: 0 auto; padding: 32px 24px 96px; }
+.title-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.title-row h1 { font-size: var(--fs-title); line-height: 32px; font-weight: 700; margin: 0; }
+.subtabs { display: inline-flex; background: var(--active); border-radius: var(--radius-control); padding: 3px; gap: 2px; }
+.subtabs span, .subtabs a { padding: 4px 14px; border-radius: 4px; font-size: var(--fs-small); line-height: 20px; color: var(--muted); text-decoration: none; }
+.subtabs .on { background: var(--surface); color: var(--text); }
+.subtabs a:hover { color: var(--text); }
+.subtabs a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (max-width: 640px) { .screen { padding: 20px 16px 72px; } .title-row { flex-wrap: wrap; } }
+@view-transition { navigation: auto; }
+.title-row { view-transition-name: title-row; }
+.subtabs .on { view-transition-name: tab-on; }
+::view-transition-group(*) { animation-duration: 180ms; }
+@media (prefers-reduced-motion: reduce) { ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; } }
+`;
+
+// A page's heading row (AKS-178): its title, then its tabs as the grey
+// segmented control, the tab at `current` (an href) white and not a link.
+// The tabs are plain links, so the address, back, a direct link, refresh and
+// a page without script all work as for any page. Every page that draws this
+// row opts in to cross-document view transitions (TITLE_ROW above), so in a
+// browser that has them, switching tabs holds the row still, slides the white
+// tab to its new place and fades only the content below: no reload flash.
+export interface Tab {
+  label: string;
+  href: string;
+}
+
+export function tabHead(title: string, label: string, tabs: readonly Tab[], current: string): string {
+  const items = tabs.map((t) => (t.href === current ? `<span class="on" aria-current="page">${t.label}</span>` : `<a href="${t.href}">${t.label}</a>`)).join("");
+  return `<div class="title-row"><h1>${title}</h1><nav class="subtabs" aria-label="${label}">${items}</nav></div>`;
+}
+
+export const PAGE_STYLE = `${tokens(":root")}
 *, *::before, *::after { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body { margin: 0; background: var(--ground); color: var(--text); font: var(--fs-body)/1.45 var(--font); }
@@ -51,16 +95,7 @@ a { color: var(--accent); }
 .small { font-size: var(--fs-small); }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 form.inline { display: contents; }
-
-.screen { max-width: 1200px; margin: 0 auto; padding: 32px 24px 96px; }
-.title-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-h1 { font-size: var(--fs-title); line-height: 32px; font-weight: 700; }
-.subtabs { display: inline-flex; background: var(--active); border-radius: var(--radius-control); padding: 3px; gap: 2px; }
-.subtabs span, .subtabs a { padding: 4px 14px; border-radius: 4px; font-size: var(--fs-small); line-height: 20px; color: var(--muted); text-decoration: none; }
-.subtabs .on { background: var(--surface); color: var(--text); }
-.subtabs a:hover { color: var(--text); }
-.subtabs a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.tabs { display: flex; gap: 28px; margin-top: 18px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
+${TITLE_ROW}.tabs { display: flex; gap: 28px; margin-top: 18px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; }
 .tabs a, .tabs span { padding: 10px 0 9px; font-size: var(--fs-body); color: var(--muted); white-space: nowrap; border-bottom: 2px solid transparent; margin-bottom: -1px; text-decoration: none; }
 .tabs a:hover { color: var(--text); }
 .tabs [aria-current] { color: var(--text); font-weight: 700; border-bottom-color: var(--text); }
@@ -225,8 +260,6 @@ details > summary { cursor: pointer; color: var(--accent); width: fit-content; f
 .next-row { margin-top: 40px; display: flex; justify-content: flex-end; }
 
 @media (max-width: 640px) {
-  .screen { padding: 20px 16px 72px; }
-  .title-row { flex-wrap: wrap; }
   .tabs { gap: 14px; margin-top: 14px; }
   .tabs a, .tabs span { font-size: 13px; }
   .list-head .w { display: none; }
@@ -259,6 +292,18 @@ details > summary { cursor: pointer; color: var(--accent); width: fit-content; f
   .reading { margin: 10px 12px 6px; }
 }
 @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 2.4s; } .bar i, .btn { transition: none; } }
+`;
+
+// The page width, ground and heading row, for a tab page on another sheet
+// (Models · Usage, Admin · Runs and Users, on prices/page.ts's), so it
+// reads as the same page as its Setup or NodeMaven sibling: this sheet's
+// tokens (the same text, muted and accent as that sheet's), its ground, and
+// the gap under the row that Setup's tab line and NodeMaven's first block
+// leave. The rest of the page keeps its own sheet.
+export const TITLE_ROW_STYLE = `${tokens(":root")}
+body { background: var(--ground); }
+${TITLE_ROW}.title-row + * { margin-top: 18px; }
+@media (max-width: 640px) { .title-row + * { margin-top: 14px; } }
 `;
 
 // Without scripts: no search or filters (they need the script), every

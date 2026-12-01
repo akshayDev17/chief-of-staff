@@ -83,7 +83,7 @@ import type { Viewer } from "../providers/page";
 import type { Link, PluginRegistry } from "../proxy/plugin";
 import { PROVIDER_NAMES } from "../proxy/proxy";
 import { budgetText, money } from "../proxy/budget-bar";
-import { modelsSubtabs, nextAction, SETUP_TABS } from "./setup-tabs";
+import { modelsHead, nextAction, SETUP_TABS } from "./setup-tabs";
 import { tryTask, type TryFailure, type TryOutcome } from "./try-task";
 import { readModelNames, readToReady } from "./picker-data";
 import { readAllowedLive } from "./account-list";
@@ -547,7 +547,7 @@ export function renderMain(input: PickerPageInput): string {
   ].join("");
   const primaryNext = !pending && !free && fixAt === -1;
   const next = `${help}${nextAction(TASK_MODELS_PATH, primaryNext ? "btn primary" : "btn")}`;
-  return `<div class="title-row"><h1>Models</h1>${modelsSubtabs("setup")}</div>
+  return `${modelsHead("setup")}
 ${tabsLine()}
 <div data-part="banner">${banner}</div>
 <section class="block" aria-labelledby="h-tasks">
