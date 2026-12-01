@@ -7,6 +7,8 @@
 // stops the release, that an image in such a seam is never recorded, that
 // recording the same image again passes and another under its tag does not,
 // that a live check passes for a release only on its own Worker version,
+// asking again while another version answers or a ConnectTimeout fails it,
+// failing at once on any other failure and plainly when its bound runs out,
 // that retiring keeps the current tag, the previous one and any an
 // unfinished run uses (migration 0021), and that the sandbox alone keeps
 // only its own image in its map and forgets every other kept tag once no
@@ -164,17 +166,73 @@ exec node --no-warnings "${join(d1Bin, "d1.mjs")}" "$@"
     if (keptRows() !== recorded) fail(`refusing another image changed the kept images: ${keptRows()}`);
   }
 
-  // A live check answered by a Worker version: it passes only on the
-  // version the release names, when it names one.
-  const answered = [{ id: 7, done_at: "2026-11-29T00:01:00Z", ok: 1, worker_version: "v-old", worker_tag: "shell-v0.1.0-6", result: "{}" }];
-  const anyVersion = run(["check", "agent-v0.1.0-1", by], answered);
-  if (anyVersion.status !== 0) fail(`a passed check failed: ${anyVersion.stderr}`);
-  const sameVersion = run(["check", "agent-v0.1.0-1", by, "shell-v0.1.0-6"], answered);
-  if (sameVersion.status !== 0) fail(`a check on the named Worker version failed: ${sameVersion.stderr}`);
-  const otherVersion = run(["check", "agent-v0.1.0-1", by, "shell-v0.1.0-7"], answered);
-  if (otherVersion.status === 0 || !otherVersion.stderr.includes("ran on Worker version shell-v0.1.0-6, not shell-v0.1.0-7")) {
-    fail(`a check another Worker version ran passed for the release: ${otherVersion.stderr}`);
+  // A live check, against a stand-in for the Worker's cron: each check the
+  // script asks for gets the next answer in line, at once (so the script
+  // never sleeps), and a check past the end of the line stays unanswered.
+  // It passes only on the Worker version the release names, when it names
+  // one. An answer from another version, or a check a ConnectTimeout
+  // failed, is asked again and logged; any other failure fails at once; and
+  // when CHECK_TIMEOUT_S runs out, the failure names the last answer.
+  const cronBin = join(dir, "cron-bin");
+  mkdirSync(cronBin);
+  const answers = join(dir, "answers.json");
+  const asked = join(dir, "asked");
+  writeFileSync(
+    join(cronBin, "cron.mjs"),
+    `import { appendFileSync, readFileSync } from "node:fs";
+const sql = process.argv.at(-1);
+const reply = (results) => process.stdout.write(JSON.stringify([{ results, success: true }]));
+if (sql.startsWith("INSERT INTO agent_image_checks")) {
+  appendFileSync(${JSON.stringify(asked)}, "asked\\n");
+  reply([{ id: readFileSync(${JSON.stringify(asked)}, "utf8").trim().split("\\n").length }]);
+} else {
+  const id = Number(/WHERE id = (\\d+)/.exec(sql)[1]);
+  const answer = JSON.parse(readFileSync(${JSON.stringify(answers)}, "utf8"))[id - 1];
+  reply([answer ? { done_at: "2026-12-01T15:01:41Z", worker_version: "v-" + answer.worker_tag, ...answer, result: JSON.stringify(answer.result) } : { done_at: null }]);
+}
+`,
+  );
+  writeFileSync(join(cronBin, "npx"), `#!/usr/bin/env bash\nexec node --no-warnings "${join(cronBin, "cron.mjs")}" "$@"\n`);
+  chmodSync(join(cronBin, "npx"), 0o755);
+  const five = (status) => Object.fromEntries(["sessions.cos", "hub.cos", "vault.cos", "models.cos", "files.cos"].map((n) => [n, status]));
+  // As run 46673012184 recorded it: the host outside the five names timed
+  // out connecting, as it must with the internet switched off.
+  const passed = (worker_tag) => ({ ok: 1, worker_tag, result: { ok: true, names: five({ status: 200 }), internet: { "example.com": { error: "ConnectTimeout: " } } } });
+  const timedOut = (worker_tag) => ({ ok: 0, worker_tag, result: { ok: false, names: { ...five({ status: 200 }), "hub.cos": { error: "ConnectTimeout: " } }, internet: { "example.com": { error: "ConnectTimeout: " } } } });
+  const broken = (worker_tag) => ({ ok: 0, worker_tag, result: { ok: false, names: { ...five({ status: 200 }), "vault.cos": { status: 500 } }, internet: { "example.com": { error: "ConnectTimeout: " } } } });
+  const check = (line, workerTag, env = {}) => {
+    writeFileSync(answers, JSON.stringify(line));
+    rmSync(asked, { force: true });
+    const done = spawnSync("node", [script, "check", "agent-v0.1.0-9", by, ...(workerTag ? [workerTag] : [])], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { PATH: `${cronBin}:${process.env.PATH}`, CLOUDFLARE_ACCOUNT_ID: ACCOUNT, ...env },
+    });
+    return { ...done, asks: existsSync(asked) ? readFileSync(asked, "utf8").trim().split("\n").length : 0 };
+  };
+  const anyVersion = check([passed("shell-v0.1.0-65")]);
+  if (anyVersion.status !== 0 || anyVersion.asks !== 1) fail(`a passed check naming no Worker version failed: ${anyVersion.stdout}${anyVersion.stderr}`);
+  const sameVersion = check([passed("shell-v0.1.0-66")], "shell-v0.1.0-66");
+  if (sameVersion.status !== 0 || sameVersion.asks !== 1) fail(`a check passed on the named Worker version failed: ${sameVersion.stdout}${sameVersion.stderr}`);
+  const switched = check([passed("shell-v0.1.0-65"), broken("shell-v0.1.0-65"), passed("shell-v0.1.0-66")], "shell-v0.1.0-66");
+  if (switched.status !== 0 || switched.asks !== 3) fail(`a check the old Worker version answered first did not pass on the new one: ${switched.stdout}${switched.stderr}`);
+  if (!switched.stdout.includes("check 1: Worker version shell-v0.1.0-65 was still answering, not shell-v0.1.0-66, the release just deployed; asking again as check 2")) {
+    fail(`the wait for the new Worker version was not logged: ${switched.stdout}`);
   }
+  const retried = check([timedOut("shell-v0.1.0-66"), passed("shell-v0.1.0-66")], "shell-v0.1.0-66");
+  if (retried.status !== 0 || retried.asks !== 2 || !retried.stdout.includes("check 1: it failed on a ConnectTimeout on Worker version shell-v0.1.0-66; asking again as check 2")) {
+    fail(`a check a ConnectTimeout failed was not asked again: ${retried.stdout}${retried.stderr}`);
+  }
+  const failed = check([broken("shell-v0.1.0-66"), passed("shell-v0.1.0-66")], "shell-v0.1.0-66");
+  if (failed.status === 0 || failed.asks !== 1 || !failed.stderr.includes("agent-images: check 1 of agent-v0.1.0-9: it failed on Worker version shell-v0.1.0-66")) {
+    fail(`a check that really failed did not fail at once: ${failed.stdout}${failed.stderr}`);
+  }
+  const stuck = check([passed("shell-v0.1.0-65")], "shell-v0.1.0-66", { CHECK_TIMEOUT_S: "0" });
+  if (stuck.status === 0 || !stuck.stderr.includes("the 0 s bound for checking agent-v0.1.0-9 ran out; the last answer, check 1: Worker version shell-v0.1.0-65 was still answering, not shell-v0.1.0-66")) {
+    fail(`a check the new Worker version never took did not fail plainly: ${stuck.stdout}${stuck.stderr}`);
+  }
+  const unanswered = check([], "shell-v0.1.0-66", { CHECK_TIMEOUT_S: "0" });
+  if (unanswered.status === 0 || !unanswered.stderr.includes("check 1 of agent-v0.1.0-9 was not answered within 0 s")) fail(`an unanswered check did not fail plainly: ${unanswered.stdout}${unanswered.stderr}`);
 
   // Retiring, on the same database with migration 0021: every kept tag but
   // the current one, the previous one, and one an unfinished run uses; a
@@ -234,7 +292,7 @@ exec node --no-warnings "${join(d1Bin, "d1.mjs")}" "$@"
   const forgotAgain = forget();
   if (forgotAgain.status !== 0 || JSON.parse(forgotAgain.stdout.trim().split("\n").at(-1)).forgot.length !== 0) fail(`a second forget did something: ${forgotAgain.stdout}${forgotAgain.stderr}`);
 
-  console.log("check-agent-images: 9 cases passed");
+  console.log("check-agent-images: 13 cases passed");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

@@ -8,6 +8,7 @@
 //   seamsRefused(kept, accepted) -> KeptImage[]      kept tags this Worker would not speak
 //   previousRelease(pointers) -> tag | null          a rollback's target
 //   tagsToRetire(kept, pointers, inUse) -> tags      kept tags nothing needs any more
+//   readLiveCheck(row, workerTag) -> CheckReading    what a live check's answer means for the release
 //   isImageTag(tag) / isRunUrl(url)                  what the pipelines may write into SQL
 //
 // The image map. With Cloudflare's `durable_object` scheduling, the images a
@@ -111,4 +112,50 @@ export function tagsToRetire(kept: readonly KeptImage[], pointers: readonly Imag
   if (!pointers.length) return [];
   const keep = new Set([pointers[0]?.tag, previousRelease(pointers)].filter((t): t is string => typeof t === "string"));
   return kept.map((k) => k.tag).filter((tag) => !keep.has(tag) && !inUse.has(tag));
+}
+
+// A live check's row as a pipeline reads it back from agent_image_checks
+// (migration 0018; src/agent/image-checks.ts writes it).
+export interface CheckRow {
+  done_at: string | null;
+  ok: number | null;
+  worker_tag: string | null;
+  result: string | null;
+}
+
+export type CheckReading = { next: "wait" } | { next: "pass" } | { next: "ask-again"; why: string } | { next: "fail"; why: string };
+
+type Json = Record<string, unknown>;
+const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+const timedOut = (v: unknown): boolean => isObject(v) && typeof v.error === "string" && /\bConnectTimeout\b/.test(v.error);
+
+// A failed check that a ConnectTimeout failed: the check itself ended in
+// one, or each of the five names either answered or timed out connecting,
+// at least one timed out, and nothing outside them answered. A timeout on
+// the host outside the five names is no failure: the container's internet
+// is switched off, so a passing check has one there (src/agent/container.ts).
+function failedOnConnectTimeout(result: unknown): boolean {
+  if (!isObject(result)) return false;
+  if (timedOut(result)) return true;
+  const names = isObject(result.names) ? Object.values(result.names) : [];
+  const internet = isObject(result.internet) ? Object.values(result.internet) : [];
+  return names.some(timedOut) && names.every((n) => timedOut(n) || (isObject(n) && n.status === 200)) && internet.every((r) => isObject(r) && r.status === undefined);
+}
+
+// What a live check's answer means for the release that asked for it
+// (scripts/agent-images.mjs check, ADR-017.2). Unanswered: wait. Answered
+// by another Worker version than `workerTag`, the release's own, when it
+// names one: ask again, whatever it found, since that answer says nothing
+// of the release (a release's first checks can still reach the version it
+// replaced, AKS-194). Failed on a ConnectTimeout: ask again. Any other
+// failure fails the release at once.
+export function readLiveCheck(row: CheckRow | undefined, workerTag?: string): CheckReading {
+  if (!row?.done_at) return { next: "wait" };
+  if (workerTag !== undefined && row.worker_tag !== workerTag) {
+    return { next: "ask-again", why: `Worker version ${row.worker_tag ?? "(no tag)"} was still answering, not ${workerTag}, the release just deployed` };
+  }
+  if (row.ok === 1) return { next: "pass" };
+  const result: unknown = JSON.parse(row.result ?? "null");
+  if (failedOnConnectTimeout(result)) return { next: "ask-again", why: `it failed on a ConnectTimeout on Worker version ${row.worker_tag ?? "(no tag)"}` };
+  return { next: "fail", why: `it failed on Worker version ${row.worker_tag ?? "(no tag)"}` };
 }
