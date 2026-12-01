@@ -214,9 +214,9 @@ jobs:
 
       # The release's live proof that it still starts what runs use: the tag
       # new runs start on, and the release before it (a rollback's target,
-      # scripts/agent-images.mjs previous), each started once on this
-      # Worker version, and on no other, and stopped
-      # (scripts/agent-images.mjs check).
+      # scripts/agent-images.mjs previous), each started and stopped by this
+      # Worker version, a check another version answered asked again
+      # (scripts/agent-images.mjs check, ADR-017.2).
       - name: Check the current and the previous agent image live on it
         if: steps.gate.outputs.go == 'true' && steps.images.outputs.container == 'true'
         env:
