@@ -99,8 +99,13 @@ export function chooseState(deps: ConnectDeps, code: string, now: Date): Promise
 // One read with the key itself: refused again (401, 403) means NodeMaven no
 // longer accepts it.
 async function keyRefused(appKey: string, fetcher?: typeof fetch): Promise<boolean> {
+  return (await probeAnswer(appKey, fetcher)) === "refused";
+}
+
+async function probeAnswer(appKey: string, fetcher?: typeof fetch): Promise<"accepted" | "refused" | "unclear"> {
   const probe = await readAccountStatus(appKey, fetcher);
-  return !probe.ok && (probe.refusal.status === 401 || probe.refusal.status === 403);
+  if (probe.ok) return "accepted";
+  return probe.refusal.status === 401 || probe.refusal.status === 403 ? "refused" : "unclear";
 }
 
 // Revokes the app's key at NodeMaven first; only then is it forgotten. A key
@@ -140,9 +145,11 @@ export function disconnectNodeMaven(deps: ConnectDeps): Promise<Outcome> {
 // app's key; when NodeMaven refuses that key (401, 403), the card asks for the
 // owner's main key, which is used for that one call and dropped: never
 // stored, logged, echoed back or put in a problem. Afterwards the app's key is
-// read once (GET /account/): if NodeMaven still accepts it (a main key from
-// another account, say), the connection stays and the card says so, so the
-// key is never left valid while the card says not connected.
+// read once (GET /account/): the app forgets it only when that read is refused
+// (401, 403). If NodeMaven still accepts it (a main key from another account,
+// say) or the read gets no clear answer (no reply, 5xx, 429, an unreadable
+// body), the connection stays and the card says so, so the key is never left
+// valid while the card says not connected.
 export function revokeEveryExtraKey(deps: ConnectDeps, ownerKey?: string): Promise<Outcome> {
   return inVault(async (): Promise<Outcome> => {
     const link = await readLink(deps.db, deps.vault);
@@ -163,8 +170,14 @@ export function revokeEveryExtraKey(deps: ConnectDeps, ownerKey?: string): Promi
       const again = withOwnerKey ? { askOwnerKey: true as const } : {};
       return { problem: status === 0 ? "NodeMaven didn't answer. Try again." : "NodeMaven didn't revoke the keys. Try again.", ...details, ...again };
     }
-    const stillLive = await readAccountStatus(link.appKey.secret, deps.fetcher);
-    if (stillLive.ok) {
+    const afterwards = await probeAnswer(link.appKey.secret, deps.fetcher);
+    if (afterwards === "unclear") {
+      return {
+        problem: "NodeMaven didn't confirm the app's key is revoked, so the app stays connected. Try again.",
+        ...(withOwnerKey ? { askOwnerKey: true as const } : {}),
+      };
+    }
+    if (afterwards === "accepted") {
       return withOwnerKey
         ? { problem: "NodeMaven revoked the extra keys of the key you pasted but still accepts the app's key, so the app stays connected. Paste this account's main key.", askOwnerKey: true }
         : { problem: "NodeMaven said it revoked every extra key but still accepts the app's key, so the app stays connected. Try again." };

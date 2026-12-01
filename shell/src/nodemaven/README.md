@@ -102,11 +102,12 @@ connected:
   `POST /api-keys/revoke-all` with the app's key (`200 { revoked }`). When
   NodeMaven refuses that key (401 or 403), the card asks for the owner's main
   key, which is used for that one call and dropped, as at Connect. Then the
-  app's key is read once (`GET /account/`): refused or unanswered, it is gone
+  app's key is read once (`GET /account/`): refused (401 or 403), it is gone
   and the app forgets its key, state and sub-user records as Disconnect does,
   so the card shows Not connected and Connect works again; still accepted
-  (a main key from another account, say), the connection stays and the card
-  says so.
+  (a main key from another account, say), or not clearly answered (no reply,
+  5xx, 429, an unreadable body), the connection stays and the card says so,
+  so the key is never left valid while the card says Not connected.
 
 ## When NodeMaven can be used (`gate.ts`)
 

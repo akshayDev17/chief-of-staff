@@ -577,6 +577,16 @@ describe("every extra key on the account, and Revoke every extra key (AKS-182)",
     expect(text((await main(r)).main)).toContain("NodeMaven said it revoked every extra key but still accepts the app's key, so the app stays connected. Try again.");
     expect(await readLink(env.DB, vault())).toBeDefined();
   });
+
+  it("stays connected, saying so, when the check of the app's key afterwards gets no clear answer", async () => {
+    await connectAndChoose();
+    nm.state.fail.revokeAll = { status: 200, body: { revoked: 0 } };
+    nm.state.fail.account = { status: 502, body: { error: { code: "bad_gateway", message: "Bad gateway", retryable: true } } };
+    const r = await post("revoke-all");
+    expect(r.status).toBe(400);
+    expect(text((await main(r)).main)).toContain("NodeMaven didn't confirm the app's key is revoked, so the app stays connected. Try again.");
+    expect(await readLink(env.DB, vault())).toBeDefined();
+  });
 });
 
 describe("the page without its script, and its script", () => {
