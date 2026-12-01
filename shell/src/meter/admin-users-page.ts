@@ -67,10 +67,14 @@ const today = (m: Meter) => meterDay(m, m.now.slice(0, 10));
 const todayCell = (l: MeterLine) => `<td class="num wide">${meterMoney(l.usd)}<span class="u-sub">${duration(l.ms)}</span></td>`;
 const todayLine = (l: MeterLine) => `<span class="u-sub u-phone">today ${meterMoney(l.usd)}</span>`;
 
+// An email may break onto a second line only just after its "@", never
+// inside a word, so a long address fits a phone's table (ACCOUNTS_CSS).
+const emailText = (email: string): string => esc(email).replace("@", "@<wbr>");
+
 function accountRow(a: AccountMeter, viewerId: string): string {
   const you = a.userId === viewerId ? `<span class="u-sub">you, the owner</span>` : "";
   const day = today(a.meter);
-  return `<tr><td>${esc(a.email)}${runningPill(a.meter.total)}${you}${todayLine(day)}</td>${todayCell(day)}${figureCells(a.meter.total)}</tr>`;
+  return `<tr><td>${emailText(a.email)}${runningPill(a.meter.total)}${you}${todayLine(day)}</td>${todayCell(day)}${figureCells(a.meter.total)}</tr>`;
 }
 
 // Cloudflare's figures in dollars at the same rates the meter uses.
@@ -88,14 +92,17 @@ table.meter.cf .u-sub.unit { white-space: nowrap; }
 .tbl-wrap + .tbl-wrap { margin-top: 20px; }
 `;
 
-// On a phone the owner-cost table keeps Account, Time and Cost; numbers
-// never wrap (READOUT_CSS) and an email has no break point, so together they
-// came out a few pixels wider than the card and clipped Cost. There the time
-// wraps at its spaces and an email breaks only when it must; Cost stays whole.
+// On a phone the owner-cost table keeps Account, Time and Cost. Numbers and
+// their units never wrap (READOUT_CSS), and an email used to have no break
+// point, so a long address made the table a few pixels wider than the card
+// and clipped Cost. There the email breaks only just after its "@"
+// (emailText), the account's text is a touch smaller and the gaps between
+// columns tighter, so the columns fit with every figure whole.
 const ACCOUNTS_CSS = `
 @media (max-width: 639px) {
-  table.meter.accounts td:first-child, table.meter.accounts th:first-child { overflow-wrap: anywhere; }
-  table.meter.accounts .num:not(:last-child) { white-space: normal; }
+  table.meter.accounts tbody td:first-child { font-size: .85rem; }
+  table.meter.accounts th:not(:first-child), table.meter.accounts td:not(:first-child) { padding-left: 4px; }
+  table.meter.accounts th:not(:last-child), table.meter.accounts td:not(:last-child) { padding-right: 4px; }
 }
 `;
 
