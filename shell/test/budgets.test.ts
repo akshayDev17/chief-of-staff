@@ -207,8 +207,9 @@ describe("Models › Setup › Budgets, before the budget is set", () => {
 
   it("says what the month has spent already, which the budget counts, only once there is some", async () => {
     expect(await page()).not.toContain("Already spent this month");
+    // The page counts this month by the real clock, so the row is stamped by it.
     await writeLedgerRow(env.DB, {
-      userId: ownerId, at: NOW, task: "model_test", site: "", provider: "openrouter", model: "test-sonnet", region: "global", pluginVersion: "test", status: 200,
+      userId: ownerId, at: new Date(), task: "model_test", site: "", provider: "openrouter", model: "test-sonnet", region: "global", pluginVersion: "test", status: 200,
       inputTokens: 1000, cachedInputTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, outputTokens: 10, longPrompt: false, durationMs: 10,
       costUsd: 1.234, costSource: "reported", usageSource: "reply", outputUnbounded: false, streamed: false, reasoningTokens: 0, costedConservatively: {},
     });
