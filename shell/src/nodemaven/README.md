@@ -82,6 +82,33 @@ included. Connect is refused as already connected only while the app's key is
 in the vault; a connection row left without its key does not block it, and
 the next Connect clears what is left.
 
+## Every extra key on the account (AKS-182, `api.ts`, `connect.ts`, `page.ts`)
+
+Anyone holding the owner's main key can mint sub-keys with the account's
+full power (`POST /api-keys`), and NodeMaven's dashboard lists only the main
+key. The app's own key is one of these sub-keys. So, whenever the card is
+connected:
+
+- **The list.** As the card opens it reads `GET /api-keys` with the app's key
+  (`200 { results: [{ id, name, enabled, expires_at, created_at }] }`, no
+  paging, no secret) and lists each key: its name, when it was made, its
+  expiry if any, and Active, Expired or Revoked. The app's own is the one
+  whose `id` is the app's key's id in the vault. A failed read says so in
+  place with Try again; the rest of the card still shows.
+- **Regenerate.** One line says that regenerating the main key in NodeMaven
+  does not revoke these keys: in the owner's live sandbox test (2026-12-01),
+  after Regenerate the card's live read with the app's key still worked.
+- **Revoke every extra key** (with a confirm naming the consequence) sends
+  `POST /api-keys/revoke-all` with the app's key (`200 { revoked }`). When
+  NodeMaven refuses that key (401 or 403), the card asks for the owner's main
+  key, which is used for that one call and dropped, as at Connect. Then the
+  app's key is read once (`GET /account/`): refused (401 or 403), it is gone
+  and the app forgets its key, state and sub-user records as Disconnect does,
+  so the card shows Not connected and Connect works again; still accepted
+  (a main key from another account, say), or not clearly answered (no reply,
+  5xx, 429, an unreadable body), the connection stays and the card says so,
+  so the key is never left valid while the card says Not connected.
+
 ## When NodeMaven can be used (`gate.ts`)
 
 `readGate` reads the condition when it is needed, never on a timer. No
@@ -138,6 +165,10 @@ for an account whose per-sub-user figures are missing, needs the browser
 
 - Whether a sub-key may revoke itself (`DELETE /api-keys/{id}` with that same
   key); the app holds no other key. A 403 there is told apart by one `GET /account/`.
+- Whether a sub-key may call `POST /api-keys/revoke-all`, and its error
+  statuses; the card treats 401 and 403 as a refusal and asks for the main key.
+- Which field of a listed key says it is revoked; revoking is documented as a
+  soft delete, and `enabled: false` is read as revoked.
 - The status `POST /api-keys` answers for a key NodeMaven does not accept;
   `GET /users/me` documents 403. The card treats 401 and 403 as that.
 - Whether a GB in NodeMaven's price is 1000³ or 1024³ bytes; the cost uses

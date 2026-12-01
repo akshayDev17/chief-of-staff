@@ -1,12 +1,15 @@
 // Admin · NodeMaven (AKS-32), the owner's one card for the home internet
 // addresses every user's LinkedIn and portal browsers go out through:
 // Connect NodeMaven, the state, the traffic left, whether browsers can
-// start, the vendor guide, and the proxy cost per user this month.
+// start, every extra key on the account with the emergency "Revoke every
+// extra key" (AKS-182), the vendor guide, and the proxy cost per user this
+// month.
 //
-//   GET  /chief-of-staff/admin/nodemaven[?confirm=disconnect|switch][&change=state]   the page, or with Accept: application/json its <main>
+//   GET  /chief-of-staff/admin/nodemaven[?confirm=disconnect|switch|revoke-all|revoke-all-key][&change=state]   the page, or with Accept: application/json its <main>
 //   POST /chief-of-staff/admin/nodemaven/connect      api_key: the owner's key, used once (connect.ts)
 //   POST /chief-of-staff/admin/nodemaven/state        state: NodeMaven's code for it
 //   POST /chief-of-staff/admin/nodemaven/disconnect   [then=connect]: revoke the app's key, forget it
+//   POST /chief-of-staff/admin/nodemaven/revoke-all   [owner_key: the owner's key, used once]: revoke every extra key, forget the app's
 //
 // Owner only: every viewer is the owner until invitations bring friends
 // (T45), who never get this card. Everything shown is read from NodeMaven
@@ -21,15 +24,18 @@ import { adminHead } from "../admin-tabs";
 import { ADMIN_NODEMAVEN_PATH } from "../paths";
 import { esc, nbDate } from "../prices/page";
 import { PAGE_STYLE } from "../providers/page-style";
-import { APP_KEY_NAME, NODEMAVEN_DASHBOARD, readIndianStates, type AccountStatus, type IndianState } from "./api";
-import { chooseState, connectNodeMaven, disconnectNodeMaven, type ConnectDeps } from "./connect";
+import { APP_KEY_NAME, NODEMAVEN_DASHBOARD, readApiKeys, readIndianStates, type AccountStatus, type ApiKeyRow, type IndianState } from "./api";
+import { chooseState, connectNodeMaven, disconnectNodeMaven, revokeEveryExtraKey, type ConnectDeps } from "./connect";
 import { NODEMAVEN_PRICE, readProxyCost, type ProxyCost } from "./cost";
 import { readGate, stopText, type Stop } from "./gate";
 import type { Link } from "./store";
 
+// `revoke-all` asks before "Revoke every extra key"; `revoke-all-key` asks
+// for the owner's main key after NodeMaven refused the app's for it.
+const CONFIRMS = ["disconnect", "switch", "revoke-all", "revoke-all-key"] as const;
 // What to show; it changes nothing.
 export interface View {
-  confirm?: "disconnect" | "switch";
+  confirm?: (typeof CONFIRMS)[number];
   changeState?: boolean;
 }
 
@@ -46,6 +52,8 @@ export interface CardState {
   stop?: Stop;
   // NodeMaven's states, read for the picker; a string when they could not be.
   states?: IndianState[] | string;
+  // Every sub-key on the account, read as the card opens; a string when it could not be.
+  keys?: ApiKeyRow[] | string;
   cost?: ProxyCost;
   // When the app read the account on this page load: the traffic left's "as of".
   readAt: string;
@@ -94,9 +102,9 @@ const viewHref = (view: View) => {
   return q ? `${ADMIN_NODEMAVEN_PATH}?${q}` : ADMIN_NODEMAVEN_PATH;
 };
 export function parseView(params: URLSearchParams): View {
-  const confirm = params.get("confirm");
+  const confirm = CONFIRMS.find((c) => c === params.get("confirm"));
   return {
-    ...(confirm === "disconnect" || confirm === "switch" ? { confirm } : {}),
+    ...(confirm ? { confirm } : {}),
     ...(params.get("change") === "state" ? { changeState: true } : {}),
   };
 }
@@ -161,6 +169,49 @@ function confirmBlock(view: View): string {
   return "";
 }
 
+const fullDate = (iso: string) => (/^\d{4}-\d\d-\d\d/.test(iso) ? `${dayMonth(iso)} ${iso.slice(0, 4)}` : "");
+
+// One extra key: its name, whether it is the app's own, revoked, expired or
+// active, when it was made and when it expires. Never its secret.
+function keyRow(k: ApiKeyRow, appKeyId: string, readAt: string): string {
+  const expired = k.expiresAt !== null && Date.parse(k.expiresAt) <= Date.parse(readAt);
+  const status = !k.enabled ? `<span class="pill bad">Revoked</span>` : expired ? `<span class="pill warn">Expired</span>` : `<span class="pill ok">Active</span>`;
+  const mine = k.id !== "" && k.id === appKeyId ? ` <span class="pill">This app's key</span>` : "";
+  const expiry = k.expiresAt === null ? "never expires" : `${expired ? "expired" : "expires"} ${fullDate(k.expiresAt)}`;
+  return `<li><span class="kname">${esc(k.name)}</span>${mine} ${status}<span class="kmeta">Made ${fullDate(k.createdAt)} · ${expiry}</span></li>`;
+}
+
+// Every extra key on the account (AKS-182), read once as the card opens,
+// what Regenerate does (the owner's live test in the sandbox, 2026-12-01:
+// after Regenerate the app's key still worked), and the emergency revoke.
+function keysPart(state: CardState, link: Link): string {
+  const { keys, view } = state;
+  const list =
+    typeof keys === "string" || !keys
+      ? `<p>NodeMaven's list of keys couldn't be read: ${esc(keys ?? "no answer")} <a class="link" href="${esc(viewHref(view))}" data-view data-k="keys-again">Try again</a></p>`
+      : keys.length
+        ? `<ul class="keylist">${keys.map((k) => keyRow(k, link.appKey.id, state.readAt)).join("")}</ul>`
+        : `<p class="muted">NodeMaven lists none.</p>`;
+  let act = `<a class="btn small danger-o" href="${esc(viewHref({ confirm: "revoke-all" }))}" data-view data-k="revoke-all">Revoke every extra key</a>`;
+  if (view.confirm === "revoke-all") {
+    act = `<div class="confirm" role="alertdialog" aria-labelledby="rev-q"><p id="rev-q"><strong>Revoke every extra key?</strong> Every key made from your main key stops at once, the app's own included. The app's NodeMaven connection ends: no LinkedIn or portal browser starts until you connect again with your main key.</p>
+<div class="acts"><form method="post" action="${action("revoke-all")}" data-fetch><button type="submit" class="btn small danger-o" data-k="revoke-yes">Revoke every extra key</button></form><a class="link" href="${ADMIN_NODEMAVEN_PATH}" data-view data-k="revoke-no" data-autofocus>Cancel</a></div></div>`;
+  } else if (view.confirm === "revoke-all-key") {
+    act = `<form class="pick confirm" method="post" action="${action("revoke-all")}" data-fetch autocomplete="off" role="alertdialog" aria-labelledby="revk-q">
+<p id="revk-q"><strong>Revoke them with your main key.</strong> It is used for this one call and not kept.</p>
+<label for="nm-owner-key">Your NodeMaven API key</label>
+<div class="field-row"><input id="nm-owner-key" name="owner_key" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required data-k="owner-key" data-autofocus>
+<button type="submit" class="btn small danger-o" data-k="revoke-key-yes">Revoke every extra key</button><a class="link" href="${ADMIN_NODEMAVEN_PATH}" data-view data-k="revoke-no">Cancel</a></div>
+</form>`;
+  }
+  return `<div class="keys">
+<p><strong>Extra keys</strong> <span class="muted">Made from your main key. NodeMaven's dashboard doesn't list them.</span></p>
+${list}
+<p class="small muted">Regenerating your main key in NodeMaven doesn't revoke these (tested 1 Dec 2026). After a leak, revoke them all here.</p>
+${act}
+</div>`;
+}
+
 function card(state: CardState): string {
   const { link, view } = state;
   if (!link) {
@@ -176,12 +227,13 @@ function card(state: CardState): string {
 </form>
 <details><summary>What this does</summary>${guideAbout()}</details>`;
   }
-  const leave = view.confirm
-    ? confirmBlock(view)
-    : `<div class="acts end"><a class="link" href="${esc(viewHref({ confirm: "switch" }))}" data-view data-k="switch">Connect a different NodeMaven account</a><a class="link danger" href="${esc(viewHref({ confirm: "disconnect" }))}" data-view data-k="disc">Disconnect</a></div>`;
+  const leave =
+    confirmBlock(view) ||
+    `<div class="acts end"><a class="link" href="${esc(viewHref({ confirm: "switch" }))}" data-view data-k="switch">Connect a different NodeMaven account</a><a class="link danger" href="${esc(viewHref({ confirm: "disconnect" }))}" data-view data-k="disc">Disconnect</a></div>`;
   if (!link.state) {
     return `<h3>NodeMaven <span class="pill warn">Choose a state</span></h3>
 ${statePicker(state.states, undefined, false)}
+${keysPart(state, link)}
 ${leave}`;
   }
   const stop = state.stop;
@@ -198,6 +250,7 @@ ${leave}`;
     : `<p><strong>Browsers</strong> Can start through NodeMaven.</p>`;
   return `<h3>NodeMaven ${pill}</h3>
 <div class="facts">${stateLine}${traffic}${browsers}</div>
+${keysPart(state, link)}
 <details><summary>NodeMaven guide</summary><ol class="steps small">${GUIDE.steps.map((s) => `<li>${s}</li>`).join("")}</ol>${guideAbout()}</details>
 ${leave}`;
 }
@@ -267,6 +320,13 @@ const CSS = `
 .nmcard details > summary, .cost details > summary { cursor: pointer; color: var(--accent); width: fit-content; }
 .nmcard details ul { margin-top: 6px; display: grid; gap: 4px; padding-left: 18px; list-style: disc; color: var(--muted); }
 .nmcard details p, .nmcard details ol { margin-top: 6px; }
+.nmcard .keys { display: grid; gap: 8px; justify-items: start; padding-top: 10px; border-top: 1px solid var(--rule); }
+.nmcard .keys > p:first-child strong { font-weight: 700; margin-right: 4px; }
+.nmcard .keylist { display: grid; gap: 10px; width: 100%; }
+.nmcard .keylist li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.nmcard .kname { overflow-wrap: anywhere; min-width: 0; }
+.nmcard .kmeta { flex-basis: 100%; font-size: var(--fs-small); color: var(--muted); }
+.nmcard .keys .confirm { display: grid; gap: 8px; width: 100%; }
 .cost { padding: 6px var(--card-pad) 16px; display: grid; gap: 10px; }
 .cost .tbl-wrap { overflow-x: auto; }
 .cost table { width: 100%; border-collapse: collapse; font-size: 14px; }
@@ -367,9 +427,9 @@ export interface NodeMavenDeps extends ConnectDeps {
   now: Date;
 }
 
-// Everything the card shows, read now: the condition (gate.ts) and, with a
-// state chosen and the app's key accepted, the cost; the states list only
-// while the picker is open.
+// Everything the card shows, read now: the condition (gate.ts), every extra
+// key on the account and, with a state chosen and the app's key accepted, the
+// cost; the states list only while the picker is open.
 export async function readCardState(deps: NodeMavenDeps, view: View, flash: Flash): Promise<CardState> {
   const gate = await readGate(deps);
   const state: CardState = { ...gate, readAt: deps.now.toISOString(), view, flash };
@@ -377,16 +437,18 @@ export async function readCardState(deps: NodeMavenDeps, view: View, flash: Flas
   if (!link) return state;
   const picking = !link.state || view.changeState;
   const keyOk = gate.stop?.kind !== "key_refused";
-  const [states, cost] = await Promise.all([
+  const [states, cost, keys] = await Promise.all([
     picking ? readIndianStates(link.appKey.secret, deps.fetcher) : undefined,
     link.state && keyOk ? readProxyCost(deps, link, deps.now) : undefined,
+    readApiKeys(link.appKey.secret, deps.fetcher),
   ]);
   if (states) state.states = states.ok ? states.value : states.refusal.message;
   if (cost) state.cost = cost;
+  state.keys = keys.ok ? keys.value : keys.refusal.message;
   return state;
 }
 
-const ROUTE = new RegExp(`^${ADMIN_NODEMAVEN_PATH}(?:/(connect|state|disconnect))?$`);
+const ROUTE = new RegExp(`^${ADMIN_NODEMAVEN_PATH}(?:/(connect|state|disconnect|revoke-all))?$`);
 export const isNodeMavenPath = (pathname: string): boolean => ROUTE.test(pathname);
 
 const FLASH_COOKIE = "cos_nodemaven_flash";
@@ -478,6 +540,17 @@ export async function handleNodeMaven(request: Request, deps: NodeMavenDeps): Pr
       if ("problem" in outcome) return done({ confirm: switching ? "switch" : "disconnect" }, { problem: outcome.problem, ...(outcome.details ? { details: outcome.details } : {}), ...(outcome.openNodeMaven ? { openNodeMaven: true } : {}) }, undefined, 400);
       const key = outcome.alreadyGone ? "NodeMaven no longer knew the app's key, so there was nothing to revoke." : "The app's key is revoked at NodeMaven.";
       return done({}, { said: switching ? `Disconnected. ${key} Paste the other account's API key.` : `Disconnected. ${key}` }, "key");
+    }
+    case "revoke-all": {
+      // The owner's main key only when the card asked for it; used once, never echoed back.
+      const outcome = await revokeEveryExtraKey(deps, form.has("owner_key") ? field("owner_key") : undefined);
+      if ("problem" in outcome) {
+        const flash = { problem: outcome.problem, ...(outcome.details ? { details: outcome.details } : {}) };
+        return outcome.askOwnerKey ? done({ confirm: "revoke-all-key" }, flash, "owner-key", 400) : done({ confirm: "revoke-all" }, flash, undefined, 400);
+      }
+      const n = outcome.revoked;
+      const count = n !== undefined ? ` (${n} ${n === 1 ? "key" : "keys"})` : "";
+      return done({}, { said: `Every extra key on your NodeMaven account is revoked, the app's included${count}. Paste your main API key to connect again.` }, "key");
     }
   }
   return new Response(null, { status: 404 });

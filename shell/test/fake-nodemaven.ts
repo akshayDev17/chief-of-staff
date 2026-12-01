@@ -34,7 +34,10 @@ export function fakeNodeMaven() {
   const calls: Call[] = [];
   const violations: string[] = [];
   const keys = new Set<string>([OWNER_KEY]);
-  const appKeys = new Map<string, string>(); // id -> secret
+  const appKeys = new Map<string, string>(); // id -> secret, the keys still valid
+  // Every sub-key on the account as GET /api-keys lists it (ApiKeyResponse),
+  // revoked ones kept with `enabled: false`, since a revoke is a soft delete.
+  const subKeys = new Map<string, { id: string; name: string; enabled: boolean; expires_at: string | null; created_at: string }>();
   const subUsers = new Map<string, { proxy_username: string; proxy_password: string }>();
   let minted = 0;
   const state = {
@@ -51,7 +54,9 @@ export function fakeNodeMaven() {
     subUsersOn: true,
     // Each sub-user's daily bytes, by its username (StatisticsDataResponse.data).
     data: new Map<string, number[]>(),
-    fail: {} as Partial<Record<"mint" | "revoke" | "regions" | "account" | "subUser" | "stats", Failure>>,
+    fail: {} as Partial<Record<"mint" | "revoke" | "regions" | "account" | "subUser" | "stats" | "listKeys" | "revokeAll", Failure>>,
+    // POST /api-keys/revoke-all answers 403 to a sub-key, taking only the owner's main key.
+    revokeAllMainKeyOnly: false,
     // Answer 201 without these ApiKeyCreateResponse fields.
     mintWithout: [] as string[],
   };
@@ -103,6 +108,7 @@ export function fakeNodeMaven() {
       const secret = `appkey${minted}example0000notreal`;
       appKeys.set(id, secret);
       keys.add(secret);
+      subKeys.set(id, { id, name: b.name, enabled: true, expires_at: (b.expires_at as string | null | undefined) ?? null, created_at: "2026-11-30T10:00:00Z" });
       const answer: Record<string, unknown> = { id, name: b.name, secret, enabled: true, expires_at: b.expires_at ?? null, created_at: "2026-11-30T10:00:00Z" };
       for (const field of state.mintWithout) delete answer[field];
       return reply(201, answer);
@@ -116,7 +122,26 @@ export function fakeNodeMaven() {
       if (!secret) return unified(404, "not_found", "Sub-key not found");
       keys.delete(secret);
       appKeys.delete(keyPath[1]!);
+      subKeys.get(keyPath[1]!)!.enabled = false;
       return reply(204);
+    }
+    // GET /api-keys: no query -> 200 ApiKeyListResponse { results: ApiKeyResponse[] }, never a secret.
+    if (method === "GET" && path === "/api-keys") {
+      if ([...url.searchParams.keys()].length) return broke("GET /api-keys takes no query parameters");
+      return failed(state.fail.listKeys) ?? reply(200, { results: [...subKeys.values()] });
+    }
+    // POST /api-keys/revoke-all: no body -> 200 ApiKeyRevokeAllResponse { revoked }, every sub-key a soft delete.
+    if (method === "POST" && path === "/api-keys/revoke-all") {
+      if (body !== undefined) return broke("POST /api-keys/revoke-all takes no body");
+      const f = failed(state.fail.revokeAll);
+      if (f) return f;
+      if (state.revokeAllMainKeyOnly && key !== OWNER_KEY) return unified(403, "forbidden", "Forbidden");
+      const live = [...subKeys.values()].filter((k) => k.enabled);
+      for (const k of live) k.enabled = false;
+      const revoked = live.length;
+      for (const secret of appKeys.values()) keys.delete(secret);
+      appKeys.clear();
+      return reply(200, { revoked });
     }
     // GET /locations/regions/: needs country__code (two underscores), limit (<= 1000) and offset -> PaginatedRegionList { results }.
     if (method === "GET" && path === "/locations/regions/") {
@@ -182,5 +207,5 @@ export function fakeNodeMaven() {
     return broke(`no such NodeMaven endpoint: ${method} ${path}`);
   };
 
-  return { fetch: fetcher as typeof fetch, calls, violations, state, subUsers, appKeys, keys };
+  return { fetch: fetcher as typeof fetch, calls, violations, state, subUsers, appKeys, subKeys, keys };
 }

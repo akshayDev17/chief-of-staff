@@ -471,6 +471,124 @@ describe("Disconnect and Connect a different NodeMaven account", () => {
   });
 });
 
+describe("every extra key on the account, and Revoke every extra key (AKS-182)", () => {
+  // Made up: a key someone else minted from the owner's main key, one that expired, and one revoked earlier.
+  const seedOtherKeys = () => {
+    nm.subKeys.set("22222222-0000-4000-8000-000000000001", { id: "22222222-0000-4000-8000-000000000001", name: "scraper <b>x</b>", enabled: true, expires_at: null, created_at: "2026-11-02T08:00:00Z" });
+    nm.subKeys.set("22222222-0000-4000-8000-000000000002", { id: "22222222-0000-4000-8000-000000000002", name: "old-trial", enabled: true, expires_at: "2026-12-01T00:00:00Z", created_at: "2026-10-05T08:00:00Z" });
+    nm.subKeys.set("22222222-0000-4000-8000-000000000003", { id: "22222222-0000-4000-8000-000000000003", name: "gone", enabled: false, expires_at: "2027-01-03T00:00:00Z", created_at: "2026-09-01T08:00:00Z" });
+  };
+
+  it("lists every key NodeMaven lists as the card opens, the app's own marked, each made, expiry and revoked or not, never a secret", async () => {
+    await connectAndChoose();
+    seedOtherKeys();
+    nm.calls.length = 0;
+    const html = await (await get()).text();
+    const t = text(html);
+    expect(t).toContain("Extra keys Made from your main key. NodeMaven's dashboard doesn't list them.");
+    expect(t).toContain("gone Revoked Made 1 Sep 2026 · expires 3 Jan 2027");
+    expect(t).toContain("old-trial Expired Made 5 Oct 2026 · expired 1 Dec 2026");
+    // NodeMaven's names are escaped.
+    expect(t).toContain("scraper &lt;b&gt;x&lt;/b&gt; Active Made 2 Nov 2026 · never expires");
+    expect(t).toContain("chief-of-staff This app's key Active Made 30 Nov 2026 · never expires");
+    expect(html.match(/This app's key/g)).toHaveLength(1);
+    // One read, with the app's key.
+    const reads = nm.calls.filter((c) => c.path === "/api-keys");
+    expect(reads).toEqual([{ method: "GET", path: "/api-keys", query: expect.anything(), key: [...nm.appKeys.values()][0] }]);
+    for (const secret of nm.appKeys.values()) expect(html).not.toContain(secret);
+  });
+
+  it("says in place when the list couldn't be read, with Try again, and shows the rest of the card", async () => {
+    await connectAndChoose();
+    nm.state.fail.listKeys = { status: 500, body: { error: { code: "internal_error", message: "Internal error", retryable: true } } };
+    const html = await (await get()).text();
+    const t = text(html);
+    expect(t).toContain("NodeMaven's list of keys couldn't be read: Internal error Try again");
+    expect(html).toContain('data-k="keys-again"');
+    expect(t).toContain("Traffic left 612 MB");
+    expect(t).toContain("Revoke every extra key");
+  });
+
+  it("states that Regenerate leaves these keys working, as the owner's sandbox test found", async () => {
+    await connectAndChoose();
+    expect(text(await (await get()).text())).toContain("Regenerating your main key in NodeMaven doesn't revoke these (tested 1 Dec 2026). After a leak, revoke them all here.");
+  });
+
+  it("asks first, naming the consequence, then revokes every key with the app's key and forgets the app's as Disconnect does; connecting again works", async () => {
+    await connectAndChoose();
+    seedOtherKeys();
+    await openSession({ db: env.DB, vault: vault(), fetcher: nm.fetch }, ownerId, 600, NOW);
+    const asked = await main(await get("?confirm=revoke-all", true));
+    expect(text(asked.main)).toContain(
+      "Revoke every extra key? Every key made from your main key stops at once, the app's own included. The app's NodeMaven connection ends: no LinkedIn or portal browser starts until you connect again with your main key.",
+    );
+    const appKey = [...nm.appKeys.values()][0]!;
+    const j = await main(await post("revoke-all"));
+    expect(text(j.main)).toContain("Every extra key on your NodeMaven account is revoked, the app's included (3 keys). Paste your main API key to connect again.");
+    expect(text(j.main)).toContain("NodeMaven Not connected");
+    expect(j.focus).toBe("key");
+    expect(nm.calls.filter((c) => c.path === "/api-keys/revoke-all")).toEqual([{ method: "POST", path: "/api-keys/revoke-all", query: expect.anything(), key: appKey }]);
+    expect([...nm.subKeys.values()].every((k) => !k.enabled)).toBe(true);
+    const left = await dumpEveryTable();
+    expect(left.nodemaven_connection).toEqual([]);
+    expect(left.nodemaven_sub_users).toEqual([]);
+    expect(left.vault_items).toEqual([]);
+    await connectAndChoose();
+    expect(await readLink(env.DB, vault())).toBeDefined();
+  });
+
+  it("asks for the owner's main key when NodeMaven refuses the app's, uses it for that one call and keeps nothing", async () => {
+    await connectAndChoose();
+    nm.state.revokeAllMainKeyOnly = true;
+    const refused = await post("revoke-all");
+    expect(refused.status).toBe(400);
+    const ask = await main(refused);
+    expect(ask.focus).toBe("owner-key");
+    expect(text(ask.main)).toContain("NodeMaven refused the app's key for this, so no key was revoked. Paste your main API key to revoke them with it.");
+    expect(text(ask.main)).toContain("Revoke them with your main key. It is used for this one call and not kept.");
+    expect(ask.main).toMatch(/<input id="nm-owner-key" name="owner_key" type="password" autocomplete="off"/);
+    expect(await readLink(env.DB, vault())).toBeDefined();
+
+    const j = await main(await post("revoke-all", { owner_key: ` ${OWNER_KEY} ` }));
+    expect(text(j.main)).toContain("Every extra key on your NodeMaven account is revoked, the app's included (1 key).");
+    expect(nm.calls.filter((c) => c.key === OWNER_KEY && c.path === "/api-keys/revoke-all")).toHaveLength(1);
+    expect(j.main).not.toContain(OWNER_KEY);
+    expect(JSON.stringify(await dumpEveryTable())).not.toContain(OWNER_KEY);
+    expect(await readLink(env.DB, vault())).toBeUndefined();
+  });
+
+  it("keeps asking for the main key, never echoing it, when NodeMaven doesn't accept the pasted one", async () => {
+    await connectAndChoose();
+    nm.state.revokeAllMainKeyOnly = true;
+    const r = await post("revoke-all", { owner_key: "notthekey0000example" });
+    expect(r.status).toBe(400);
+    const j = await main(r);
+    expect(text(j.main)).toContain("NodeMaven didn't accept that API key, so no key was revoked.");
+    expect(j.main).not.toContain("notthekey0000example");
+    expect(j.main).toContain('data-k="owner-key"');
+    expect(await readLink(env.DB, vault())).toBeDefined();
+  });
+
+  it("stays connected, saying so, when NodeMaven answers but still accepts the app's key", async () => {
+    await connectAndChoose();
+    nm.state.fail.revokeAll = { status: 200, body: { revoked: 0 } };
+    const r = await post("revoke-all");
+    expect(r.status).toBe(400);
+    expect(text((await main(r)).main)).toContain("NodeMaven said it revoked every extra key but still accepts the app's key, so the app stays connected. Try again.");
+    expect(await readLink(env.DB, vault())).toBeDefined();
+  });
+
+  it("stays connected, saying so, when the check of the app's key afterwards gets no clear answer", async () => {
+    await connectAndChoose();
+    nm.state.fail.revokeAll = { status: 200, body: { revoked: 0 } };
+    nm.state.fail.account = { status: 502, body: { error: { code: "bad_gateway", message: "Bad gateway", retryable: true } } };
+    const r = await post("revoke-all");
+    expect(r.status).toBe(400);
+    expect(text((await main(r)).main)).toContain("NodeMaven didn't confirm the app's key is revoked, so the app stays connected. Try again.");
+    expect(await readLink(env.DB, vault())).toBeDefined();
+  });
+});
+
 describe("the page without its script, and its script", () => {
   it("posts and redirects back, showing a problem once", async () => {
     const r = await post("connect", { api_key: "" }, false);
