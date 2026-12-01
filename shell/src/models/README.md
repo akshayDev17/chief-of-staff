@@ -199,8 +199,8 @@ rows stay as they are, still to save.
 server side, as the credit figure is read; the page does not wait for either
 (AKS-179): it is drawn at once from the figures last read, and its script's
 one request makes both reads and swaps in the rows they change (without the
-script, the page goes on to `?live=1`, which reads before it renders). One that cannot
-be read keeps the last list. Save, Accept all and the free tap read it again
+script, the page goes on to `?live=1`, which reads before it renders). One
+that cannot be read keeps the last list. Save, Accept all and the free tap read it again
 right then: a choice naming a model it leaves out is not saved, even one a
 role already names, and the bar (or banner) says which model and why, with a
 link to the OpenRouter settings; a list that cannot be read saves nothing
@@ -337,7 +337,8 @@ the month's OpenRouter spend, counted from 00:00 UTC on the 1st:
   with its source named ("by OpenRouter's figure" or "by the app's count").
   OpenRouter's own figure for the current key is read live, server side, on
   every visit, budget or not, from the same key and endpoint as Providers'
-  account line;
+  account line; the page is drawn first without it and its script's one
+  request swaps in the cards that show it (AKS-179);
 - per model and per task: calls (and how many OpenRouter refused), input and
   output tokens, and cost. All three come from one read of the ledger
   (`model_calls`), so each table's foot is the bar's own count, the one the
