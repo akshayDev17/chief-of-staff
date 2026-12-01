@@ -32,7 +32,8 @@ file and version, so a component's CI job sees only its own changes:
   Admin · NodeMaven is the owner's NodeMaven card: Connect NodeMaven mints
   the app's own key from the owner's key, which is not kept; the state
   every session goes to; each user's own sub-user and session username;
-  when NodeMaven can be used; and the proxy cost per user (see
+  when NodeMaven can be used; every extra key on the account, with an
+  emergency "Revoke every extra key"; and the proxy cost per user (see
   `shell/src/nodemaven/README.md`).
   It holds the Durable Objects: each user's `Chief` with the user's waiting
   list and LinkedIn account safety (one sitting at a time, the LinkedIn
