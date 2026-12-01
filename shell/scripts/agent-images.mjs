@@ -28,9 +28,12 @@
 //       left out (previousRelease): a rollback's target. Empty when none.
 //   node scripts/agent-images.mjs check <tag> <run url> [worker tag]
 //       Asks the deployed Worker to check the tag live (its every-minute cron
-//       runs it, src/agent/image-checks.ts) and waits for the answer, at most
-//       CHECK_TIMEOUT_S (default 300) seconds. Exits 1 unless it passed, and,
-//       given a Worker version tag, unless that version ran it.
+//       runs it, src/agent/image-checks.ts) and waits for the answer. Given a
+//       Worker version tag, an answer from another version is asked again,
+//       as is a check a ConnectTimeout failed (readLiveCheck, ADR-017.2),
+//       each logged. All of it within CHECK_TIMEOUT_S (default 300) seconds.
+//       Exits 1 unless it passed on that version; at once on any other
+//       failure; and, when the bound runs out, naming the last answer.
 //   node scripts/agent-images.mjs retire
 //       Retires every kept tag that is neither the current one, nor the
 //       previous one, nor used by an unfinished run (agent_runs, migration
@@ -54,7 +57,7 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { experimental_readRawConfig } from "wrangler";
-import { agentContainer, imageRepository, isImageTag, isRunUrl, previousRelease, releaseConfig, seamsRefused, tagsToRetire } from "../src/release/agent-images.ts";
+import { agentContainer, imageRepository, isImageTag, isRunUrl, previousRelease, readLiveCheck, releaseConfig, seamsRefused, tagsToRetire } from "../src/release/agent-images.ts";
 import { SANDBOX_CONTAINER } from "../src/release/sandbox-config.ts";
 
 const fail = (message) => {
@@ -71,6 +74,9 @@ const accepted = JSON.parse(readFileSync(new URL("../src/agent/accepted-seams.js
 const wrangler = (args) => execFileSync("npx", ["wrangler", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"] });
 const query = (sql) => JSON.parse(wrangler(["d1", "execute", DATABASE, "--config", CONFIG, "--remote", "--json", "--command", sql])).at(-1).results;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// The one bound on every wait here: a live check's, asking again included,
+// and forget-others'.
+const CHECK_TIMEOUT_S = Number(process.env.CHECK_TIMEOUT_S ?? 300);
 
 const keptImages = () => query("SELECT tag, digest, seam FROM agent_images WHERE retired_at IS NULL ORDER BY pushed_at, tag");
 const releases = () => query("SELECT tag, kind FROM agent_image_releases ORDER BY id DESC");
@@ -145,24 +151,42 @@ const commands = {
   check: async (tag, by, workerTag) => {
     need(isImageTag(tag), `not an image tag: ${tag}`);
     need(isRunUrl(by), `not a pipeline run: ${by}`);
-    const [{ id }] = query(`INSERT INTO agent_image_checks (tag, requested_at, requested_by) VALUES ('${tag}', '${new Date().toISOString()}', '${by}') RETURNING id`);
-    const deadline = Date.now() + Number(process.env.CHECK_TIMEOUT_S ?? 300) * 1000;
-    while (Date.now() < deadline) {
-      const [row] = query(`SELECT done_at, ok, worker_version, worker_tag, result FROM agent_image_checks WHERE id = ${Number(id)}`);
-      if (!row?.done_at) {
+    const ask = () => Number(query(`INSERT INTO agent_image_checks (tag, requested_at, requested_by) VALUES ('${tag}', '${new Date().toISOString()}', '${by}') RETURNING id`)[0].id);
+    const deadline = Date.now() + CHECK_TIMEOUT_S * 1000;
+    let id = ask();
+    let lastWhy;
+    let waitLogged;
+    for (;;) {
+      const [row] = query(`SELECT done_at, ok, worker_version, worker_tag, result FROM agent_image_checks WHERE id = ${id}`);
+      const reading = readLiveCheck(row, workerTag);
+      if (reading.next !== "wait") {
+        console.log(JSON.stringify({ check: id, tag, ok: row.ok === 1, worker_version: row.worker_version, worker_tag: row.worker_tag, result: JSON.parse(row.result) }, null, 2));
+      }
+      if (reading.next === "pass" || reading.next === "fail") {
+        if (process.env.GITHUB_STEP_SUMMARY) {
+          writeFileSync(process.env.GITHUB_STEP_SUMMARY, `Live check ${id} of \`${tag}\` on Worker version \`${row.worker_version}\` (\`${row.worker_tag}\`): ${reading.next === "pass" ? "passed" : "FAILED"}\n\n`, { flag: "a" });
+        }
+        need(reading.next === "pass", `check ${id} of ${tag}: ${reading.why}`);
+        return;
+      }
+      if (reading.next === "ask-again") lastWhy = `check ${id}: ${reading.why}`;
+      if (Date.now() >= deadline) {
+        fail(
+          lastWhy
+            ? `the ${CHECK_TIMEOUT_S} s bound for checking ${tag} ran out; the last answer, ${lastWhy}${reading.next === "wait" ? `; check ${id} was not answered` : ""}`
+            : `check ${id} of ${tag} was not answered within ${CHECK_TIMEOUT_S} s: is the Worker's every-minute cron running?`,
+        );
+      }
+      const left = `at most ${Math.ceil((deadline - Date.now()) / 1000)} s more`;
+      if (reading.next === "ask-again") {
+        id = ask();
+        console.log(`agent-images: ${lastWhy}; asking again as check ${id}, for ${left}`);
+      } else {
+        if (waitLogged !== id) console.log(`agent-images: check ${id} of ${tag} is not answered yet; waiting, for ${left}`);
+        waitLogged = id;
         await sleep(10_000);
-        continue;
       }
-      const result = { check: Number(id), tag, ok: row.ok === 1, worker_version: row.worker_version, worker_tag: row.worker_tag, result: JSON.parse(row.result) };
-      console.log(JSON.stringify(result, null, 2));
-      if (process.env.GITHUB_STEP_SUMMARY) {
-        writeFileSync(process.env.GITHUB_STEP_SUMMARY, `Live check ${id} of \`${tag}\` on Worker version \`${row.worker_version}\` (\`${row.worker_tag}\`): ${result.ok ? "passed" : "FAILED"}\n\n`, { flag: "a" });
-      }
-      if (!result.ok) process.exit(1);
-      need(workerTag === undefined || row.worker_tag === workerTag, `check ${id} of ${tag} ran on Worker version ${row.worker_tag}, not ${workerTag}, the release just deployed`);
-      return;
     }
-    fail(`check ${id} of ${tag} was not answered in time: is the Worker's every-minute cron running?`);
   },
 
   retire: () => {
@@ -184,7 +208,7 @@ const commands = {
     sandboxOnly("forget-others");
     need(isImageTag(own), `not an image tag: ${own}`);
     need(releases()[0]?.tag === own, `new runs do not start on ${own}: point them at it first`);
-    const deadline = Date.now() + Number(process.env.CHECK_TIMEOUT_S ?? 300) * 1000;
+    const deadline = Date.now() + CHECK_TIMEOUT_S * 1000;
     let tags = otherKeptTags(own);
     while (tags.length) {
       const used = query(`SELECT image_tag, run_id FROM agent_runs WHERE finished_at IS NULL AND image_tag IN (${tags.map((t) => `'${t}'`).join(", ")}) ORDER BY image_tag, run_id`);

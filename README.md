@@ -194,8 +194,9 @@ agent image (below), it runs in the GitHub environment
    the `production` environment;
 7. checks the current and the previous agent image tag live on the new
    version (`node scripts/agent-images.mjs check`, below), once an image is
-   released, and fails a check another Worker version ran: the release's own
-   proof that it still serves the previous image;
+   released, and counts only a check the new version ran, asking again while
+   another version answers: the release's own proof that it still serves
+   the previous image;
 8. creates a GitHub release with that tag naming the migrations applied, the
    restore bookmark and the image tags it starts.
 
@@ -316,7 +317,7 @@ environment `production` (the shell's `CLOUDFLARE_API_TOKEN` and
    map deploys, with that release's own checks of the current and the
    previous tag: schema, then Worker, then image;
 6. checks the new tag live on that Worker version (a check another version
-   ran fails) and only then points new runs at it (`agent_image_releases`),
+   ran is asked again) and only then points new runs at it (`agent_image_releases`),
    retires the tags no run needs any more (below), and creates a GitHub
    release with the tag.
 
@@ -330,7 +331,11 @@ result with the Worker version id and tag that ran it
 (`shell/src/agent/image-checks.ts`). The pipeline waits up to five minutes
 for the answer (`CHECK_TIMEOUT_S`; the sandbox's pipeline waits twenty, "The
 sandbox" below) and fails unless it passed and, given the Worker version tag
-a release just deployed, unless that version ran it.
+a release just deployed, unless that version ran it. Within that same bound
+it asks again, and logs why, when another Worker version answered (right
+after a deploy the cron can still run on the version it replaced), or when a
+ConnectTimeout made the check fail; any other failure fails at once
+([ADR-017.2](docs/adr/017-release-units/017.2-live-check-waits-for-release.md)).
 
 **Rolling the image back** is pointing new runs at the previous tag, the
 release before the current tag in release order, rollbacks left out

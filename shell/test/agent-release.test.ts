@@ -1,8 +1,9 @@
 // What the release pipelines build from the kept agent image tags: every
 // Worker release's image map, and the refusal of a Worker that would not
-// speak a kept image's seam.
+// speak a kept image's seam; and what a live check's answer means for the
+// release that asked for it.
 import { describe, expect, it } from "vitest";
-import { isImageTag, isRunUrl, previousRelease, releaseConfig, seamsRefused, tagsToRetire, type ImagePointer, type KeptImage } from "../src/release/agent-images";
+import { isImageTag, isRunUrl, previousRelease, readLiveCheck, releaseConfig, seamsRefused, tagsToRetire, type CheckRow, type ImagePointer, type KeptImage } from "../src/release/agent-images";
 import { ACCEPTED_SEAMS } from "../src/agent/seam";
 
 const ACCOUNT = "0123456789abcdef0123456789abcdef";
@@ -117,5 +118,51 @@ describe("what the pipelines write into SQL", () => {
     expect(isRunUrl("https://github.com/owner/chief-of-staff/actions/runs/123")).toBe(true);
     expect(isRunUrl("https://github.com/owner/chief-of-staff/actions/runs/123/attempts/2")).toBe(true);
     expect(isRunUrl("https://example.com/'); DELETE FROM agent_images; --")).toBe(false);
+  });
+});
+
+describe("what a live check's answer means for the release", () => {
+  const five = (status: object) => Object.fromEntries(["sessions.cos", "hub.cos", "vault.cos", "models.cos", "files.cos"].map((n) => [n, status]));
+  const offline = { "example.com": { error: "ConnectTimeout: " } };
+  const answer = (worker_tag: string | null, ok: boolean, result: object): CheckRow => ({ done_at: "2026-12-01T15:01:41Z", ok: ok ? 1 : 0, worker_tag, result: JSON.stringify(result) });
+  const passed = (tag: string) => answer(tag, true, { ok: true, names: five({ status: 200 }), internet: offline });
+
+  it("waits while the check is unanswered", () => {
+    expect(readLiveCheck(undefined, "shell-v0.1.0-66")).toEqual({ next: "wait" });
+    expect(readLiveCheck({ done_at: null, ok: null, worker_tag: null, result: null }, "shell-v0.1.0-66")).toEqual({ next: "wait" });
+  });
+
+  it("passes on the release's own Worker version, the outside host timing out as it must with the internet off", () => {
+    expect(readLiveCheck(passed("shell-v0.1.0-66"), "shell-v0.1.0-66")).toEqual({ next: "pass" });
+    expect(readLiveCheck(passed("shell-v0.1.0-65"))).toEqual({ next: "pass" });
+  });
+
+  it("asks again when another Worker version answered, whatever it found", () => {
+    const why = "Worker version shell-v0.1.0-65 was still answering, not shell-v0.1.0-66, the release just deployed";
+    expect(readLiveCheck(passed("shell-v0.1.0-65"), "shell-v0.1.0-66")).toEqual({ next: "ask-again", why });
+    expect(readLiveCheck(answer("shell-v0.1.0-65", false, { error: "Error: no container" }), "shell-v0.1.0-66")).toEqual({ next: "ask-again", why });
+    expect(readLiveCheck(answer(null, true, {}), "shell-v0.1.0-66").next).toBe("ask-again");
+  });
+
+  it("asks again when a ConnectTimeout failed it", () => {
+    const why = "it failed on a ConnectTimeout on Worker version shell-v0.1.0-66";
+    expect(readLiveCheck(answer("shell-v0.1.0-66", false, { error: "ConnectTimeout: " }), "shell-v0.1.0-66")).toEqual({ next: "ask-again", why });
+    const nameTimedOut = { ok: false, names: { ...five({ status: 200 }), "hub.cos": { error: "ConnectTimeout: " } }, internet: offline };
+    expect(readLiveCheck(answer("shell-v0.1.0-66", false, nameTimedOut), "shell-v0.1.0-66")).toEqual({ next: "ask-again", why });
+  });
+
+  it("fails at once on any other failure", () => {
+    const why = "it failed on Worker version shell-v0.1.0-66";
+    const failures = [
+      { error: "Error: agent-v0.1.0-9 is not in this Worker version's image map" },
+      { ok: false, names: { ...five({ status: 200 }), "vault.cos": { status: 500 } }, internet: offline },
+      // A timeout beside a real failure is still a real failure.
+      { ok: false, names: { ...five({ status: 200 }), "hub.cos": { error: "ConnectTimeout: " }, "vault.cos": { status: 500 } }, internet: offline },
+      // Something outside the five names answered.
+      { ok: false, names: { ...five({ status: 200 }), "hub.cos": { error: "ConnectTimeout: " } }, internet: { "example.com": { status: 200 } } },
+      // Every name answered, so the image was not the tag it was started as.
+      { ok: false, names: five({ status: 200 }), internet: offline },
+    ];
+    for (const result of failures) expect(readLiveCheck(answer("shell-v0.1.0-66", false, result), "shell-v0.1.0-66")).toEqual({ next: "fail", why });
   });
 });
