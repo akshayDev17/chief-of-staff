@@ -208,7 +208,11 @@ three parts:
 - **Solid, spent as OpenRouter reports it**: the app's key's own figure for
   the current UTC month, `usage_monthly` plus `byok_usage_monthly` from
   `GET https://openrouter.ai/api/v1/key`, read on each page view, server side,
-  with the key from the user's vault. The key never reaches the browser.
+  with the key from the user's vault. The key never reaches the browser. An
+  open does not wait for that read (AKS-179): the bar is drawn saying it is
+  being read, and the page's one request reads it and swaps in the budget
+  panel (the bar and the suggestion; what was typed stays). Without the
+  script the page goes on to `?live=1`, which reads before it renders.
 - **Striped, counted by the app but not in OpenRouter's figure yet**: the
   ledger's count this month beyond that figure. OpenRouter's docs (read
   2026-11-27) say nothing about how soon a call shows in the key's figures, so
