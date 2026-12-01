@@ -169,9 +169,9 @@ async function writeProbe(link: Link, fetcher: typeof fetch): Promise<{ rows: Ro
     const request = {
       credentials: { username: credentials.proxy_username, password: credentials.proxy_password },
       config: { proxy_type: "residential", protocol: "http", session_mode: "sticky", ttl_seconds: 600, targeting: { country: "in", region } },
-      timeout_seconds: 30,
+      timeout_seconds: 20,
     };
-    const check = await probe(key, "/proxy-checks/location", fetcher, `/proxy-checks/location (its credentials, country in, region ${region}, http, sticky, ttl 600, timeout 30)`, "POST", request, 45_000);
+    const check = await probe(key, "/proxy-checks/location", fetcher, `/proxy-checks/location (its credentials, country in, region ${region}, http, sticky, ttl 600, timeout 20)`, "POST", request, 45_000);
     if (!check.row.status.startsWith("2")) {
       // ValidationErrorResponse { error: { code, message, details: [{ field, issue }] } }: each field and its reason.
       const details = field(field(check.body, "error"), "details");
