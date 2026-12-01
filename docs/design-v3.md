@@ -2562,7 +2562,7 @@ None remain: every point the plan left open has been decided by the owner (the l
 | ADR-018 | OpenRouter, the only model provider: Connect OpenRouter through OpenRouter's own consent page, the key in the user's vault, tokens and cost from OpenRouter's reply | 1.9 |
 | ADR-019 | A sandbox deployment: the same code at its own address with its own data, where every change is walked live before it merges | 2.4 |
 
-In the repository they take the course's template (`ADR_structure.md`: status, context, considered options, decision, rejected alternatives, consequences); the considered options come from this document's comparison tables (T08). The record on LinkedIn sign-in matches correction C2.
+In the repository they take the course's template (`ADR_structure.md`: status, context, considered options, rejected options and why, decision, consequences); the considered options come from this document's comparison tables (T08). The layout and the template are owned by `docs/adr/README.md`. The record on LinkedIn sign-in matches correction C2.
 
 ### 15.6 Later (v2) requirements
 
