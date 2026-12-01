@@ -46,7 +46,7 @@ export function fakeNodeMaven() {
       reason: "",
       subscription: { status: "active", plan_name: "Trial", enabled: true, valid_until: null as string | null },
       restrictions: [] as Array<{ code: string; detail: string }>,
-      balance: { traffic_remaining: 612_000_000, updated_at: "2026-11-30T09:58:00Z" },
+      balance: { traffic_remaining: 612_000_000, updated_at: "2026-12-14T14:23:00Z" },
     },
     subUsersOn: true,
     // Each sub-user's daily bytes, by its username (StatisticsDataResponse.data).

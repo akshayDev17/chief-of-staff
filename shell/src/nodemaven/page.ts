@@ -47,6 +47,8 @@ export interface CardState {
   // NodeMaven's states, read for the picker; a string when they could not be.
   states?: IndianState[] | string;
   cost?: ProxyCost;
+  // When the app read the account on this page load: the traffic left's "as of".
+  readAt: string;
   view: View;
   flash: Flash;
 }
@@ -189,7 +191,7 @@ ${leave}`;
     : `<p><strong>State</strong> ${esc(link.state.name)} · <a class="link" href="${esc(viewHref({ changeState: true }))}" data-view data-k="change">Change</a></p>`;
   const a = state.account;
   const traffic = a
-    ? `<p><strong>Traffic left</strong> <span class="num">${dataText(a.trafficLeftBytes)}</span>${hhmm(a.asOf) ? ` <span class="muted">as of ${hhmm(a.asOf)}</span>` : ""}${stop?.kind === "traffic_out" ? "" : ` · ${ext(NODEMAVEN_DASHBOARD, "Top up")}`}</p>`
+    ? `<p><strong>Traffic left</strong> <span class="num">${dataText(a.trafficLeftBytes)}</span> <span class="muted">as of ${hhmm(state.readAt)}</span>${stop?.kind === "traffic_out" ? "" : ` · ${ext(NODEMAVEN_DASHBOARD, "Top up")}`}</p>`
     : "";
   const browsers = stop
     ? `<div class="stop" role="status"><p>${esc(stopText(stop))}</p>${stopAction(stop)}</div>`
@@ -370,7 +372,7 @@ export interface NodeMavenDeps extends ConnectDeps {
 // while the picker is open.
 export async function readCardState(deps: NodeMavenDeps, view: View, flash: Flash): Promise<CardState> {
   const gate = await readGate(deps);
-  const state: CardState = { ...gate, view, flash };
+  const state: CardState = { ...gate, readAt: deps.now.toISOString(), view, flash };
   const link = gate.link;
   if (!link) return state;
   const picking = !link.state || view.changeState;

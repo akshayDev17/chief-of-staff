@@ -20,8 +20,8 @@ describe("the Admin heading row", () => {
   });
 
   it("opens the NodeMaven card's main, so the in-page swap keeps it, and the page has the cross-page switch", () => {
-    expect(renderMain({ view: {}, flash: {} }).startsWith(adminHead("/chief-of-staff/admin/nodemaven"))).toBe(true);
-    const html = renderNodeMavenPage({ view: {}, flash: {} });
+    expect(renderMain({ readAt: "2026-12-01T04:25:00.000Z", view: {}, flash: {} }).startsWith(adminHead("/chief-of-staff/admin/nodemaven"))).toBe(true);
+    const html = renderNodeMavenPage({ readAt: "2026-12-01T04:25:00.000Z", view: {}, flash: {} });
     expect(html).toContain("@view-transition { navigation: auto; }");
   });
 

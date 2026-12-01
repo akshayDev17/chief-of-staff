@@ -158,9 +158,8 @@ export interface AccountStatus {
   trafficAllowed: boolean;
   reasonCode: string;
   reason: string;
-  // Traffic left, in bytes, and when NodeMaven last updated that figure.
+  // Traffic left, in bytes.
   trafficLeftBytes: number;
-  asOf: string;
   plan: string;
 }
 
@@ -169,6 +168,9 @@ export interface AccountStatus {
 // enabled, valid_until }, restrictions, balance { traffic_remaining (bytes),
 // updated_at } }, its description naming the reason codes in priority order.
 // One read gives both the on/off condition and the traffic left.
+// balance.updated_at is not used: documented only as a date-time,
+// "user.traffic_state.data_updated", with no zone, and the live account
+// answered a time hours after the read. The card says when the app read it.
 export async function readAccountStatus(appKey: string, fetcher: typeof fetch = fetch): Promise<Answer<AccountStatus>> {
   const r = await send(fetcher, appKey, "GET", "/account/");
   if (isRefusal(r)) return refused(r);
@@ -186,7 +188,6 @@ export async function readAccountStatus(appKey: string, fetcher: typeof fetch = 
       reasonCode: typeof b.reason_code === "string" ? b.reason_code : "",
       reason: typeof b.reason === "string" ? b.reason : "",
       trafficLeftBytes: Math.max(0, left),
-      asOf: typeof balance?.updated_at === "string" ? balance.updated_at : "",
       plan: typeof record(b.subscription)?.plan_name === "string" ? (record(b.subscription)!.plan_name as string) : "",
     },
   };
