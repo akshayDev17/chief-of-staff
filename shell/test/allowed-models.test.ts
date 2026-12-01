@@ -184,6 +184,15 @@ describe("Model for each task, opened", () => {
     expect(chatSent()).toEqual([]);
   });
 
+  it("makes one account read by its own request when that read fails with the credit figure never read", async () => {
+    await env.DB.prepare("UPDATE provider_connections SET has_credit = NULL WHERE user_id = ?").bind(userId).run();
+    fetcher = fakeFetch({ currentKey: () => json({ error: { code: 503, message: "down" } }, 503) });
+    const keyReads = () => fetcher.sent.filter((s) => new URL(s.url).pathname === "/api/v1/key").length;
+    await openLive();
+    expect(keyReads()).toBe(1);
+    expect(await readHasCredit(env.DB, userId, "openrouter")).toBeUndefined();
+  });
+
   // The page as a browser with its script has it: drawn from the list last
   // read, its own request answered by the app once `hold` is let go.
   const inBrowser = async (hold: Promise<void> = Promise.resolve()) => {

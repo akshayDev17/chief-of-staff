@@ -855,7 +855,8 @@ export async function handleTaskModels(
     const [connected, nameOf] = await Promise.all([asked ? undefined : anyConnected(db, plugins, userId), names()]);
     const drawnAtOnce = connected === true;
     if (!drawnAtOnce) await readOpenLive();
-    const page = await state(flashFrom(url.searchParams, nameOf, providerName), !drawnAtOnce);
+    // The open's own read is the one read: a figure it could not get stays unread.
+    const page = await state(flashFrom(url.searchParams, nameOf, providerName), false);
     if (wantsJson) return json({ main: renderMain(page) });
     const liveHref = drawnAtOnce ? `${TASK_MODELS_PATH}?${new URLSearchParams([...url.searchParams.entries(), ["live", "1"]])}` : undefined;
     return new Response(renderPickerPage({ ...page, ...(liveHref ? { liveHref } : {}) }), { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
