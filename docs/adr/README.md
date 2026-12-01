@@ -10,7 +10,7 @@ Every decision is recorded as a record or a sub-record. A feature's folder is `d
 | --- | --- | --- | --- |
 | [ADR-001](001-models/001-models.md) | Models: three providers, registered per user, connected with no key held, one proxy with the app's own price table. Superseded by ADR-018 (2026-11-27) | 1.9 (history) | |
 | [ADR-002](002-adk-containers/002-adk-containers.md) | ADK in Python in Cloudflare Containers, inside a Worker shell, one `Chief` per user | 2.7 | |
-| [ADR-003](003-browsers/003-browsers.md) | Browser Run reads; Chrome in a container acts, through NodeMaven residential proxies, each user's own sessions | 3.7 | [003.1](003-browsers/003.1-nodemaven-api-key-only.md) one NodeMaven account, the owner's; API key only, the app mints its own key<br>[003.2](003-browsers/003.2-one-state-on-card.md) one state on the card, city random, never widens<br>[003.3](003-browsers/003.3-sub-keys-cannot-list-keys.md) sub-keys cannot list keys<br>[003.4](003-browsers/003.4-regenerate-keeps-sub-keys.md) Regenerate does not revoke sub-keys |
+| [ADR-003](003-browsers/003-browsers.md) | Browser Run reads; Chrome in a container acts, through NodeMaven residential proxies, each user's own sessions | 3.7 | [003.1](003-browsers/003.1-nodemaven-api-key-only.md) one NodeMaven account, the owner's; API key only, the app mints its own key<br>[003.2](003-browsers/003.2-state-from-proxy-username.md) one state, read from the pasted Proxy Setup username (replaced by 003.3)<br>[003.3](003-browsers/003.3-state-chosen-on-card.md) one state, chosen on the card from NodeMaven's list, never widened (replaces 003.2)<br>[003.4](003-browsers/003.4-sub-keys-cannot-list-keys.md) sub-keys cannot list keys<br>[003.5](003-browsers/003.5-regenerate-keeps-sub-keys.md) Regenerate does not revoke sub-keys |
 | [ADR-004](004-linkedin-browser/004-linkedin-browser.md) | LinkedIn: one browser per user, fixed scripts, page budget; the user signs in, no password stored | 4.10 | |
 | [ADR-005](005-linkedin-roles/005-linkedin-roles.md) | LinkedIn is the only source of roles | 5.7 | |
 | [ADR-006](006-one-application/006-one-application.md) | One application per role group, unique index and two-step submit | 5.7 | |
@@ -26,7 +26,8 @@ Every decision is recorded as a record or a sub-record. A feature's folder is `d
 | [ADR-016](016-no-captcha/016-no-captcha.md) | No captcha solved in v1 | 3.7 | |
 | [ADR-017](017-release-units/017-release-units.md) | Components and their release units, each stated where it is designed | 2.7 | [017.1](017-release-units/017.1-openrouter-units.md) the release units OpenRouter-only removed |
 | [ADR-018](018-openrouter/018-openrouter.md) | OpenRouter, the only model provider: Connect OpenRouter through OpenRouter's own consent page, the key in the user's vault, tokens and cost from OpenRouter's reply. Supersedes ADR-001 | 1.9 | |
-| [ADR-019](019-sandbox/019-sandbox.md) | A sandbox deployment: the same code at its own address with its own data, where every change is walked live before it merges | 2.4 | [019.1](019-sandbox/019.1-sandbox-setup.md) sandbox setup<br>[019.2](019-sandbox/019.2-sandbox-banner.md) sandbox banner<br>[019.3](019-sandbox/019.3-sandbox-cost-apart.md) sandbox cost shown apart<br>[019.4](019-sandbox/019.4-sandbox-key-names.md) sandbox NodeMaven key names<br>[019.5](019-sandbox/019.5-bugs-as-sub-issues.md) bugs as sub-issues<br>[019.6](019-sandbox/019.6-probe-before-building.md) probe before building<br>[019.7](019-sandbox/019.7-auto-merge-after-walk.md) auto-merge after a sandbox walk (replaces part of ADR-019) |
+| [ADR-019](019-sandbox/019-sandbox.md) | A sandbox deployment: the same code at its own address with its own data, where every change is walked live before it merges | 2.4 | [019.1](019-sandbox/019.1-sandbox-setup.md) sandbox setup<br>[019.2](019-sandbox/019.2-sandbox-banner.md) sandbox banner<br>[019.3](019-sandbox/019.3-sandbox-cost-apart.md) sandbox cost shown apart<br>[019.4](019-sandbox/019.4-sandbox-key-names.md) sandbox NodeMaven key names |
+| [ADR-020](020-delivery-process/020-delivery-process.md) | How a change goes from ticket to main: probe, build, sandbox walk, auto-merge, bugs as sub-issues | — | [020.1](020-delivery-process/020.1-auto-merge-after-walk.md) auto-merge after a sandbox walk (replaces part of ADR-019)<br>[020.2](020-delivery-process/020.2-bugs-as-sub-issues.md) bugs as sub-issues<br>[020.3](020-delivery-process/020.3-probe-before-building.md) probe before building |
 
 ## By milestone
 
@@ -36,11 +37,11 @@ Each record sits under the Linear milestone of the tickets it names. ADR-001 to 
 | --- | --- | --- |
 | M1 · Repository foundation | [ADR-001](001-models/001-models.md) to [ADR-017](017-release-units/017-release-units.md) | T08 (AKS-12) |
 | M2 · Proof 1: a real model answers through the app, on OpenRouter | [ADR-018](018-openrouter/018-openrouter.md), [017.1](017-release-units/017.1-openrouter-units.md) | T16 (AKS-20) |
-| M4 · Proof 3: the container browser signs in to LinkedIn, opens Easy Apply | [ADR-019](019-sandbox/019-sandbox.md), [019.1](019-sandbox/019.1-sandbox-setup.md), [019.7](019-sandbox/019.7-auto-merge-after-walk.md) | T120 (AKS-138) |
+| M4 · Proof 3: the container browser signs in to LinkedIn, opens Easy Apply | [ADR-019](019-sandbox/019-sandbox.md), [019.1](019-sandbox/019.1-sandbox-setup.md), [ADR-020](020-delivery-process/020-delivery-process.md), [020.1](020-delivery-process/020.1-auto-merge-after-walk.md) | T120 (AKS-138) |
 | | [019.2](019-sandbox/019.2-sandbox-banner.md) | AKS-175 |
 | | [019.3](019-sandbox/019.3-sandbox-cost-apart.md) | T120 (AKS-138), AKS-177 |
 | | [019.4](019-sandbox/019.4-sandbox-key-names.md) | AKS-180 |
-| | [019.5](019-sandbox/019.5-bugs-as-sub-issues.md) | none of its own |
-| | [019.6](019-sandbox/019.6-probe-before-building.md) | none of its own (prompted by T121, AKS-182) |
-| | [003.1](003-browsers/003.1-nodemaven-api-key-only.md), [003.2](003-browsers/003.2-one-state-on-card.md) | T28 (AKS-32) |
-| | [003.3](003-browsers/003.3-sub-keys-cannot-list-keys.md), [003.4](003-browsers/003.4-regenerate-keeps-sub-keys.md) | T121 (AKS-182) |
+| | [020.2](020-delivery-process/020.2-bugs-as-sub-issues.md) | none of its own |
+| | [020.3](020-delivery-process/020.3-probe-before-building.md) | none of its own (prompted by T121, AKS-182) |
+| | [003.1](003-browsers/003.1-nodemaven-api-key-only.md), [003.2](003-browsers/003.2-state-from-proxy-username.md), [003.3](003-browsers/003.3-state-chosen-on-card.md) | T28 (AKS-32) |
+| | [003.4](003-browsers/003.4-sub-keys-cannot-list-keys.md), [003.5](003-browsers/003.5-regenerate-keeps-sub-keys.md) | T121 (AKS-182) |
