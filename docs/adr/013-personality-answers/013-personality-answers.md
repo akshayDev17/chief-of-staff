@@ -6,6 +6,10 @@ Source: [design-v3](../../design-v3.md), section 8.6 (decision record ADR-013).
 
 Accepted (2026-11-24)
 
+## Owner's words
+
+- 2026-11-24: "remove stories, ask the hub, and writing style. all of them are unnecessarly slop"
+
 ## Context
 
 Application forms include rating-scale and personality-style questions. The owner decided that the agent answers them to present the candidate well, that no such question waits for the user, and that answers must be consistent across forms. Questionnaires of this kind can score inconsistent or over-favourable answering.

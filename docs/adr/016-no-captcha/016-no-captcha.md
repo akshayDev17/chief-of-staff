@@ -6,6 +6,10 @@ Source: [design-v3](../../design-v3.md), section 3.7 (decision record ADR-016).
 
 Accepted (2026-11-24)
 
+## Owner's words
+
+- 2026-11-23: "lets for now v1 sake agree captcha will remain unsolved and lets do an email notification here as well"
+
 ## Context
 
 Portals show captchas, many of them score-based. The owner left captcha-solving open (decision 12), then decided for v1 that captchas stay unsolved and that the user gets an email as well as the push alert (the owner, 2026-11-23), and later made clear that this covers employer job sites only, and that a LinkedIn captcha is solved by the user in the remote view (the owner, 2026-11-24). A captcha-solving service is not approved (standing rule 6).

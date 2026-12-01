@@ -6,6 +6,10 @@ Source: [design-v3](../../design-v3.md), section 7.3 (decision record ADR-008).
 
 Accepted (2026-11-24)
 
+## Owner's words
+
+None recorded.
+
 ## Context
 
 Cover letters, free-text answers and referral messages are sent without review. Language models readily add plausible but false experience, numbers and enthusiasm.

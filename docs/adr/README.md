@@ -31,11 +31,11 @@ Every decision is recorded as a record or a sub-record. A feature's folder is `d
 
 ## By milestone
 
-Each record sits under the Linear milestone of the tickets it names. ADR-001 to ADR-017 name no ticket and sit under the ticket that recorded them, T08; ADR-018 and 017.1 name none and sit under the ticket that built ADR-018, T16. A sub-record with no ticket of its own sits under the milestone it was taken in.
+Each record sits under the Linear milestone of the tickets it names. ADR-001 to ADR-017 name no ticket and sit under M0, where they were decided in the design review of design-v3 (T01 to T04); T08 (M1) recorded them as files here. ADR-018 and 017.1 name none and sit under the ticket that built ADR-018, T16. A sub-record with no ticket of its own sits under the milestone it was taken in.
 
 | Milestone | Records | Linear tickets |
 | --- | --- | --- |
-| M1 · Repository foundation | [ADR-001](001-models/001-models.md) to [ADR-017](017-release-units/017-release-units.md) | T08 (AKS-12) |
+| M0 · Design review: design-v3, the dashboard and every surface, for both tiers | [ADR-001](001-models/001-models.md) to [ADR-017](017-release-units/017-release-units.md), decided here; recorded as files by T08 (AKS-12) in M1 · Repository foundation | T01 to T04 (AKS-5 to AKS-8) |
 | M2 · Proof 1: a real model answers through the app, on OpenRouter | [ADR-018](018-openrouter/018-openrouter.md), [017.1](017-release-units/017.1-openrouter-units.md) | T16 (AKS-20) |
 | M4 · Proof 3: the container browser signs in to LinkedIn, opens Easy Apply | [ADR-019](019-sandbox/019-sandbox.md), [019.1](019-sandbox/019.1-sandbox-setup.md), [ADR-020](020-delivery-process/020-delivery-process.md), [020.1](020-delivery-process/020.1-auto-merge-after-walk.md) | T120 (AKS-138) |
 | | [019.2](019-sandbox/019.2-sandbox-banner.md) | AKS-175 |

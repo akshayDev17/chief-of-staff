@@ -6,6 +6,10 @@ Source: [design-v3](../../design-v3.md), section 5.7 (decision record ADR-006).
 
 Accepted (2026-11-24)
 
+## Owner's words
+
+None recorded.
+
 ## Context
 
 Applications are submitted without review, runs can stop at any point and are resumed at-least-once, and the same role appears under several job numbers. A duplicate application harms the user, and an Easy Apply application cannot be withdrawn.

@@ -6,6 +6,13 @@ Source: [design-v3](../../design-v3.md), section 1.9 (decision record ADR-018).
 
 Accepted (2026-11-27). Supersedes [ADR-001](../001-models/001-models.md).
 
+## Owner's words
+
+- 2026-11-24, on Cloudflare AI Gateway: "yes drop it", after asking "why we still need this?"
+- 2026-11-27: "so delete all the three: bedrock, gcp and foundry, and only have openrouter."
+- 2026-11-27: "bring ur own model means bring ur own model, i am paying for jack shit. i.e. i am not paying for anybody else. no one would want their privacy to be sacrificed, so pasting a key is a hard no."
+- 2026-11-27: "ok, so lets not do the anthropic one just yet, lets get the openrouter one working at least"
+
 ## Context
 
 The owner wants the models with a different vendor from the rest of the system, to see daily and per-job-site usage, and each user to pay for their own model use. From 2026-11-23 the design had three providers, Foundry, Bedrock and Vertex AI, each connected by a grant to the app's own identity inside the user's cloud account (ADR-001). On 2026-11-27 the owner removed all three (the owner, 2026-11-27: "so delete all the three: bedrock, gcp and foundry, and only have openrouter."). OpenRouter issues an app a key tied to the user's own account through OAuth PKCE, billed to the user's own credits; sells every model family through one endpoint; reports tokens and cost in every reply; and offers no way for an app to delete a user's key without a management key. The agent runs in a container that must hold no secret.

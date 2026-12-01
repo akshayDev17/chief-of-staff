@@ -6,6 +6,10 @@ Source: [design-v3](../../design-v3.md), section 6.10 (decision record ADR-007).
 
 Accepted (2026-11-24)
 
+## Owner's words
+
+- 2026-11-24, on a separate answer bank: "answer bank: how come is this not a fact sheet?"
+
 ## Context
 
 Applications are submitted without review, on LinkedIn and on employers' portals. A model that fills gaps with plausible values would put false statements about a user in front of employers, some of them legal declarations. The owner decided that users fill the knowledge hub once and are not asked to confirm what the agent signs.

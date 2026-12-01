@@ -6,6 +6,10 @@ Source: [design-v3](../../design-v3.md), section 10.7 (decision record ADR-011).
 
 Accepted (2026-11-24)
 
+## Owner's words
+
+- 2026-11-24, on App Store wrappers: "v1: androind behaves as i want, apple fuck apple. yes, agreed with the v2 item as well"
+
 ## Context
 
 Each user wants a dashboard on the portfolio site and alerts on their phone, answered from it, whenever the agent cannot proceed. The site's route and sign-in belong to another team, whose current design for this route is not known. The dashboard exposes personal data and can trigger submissions and messages. There is no sign-up page; people enter only by invite. On an iPhone, web push works only for a site added to the Home Screen, opened as its own page, and notifications there carry no reply buttons.

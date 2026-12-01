@@ -6,6 +6,10 @@ Source: [design-v3](../../design-v3.md), section 4.3 (decision record ADR-015).
 
 Accepted (2026-11-24)
 
+## Owner's words
+
+None recorded.
+
 ## Context
 
 LinkedIn is the only job source and the place of Easy Apply and referrals; automation breaches its User Agreement and can restrict the account. LinkedIn publishes no limits, and a challenge must never be provoked to learn its behaviour. The owner asked that the account risk be treated as a system design problem and a learning experience. Several users each drive their own account.

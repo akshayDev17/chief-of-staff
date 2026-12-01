@@ -6,6 +6,10 @@ Source: [design-v3](../../design-v3.md), section 2.7 (decision record ADR-012).
 
 Accepted (2026-11-24)
 
+## Owner's words
+
+- 2026-11-24: "basically has the ADK-agent-in-python --> TS ---> ADK agent resumed flow been handled properly in the design v3 doc?", and, on the fix, "yes fold it in"
+
 ## Context
 
 The agent waits on mail, on its user and on strangers, for minutes to weeks. Nothing may be billed while it waits and nothing may be lost if a machine restarts. ADK resumes a run at-least-once, so a step can run twice.

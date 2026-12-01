@@ -6,6 +6,10 @@ Source: [design-v3](../../design-v3.md), section 5.7 (decision record ADR-005).
 
 Accepted (2026-11-24)
 
+## Owner's words
+
+None recorded.
+
 ## Context
 
 The owner decided that LinkedIn is the primary and only job source, and that employers' own job feeds are not kept anywhere, even as a reserve. LinkedIn offers individuals no interface for job search and prohibits automated access.

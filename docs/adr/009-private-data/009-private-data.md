@@ -6,6 +6,10 @@ Source: [design-v3](../../design-v3.md), section 8.6 (decision record ADR-009).
 
 Accepted (2026-11-24)
 
+## Owner's words
+
+None recorded.
+
 ## Context
 
 The repository is public under the MIT licence. The agent handles resumes, legal facts, credentials, private messages and a record of every application, for several users. The agent runtime runs in a container whose disk is wiped when it stops. Models are called through OpenRouter with each user's own key. Secrets Store allows 100 secrets and one store per account.

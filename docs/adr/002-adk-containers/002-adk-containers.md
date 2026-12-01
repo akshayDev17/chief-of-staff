@@ -6,6 +6,10 @@ Source: [design-v3](../../design-v3.md), section 2.7 (decision record ADR-002).
 
 Accepted (2026-11-24)
 
+## Owner's words
+
+None recorded.
+
 ## Context
 
 The system must run on Cloudflare with no always-on machine and spends most of its life waiting. ADK is the owner's preferred framework, and the Harness-Engineering course's patterns are to be exercised for real. ADK's Python package cannot be installed in a Python Worker. A container is required in any case for the browser that acts as the user. Cloudflare documents a container-run agent loop with its memory in a Durable Object, and a container reaching Workers storage by plain HTTP. The app serves several users, whose work and faults must stay apart.

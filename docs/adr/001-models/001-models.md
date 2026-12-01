@@ -6,6 +6,16 @@ Source: [design-v3](../../design-v3.md), section 1.9 (decision record ADR-001).
 
 Superseded by [ADR-018](../018-openrouter/018-openrouter.md) (2026-11-27). Accepted 2026-11-24. On 2026-11-27 the owner removed Foundry, Bedrock and Vertex AI and made OpenRouter the only model provider (the owner, 2026-11-27: "so delete all the three: bedrock, gcp and foundry, and only have openrouter."). This record is kept as history; it no longer describes the app.
 
+## Owner's words
+
+- 2026-11-23: "model providers for **everyone**: only the 3 for now"
+- 2026-11-24: "why would a user wanna trust my app with their key? why am i being given the key in the first place? ... shouldn't, just like we have a connect gmail, linkedin, also have a connect &lt;provider&gt;? ... basically principles of extendable design: for any new provider just have a new "Connect &lt;Provider&gt;" button?", then "yes go ahead, keep anthropic in v2" and "yes ma'am please fold it"
+- 2026-11-24: "list every chat model each provider sells at a listed price, not just Claude, OpenAI and Gemini"
+- 2026-11-24, on Cloudflare AI Gateway: "yes drop it", after asking "why we still need this?"
+- 2026-11-25: "for security point - yes A it is."
+- 2026-11-27: "bring ur own model means bring ur own model, i am paying for jack shit. i.e. i am not paying for anybody else. no one would want their privacy to be sacrificed, so pasting a key is a hard no."
+- 2026-11-27: "so delete all the three: bedrock, gcp and foundry, and only have openrouter."
+
 ## Context
 
 The owner wants the models with a different vendor from the rest of the system, to configure an endpoint rather than put a key in code, to see daily and per-job-site usage, and not to depend on Microsoft alone. The app serves the owner and invited friends, each paying for their own model usage. Foundry, Bedrock and Vertex AI each issue their own endpoint and credential and bill the user's own account; none offers a hard spending cap the app can rely on, and none can attribute cost to a per-request tag. The agent runs in a container that must hold no secret.

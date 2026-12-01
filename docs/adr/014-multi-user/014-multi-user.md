@@ -6,6 +6,10 @@ Source: [design-v3](../../design-v3.md), section 11.10 (decision record ADR-014)
 
 Accepted (2026-11-24)
 
+## Owner's words
+
+- 2026-11-24, on per-friend overrides: "... how am i the admin supposed to add custom overrides for my users? lets not put that feature for now because it will create more confusion."
+
 ## Context
 
 The owner wants to share the app with a small circle of friends, each with their own LinkedIn account, model provider and job search. The owner pays the container time; Cloudflare cannot cap container spending. Friends must never see each other's data, and the owner must not have to manage a guest list by hand. There is no sign-up page.

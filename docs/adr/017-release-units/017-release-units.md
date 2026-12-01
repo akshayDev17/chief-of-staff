@@ -6,6 +6,10 @@ Source: [design-v3](../../design-v3.md), section 2.7 (decision record ADR-017).
 
 Accepted (2026-11-24). Amended by [017.1](017.1-openrouter-units.md).
 
+## Owner's words
+
+- 2026-11-24: "i agree with the components as demaracated in the cos-release-units report. by i disagree with a separate section. why should we do that? why cant we bake it into the design v3 doc within the appropriate sections?"
+
 ## Context
 
 The app spans a TypeScript Worker, a Python container image, a database, an installed phone app, keys and data on their own clocks, and pieces owned by the site team. Each changes at a different pace and rolls back differently, and some cannot roll back at all. A single pipeline would couple them; a separate list of components would drift from the design (the owner, 2026-11-24: "i agree with the components as demaracated in the cos-release-units report. by i disagree with a separate section. why should we do that? why cant we bake it into the design v3 doc within the appropriate sections?").

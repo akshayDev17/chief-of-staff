@@ -6,6 +6,10 @@ Source: [design-v3](../../design-v3.md), section 3.7 (decision record ADR-003).
 
 Accepted (2026-11-24)
 
+## Owner's words
+
+None recorded.
+
 ## Context
 
 The agent must browse from Cloudflare. Cloudflare Browser Run signs every request as a bot with headers that cannot be removed, uses Cloudflare addresses only, and keeps no sign-in state between sessions. Applicant-tracking systems score data-centre addresses, device signals and automation; LinkedIn challenges unfamiliar devices and locations. Hosted-browser vendors would hold users' sessions outside Cloudflare.

@@ -6,6 +6,10 @@ Source: [design-v3](../../design-v3.md), section 4.10 (decision record ADR-004).
 
 Accepted (2026-11-24)
 
+## Owner's words
+
+None recorded.
+
 ## Context
 
 LinkedIn is the only source of roles, the place Easy Apply applications are made, and the place referrals are asked for. All of it must be automatic, and all of it breaches LinkedIn's User Agreement. LinkedIn states that it models request order and timing, limits fast or bulk Easy Apply, challenges unfamiliar devices and proxies, limits people search, and restricts accounts whose invitations are ignored. The owner decided that no LinkedIn password or authenticator secret is stored: an expired session becomes a phone alert and the user signs in (HANDOFF.md:31, :48).

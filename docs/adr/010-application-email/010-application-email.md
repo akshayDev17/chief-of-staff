@@ -6,6 +6,11 @@ Source: [design-v3](../../design-v3.md), section 9.6 (decision record ADR-010).
 
 Accepted (2026-11-24)
 
+## Owner's words
+
+- 2026-11-23, on Google verification: "skip it for v1, but document it as a v2 item"
+- 2026-11-24, on a separate alert email: "drop the step entirely because why shouldnt the application email be used? ..."
+
 ## Context
 
 The agent needs one-time codes, verification links, confirmations and LinkedIn's notices, for several users. No Gmail scope is narrower than the whole mailbox. The owner decided that each user applies with the email they set in a dashboard field, that the app owns no address on applications, that Gmail is connected with one button, and that a gate discards everything that is not job mail before it is stored (2026-11-23).
