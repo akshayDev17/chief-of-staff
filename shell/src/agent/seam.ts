@@ -22,8 +22,7 @@
 // (`seamsRefused` in scripts/agent-images.mjs release-config, and the seam
 // check in .github/workflows/release-agent.yml), refusing a Worker that would
 // not speak a kept image's seam, and an image whose seam this Worker does not
-// speak. The sandbox's deploy leaves such a kept image out instead, and
-// ends the runs on it (unspoken-runs.ts, ADR-019.5).
+// speak.
 import accepted from "./accepted-seams.json";
 
 export type SeamVersion = 1;

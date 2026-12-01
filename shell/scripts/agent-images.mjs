@@ -3,15 +3,16 @@
 // deployed D1 (migration 0018; src/release/agent-images.ts). Needs
 // CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID; run in shell/.
 //
-//   node scripts/agent-images.mjs release-config <out> [sandbox]
+//   node scripts/agent-images.mjs release-config <out> [sandbox <tag>]
 //       Writes the config a Worker release deploys: SHELL_CONFIG with every
 //       kept tag in the agent container's image map. Refuses when a kept tag
 //       speaks a seam this Worker does not (src/agent/accepted-seams.json).
-//       Prints {"container": bool, "tags": [...]}. With `sandbox`, refused
-//       unless SHELL_CONFIG is the sandbox's, such a tag is left out of the
-//       map instead, and printed under "leftOut" (ADR-019.5): the deployed
-//       Worker ends the runs on it (src/agent/unspoken-runs.ts), and
-//       forget-unspoken then forgets it.
+//       Prints {"container": bool, "tags": [...]}. With `sandbox <tag>`,
+//       refused unless SHELL_CONFIG is the sandbox's and <tag> is kept, the
+//       map holds <tag> alone, and every other kept tag is printed under
+//       "leftOut" (ADR-019.5): once new runs point at <tag>, the deployed
+//       Worker ends the runs on any other tag (src/agent/sandbox-runs.ts),
+//       and forget-others then forgets those tags.
 //   node scripts/agent-images.mjs record <tag> <digest> <seam> <prompts> <commit> <run url>
 //       Records a pushed image as kept. Refuses a seam this Worker does not
 //       speak. Recording the same image again (a re-run) changes nothing; a
@@ -35,13 +36,13 @@
 //       previous one, nor used by an unfinished run (agent_runs, migration
 //       0021; tagsToRetire). Prints {"retired": [...], "inUse": {tag: runs}}.
 //       The next Worker release leaves them out of its image map.
-//   node scripts/agent-images.mjs forget-unspoken
-//       The sandbox only (refused unless SHELL_CONFIG is the sandbox's):
-//       waits, at most CHECK_TIMEOUT_S (default 300) seconds, until no
-//       unfinished run uses a kept tag whose seam this Worker does not speak
-//       (the deployed Worker's every-minute cron ends them), then retires
-//       those tags. Prints {"forgot": [...]}. Exits 1, retiring nothing,
-//       while a run still uses one.
+//   node scripts/agent-images.mjs forget-others <tag>
+//       The sandbox only (refused unless SHELL_CONFIG is the sandbox's and
+//       new runs point at <tag>): waits, at most CHECK_TIMEOUT_S (default
+//       300) seconds, until no unfinished run uses a kept tag other than
+//       <tag> (the deployed Worker's every-minute cron ends them), then
+//       retires every kept tag but <tag>. Prints {"forgot": [...]}. Exits 1,
+//       retiring nothing, while a run still uses one.
 //
 // `wrangler d1 execute` takes no bound parameters, so every value written
 // into SQL is first checked against its exact form.
@@ -77,25 +78,34 @@ const releases = () => query("SELECT tag, kind FROM agent_image_releases ORDER B
 // (scripts/sandbox-config.mjs refuses any other there); the real app's is
 // `agent`.
 const sandboxOnly = (command) => need(agentContainer(rawConfig) === SANDBOX_CONTAINER, `${command} is the sandbox's only, and ${CONFIG} is not the sandbox's config`);
-const unspokenTags = () =>
-  seamsRefused(keptImages(), accepted).map((k) => {
-    need(isImageTag(k.tag), `agent_images holds a row that is no image tag: ${k.tag}`);
-    return k.tag;
-  });
+const otherKeptTags = (tag) =>
+  keptImages()
+    .map((k) => k.tag)
+    .filter((t) => t !== tag)
+    .map((t) => (need(isImageTag(t), `agent_images holds a row that is no image tag: ${t}`), t));
 
 const commands = {
-  "release-config": (out, mode) => {
+  "release-config": (out, mode, own) => {
     need(out, "release-config needs the file to write");
     need(mode === undefined || mode === "sandbox", `not sandbox: ${mode}`);
-    if (mode === "sandbox") sandboxOnly("release-config sandbox");
+    if (mode === "sandbox") {
+      sandboxOnly("release-config sandbox");
+      need(isImageTag(own), `not an image tag: ${own}`);
+    }
     const all = keptImages();
-    const refused = seamsRefused(all, accepted);
-    need(mode === "sandbox" || !refused.length, `this Worker speaks seams ${accepted.join(", ")}, but kept tags speak others: ${refused.map((k) => `${k.tag} (seam ${k.seam})`).join(", ")}`);
-    const kept = all.filter((k) => !refused.includes(k));
+    let kept = all;
+    if (mode === "sandbox") {
+      kept = all.filter((k) => k.tag === own);
+      need(kept.length === 1, `${own} is not a kept tag: record it first`);
+    } else {
+      const refused = seamsRefused(all, accepted);
+      need(!refused.length, `this Worker speaks seams ${accepted.join(", ")}, but kept tags speak others: ${refused.map((k) => `${k.tag} (seam ${k.seam})`).join(", ")}`);
+    }
+    const leftOut = all.filter((k) => !kept.includes(k)).map((k) => k.tag);
     const config = releaseConfig(rawConfig, kept, process.env.CLOUDFLARE_ACCOUNT_ID ?? "");
     writeFileSync(out, `${JSON.stringify(config, null, 2)}\n`);
     const container = agentContainer(config) !== undefined;
-    console.log(JSON.stringify({ container, tags: container ? kept.map((k) => k.tag) : [], ...(refused.length ? { leftOut: refused.map((k) => k.tag) } : {}) }));
+    console.log(JSON.stringify({ container, tags: container ? kept.map((k) => k.tag) : [], ...(leftOut.length ? { leftOut } : {}) }));
   },
 
   record: (tag, digest, seam, prompts, commit, by) => {
@@ -170,24 +180,26 @@ const commands = {
     }
   },
 
-  "forget-unspoken": async () => {
-    sandboxOnly("forget-unspoken");
+  "forget-others": async (own) => {
+    sandboxOnly("forget-others");
+    need(isImageTag(own), `not an image tag: ${own}`);
+    need(releases()[0]?.tag === own, `new runs do not start on ${own}: point them at it first`);
     const deadline = Date.now() + Number(process.env.CHECK_TIMEOUT_S ?? 300) * 1000;
-    let tags = unspokenTags();
+    let tags = otherKeptTags(own);
     while (tags.length) {
       const used = query(`SELECT image_tag, run_id FROM agent_runs WHERE finished_at IS NULL AND image_tag IN (${tags.map((t) => `'${t}'`).join(", ")}) ORDER BY image_tag, run_id`);
       if (!used.length) break;
       if (Date.now() >= deadline) {
-        fail(`runs still use tags this Worker does not speak, so none was forgotten: ${used.map((r) => `${r.run_id} (${r.image_tag})`).join(", ")}; the sandbox Worker's every-minute cron ends them (src/agent/unspoken-runs.ts)`);
+        fail(`runs still use other kept tags, so none was forgotten: ${used.map((r) => `${r.run_id} (${r.image_tag})`).join(", ")}; the sandbox Worker's every-minute cron ends them (src/agent/sandbox-runs.ts)`);
       }
       await sleep(10_000);
-      tags = unspokenTags();
+      tags = otherKeptTags(own);
     }
     const at = new Date().toISOString();
     for (const tag of tags) query(`UPDATE agent_images SET retired_at = '${at}' WHERE tag = '${tag}' AND retired_at IS NULL`);
     console.log(JSON.stringify({ forgot: tags }));
     if (process.env.GITHUB_STEP_SUMMARY && tags.length) {
-      writeFileSync(process.env.GITHUB_STEP_SUMMARY, `Forgot ${tags.map((t) => `\`${t}\``).join(", ")} as kept: this Worker does not speak their seams, and the runs on them were ended.\n\n`, { flag: "a" });
+      writeFileSync(process.env.GITHUB_STEP_SUMMARY, `Forgot ${tags.map((t) => `\`${t}\``).join(", ")} as kept: the sandbox keeps only its own image, and the runs on them were ended.\n\n`, { flag: "a" });
     }
   },
 };

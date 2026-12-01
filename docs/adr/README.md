@@ -26,7 +26,7 @@ Every decision is recorded as a record or a sub-record. A feature's folder is `d
 | [ADR-016](016-no-captcha/016-no-captcha.md) | No captcha solved in v1 | 3.7 | |
 | [ADR-017](017-release-units/017-release-units.md) | Components and their release units, each stated where it is designed | 2.7 | [017.1](017-release-units/017.1-openrouter-units.md) the release units OpenRouter-only removed |
 | [ADR-018](018-openrouter/018-openrouter.md) | OpenRouter, the only model provider: Connect OpenRouter through OpenRouter's own consent page, the key in the user's vault, tokens and cost from OpenRouter's reply. Supersedes ADR-001 | 1.9 | |
-| [ADR-019](019-sandbox/019-sandbox.md) | A sandbox deployment: the same code at its own address with its own data, where every change is walked live before it merges | 2.4 | [019.1](019-sandbox/019.1-sandbox-setup.md) sandbox setup<br>[019.2](019-sandbox/019.2-sandbox-banner.md) sandbox banner<br>[019.3](019-sandbox/019.3-sandbox-cost-apart.md) sandbox cost shown apart<br>[019.4](019-sandbox/019.4-sandbox-key-names.md) sandbox NodeMaven key names<br>[019.5](019-sandbox/019.5-sandbox-unspoken-seams.md) a sandbox deploy ends the runs its Worker cannot continue, and forgets their tags |
+| [ADR-019](019-sandbox/019-sandbox.md) | A sandbox deployment: the same code at its own address with its own data, where every change is walked live before it merges | 2.4 | [019.1](019-sandbox/019.1-sandbox-setup.md) sandbox setup<br>[019.2](019-sandbox/019.2-sandbox-banner.md) sandbox banner<br>[019.3](019-sandbox/019.3-sandbox-cost-apart.md) sandbox cost shown apart<br>[019.4](019-sandbox/019.4-sandbox-key-names.md) sandbox NodeMaven key names<br>[019.5](019-sandbox/019.5-sandbox-keeps-own-image.md) a sandbox deploy keeps only its own image, ending the runs on any other |
 | [ADR-020](020-delivery-process/020-delivery-process.md) | How a change goes from ticket to main: probe, build, sandbox walk, auto-merge, bugs as sub-issues | — | [020.1](020-delivery-process/020.1-auto-merge-after-walk.md) auto-merge after a sandbox walk (replaces part of ADR-019)<br>[020.2](020-delivery-process/020.2-bugs-as-sub-issues.md) bugs as sub-issues<br>[020.3](020-delivery-process/020.3-probe-before-building.md) probe before building |
 
 ## By milestone
@@ -41,7 +41,7 @@ Each record sits under the Linear milestone of the tickets it names. ADR-001 to 
 | | [019.2](019-sandbox/019.2-sandbox-banner.md) | AKS-175 |
 | | [019.3](019-sandbox/019.3-sandbox-cost-apart.md) | T120 (AKS-138), AKS-177 |
 | | [019.4](019-sandbox/019.4-sandbox-key-names.md) | AKS-180 |
-| | [019.5](019-sandbox/019.5-sandbox-unspoken-seams.md) | T120 (AKS-138), AKS-186 |
+| | [019.5](019-sandbox/019.5-sandbox-keeps-own-image.md) | T120 (AKS-138), AKS-186 |
 | | [020.2](020-delivery-process/020.2-bugs-as-sub-issues.md) | none of its own |
 | | [020.3](020-delivery-process/020.3-probe-before-building.md) | none of its own (prompted by T121, AKS-182) |
 | | [003.1](003-browsers/003.1-nodemaven-api-key-only.md), [003.2](003-browsers/003.2-state-from-proxy-username.md), [003.3](003-browsers/003.3-state-chosen-on-card.md), [003.6](003-browsers/003.6-app-key-manages-sub-users.md) to [003.9](003-browsers/003.9-real-traffic-through-sub-user.md) | T28 (AKS-32) |

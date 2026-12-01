@@ -492,26 +492,26 @@ in the release order:
 
 1. the branch's migrations, applied to the sandbox's database;
 2. the image, recorded as kept there;
-3. the Worker, deployed as `sandbox-v<version>-<run>` with that image in its
-   map, and every other kept tag whose seam it speaks;
+3. the Worker, deployed as `sandbox-v<version>-<run>` with that image alone
+   in its map;
 4. the image, checked live on that Worker version;
 5. new runs, pointed at it;
-6. the runs on a kept tag whose seam the branch's Worker does not speak,
-   ended, and those tags forgotten as kept.
+6. the runs on any other tag, ended, and every other kept tag forgotten.
 
 The run's summary names the branch, commit, tags and migrations. There is
-one sandbox, so the last run wins, whatever agent seams the branch's Worker
-speaks (ADR-019.5). On the real app a kept tag is kept so a parked run can
-resume on the image it started on, and a Worker that does not speak every
-kept tag's seam is refused. The sandbox's runs are walk runs, so its deploy
-leaves such a tag out of the Worker's image map instead
-(`node scripts/agent-images.mjs release-config <out> sandbox`). Once that
-Worker is live, its every-minute cron ends each unfinished run on such a tag
-(`shell/src/agent/unspoken-runs.ts`), and the run's page says "Ended: the
-sandbox was redeployed with an agent that can't continue this run." Then the
-deploy forgets those tags as kept (`forget-unspoken`), waiting up to twenty
-minutes for the cron. To deploy again, run it again: a re-run of the same
-run is refused when it records its image.
+one sandbox, so the last run wins (ADR-019.5). On the real app every kept
+tag stays in the Worker's image map, so a parked run can resume on the image
+it started on, and a Worker that does not speak every kept tag's seam is
+refused. The sandbox's runs are walk runs and it needs no history, so its
+deploy keeps only its own image
+(`node scripts/agent-images.mjs release-config <out> sandbox <tag>`): no
+older image, whatever its seam or state, can stop it. Once new runs point
+at that image, the Worker's every-minute cron ends each unfinished run on
+any other tag (`shell/src/agent/sandbox-runs.ts`), and the run's page says
+"Ended: the sandbox was redeployed with an agent that can't continue this
+run." Then the deploy forgets every other kept tag (`forget-others <tag>`),
+waiting up to twenty minutes for the cron. To deploy again, run it again: a
+re-run of the same run is refused when it records its image.
 
 **The walk.** Open the sandbox's address in a real browser, sign in, and
 walk the ticket's live checks as a user, on a phone and a desktop width,

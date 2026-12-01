@@ -14,12 +14,12 @@ name: Deploy to the sandbox
 # the branch's D1 migrations on the sandbox's database, then its image
 # recorded as kept there, then the Worker with that image in its map, then
 # the image checked live on that Worker version, then new runs pointed at it.
-# One sandbox, so one branch at a time: the last run wins, whatever seams
-# the branch's Worker speaks (ADR-019.5). A kept tag whose seam it does not
-# speak is left out of its image map; once that Worker is live, its
-# every-minute cron ends each run on such a tag, saying why on the run, and
-# then the tag is forgotten as kept. The real app's releases still refuse
-# such a Worker. A re-run of the
+# One sandbox, so one branch at a time: the last run wins (ADR-019.5). Its
+# Worker's image map holds the branch's own image alone, so no older image,
+# whatever its seam or state, can stop the deploy. Once new runs point at
+# that image, the Worker's every-minute cron ends each run on any other tag,
+# saying why on the run, and every other kept tag is forgotten. The real
+# app's releases still keep every kept tag in the map. A re-run of the
 # same run is refused when it records its image (the rebuilt image is another
 # digest under the same tag); run the workflow again instead.
 #
@@ -174,7 +174,7 @@ jobs:
         run: |
           by="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           node scripts/agent-images.mjs record "$TAG" "$DIGEST" "$SEAM" "$PROMPTS" "$GITHUB_SHA" "$by"
-          node scripts/agent-images.mjs release-config wrangler.release.json sandbox
+          node scripts/agent-images.mjs release-config wrangler.release.json sandbox "$TAG"
 
       # The sandbox's own vault key goes up with its first version: when the
       # sandbox Worker does not exist yet, or holds no VAULT_KEY, 32 fresh
@@ -234,7 +234,7 @@ jobs:
           by="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
           node scripts/agent-images.mjs check "$TAG" "$by" "$WORKER_TAG"
           node scripts/agent-images.mjs point "$TAG" release "$by"
-          node scripts/agent-images.mjs forget-unspoken
+          node scripts/agent-images.mjs forget-others "$TAG"
           node scripts/agent-images.mjs retire
 
       - name: Say what is deployed

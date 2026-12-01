@@ -6,7 +6,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { endUnspokenRuns, UNSPOKEN_RUN_ENDED } from "../src/agent/unspoken-runs";
+import { endOtherImageRuns, SANDBOX_RUN_ENDED } from "../src/agent/sandbox-runs";
 import { containerMemory, containerStart, EMAIL_START_TEXT, PROOF_TYPES } from "../src/objects/reply-control";
 import { RUN_STEPS, type RunStepRecord } from "../src/objects/run";
 import { ENV, generateKey, serveCerts, signToken, type TestKey } from "./access-fixture";
@@ -170,10 +170,11 @@ describe("the reply control", () => {
   });
 
   it("says plainly that a parked run was ended by a sandbox redeploy whose Worker cannot continue it, and asks nothing more", async () => {
-    await env.DB.prepare("INSERT INTO agent_images (tag, digest, seam, prompts, commit_sha, pushed_at) VALUES (?, 'sha256:x', 2, 'prompts-v1', 'abc', '2026-11-29T00:00:00Z')").bind(TAG).run();
     const { runId, stub } = await startedRun(asks);
     await parked(stub);
-    const swept = await endUnspokenRuns(env.DB, [1], (run) => stub.abandon(run, UNSPOKEN_RUN_ENDED));
+    // The next sandbox deploy points new runs at its own image.
+    await release("agent-v0.1.0-2");
+    const swept = await endOtherImageRuns(env.DB, (run) => stub.abandon(run, SANDBOX_RUN_ENDED));
     expect(swept).toEqual({ ended: [runId], failed: [] });
     const html = await (await send(`${BASE}?run=${runId}`)).text();
     expect(html).toContain("Ended: the sandbox was redeployed with an agent that can&#39;t continue this run.");

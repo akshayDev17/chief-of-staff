@@ -13,8 +13,8 @@
 // (src/agent/start-run.ts).
 //
 // States: running -> parked -> running -> ... -> finished, or -> failed when
-// the run ends because a step failed, or, running or parked, when the
-// sandbox's Worker cannot continue it (`abandon`, saying why; ADR-019.5)
+// the run ends because a step failed, or, running or parked, when a
+// sandbox deploy leaves its image behind (`abandon`, saying why; ADR-019.5)
 // (isOver: either ends it). Each change is a
 // row in `run_moves` with its time, and each step in a container a row in
 // `run_steps`, with the tag it ran on, its container's instance type and
@@ -579,7 +579,7 @@ export class Run extends DurableObject<RunEnv> {
 
   // Ends a run this Worker cannot continue, running or parked, by the same
   // path as `fail`, keeping `why` for its page (the sandbox only:
-  // src/agent/unspoken-runs.ts). Its D1 row is marked finished whatever
+  // src/agent/sandbox-runs.ts). Its D1 row is marked finished whatever
   // state the run is in, so a run that ended while that write failed frees
   // its tag now. An object holding no run marks the named run's row finished
   // and returns null. Mid-step it is refused, and the sweep asks again.

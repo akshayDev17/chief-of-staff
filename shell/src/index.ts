@@ -21,8 +21,7 @@ import { handleStorageCheck } from "./objects/storage-check";
 import { handleReplyControl } from "./objects/reply-control";
 import { takeRoutedMail } from "./mail/routed";
 import { checkInRunObject, runNextImageCheck } from "./agent/image-checks";
-import { ACCEPTED_SEAMS } from "./agent/seam";
-import { endUnspokenRuns, UNSPOKEN_RUN_ENDED } from "./agent/unspoken-runs";
+import { endOtherImageRuns, SANDBOX_RUN_ENDED } from "./agent/sandbox-runs";
 import { HOST_READ_CRON } from "./crons";
 import { endStrandedContainerRuns } from "./meter/container-runs";
 import { handlePlatformUsage, isPlatformUsagePath } from "./meter/platform-usage-page";
@@ -101,27 +100,27 @@ export default {
   // (src/meter/container-runs.ts), one read of the open rows and nothing
   // more when none is open; and the model calls whose check against
   // OpenRouter's own record is due (src/proxy/checks.ts), one D1 read when
-  // none is. In the sandbox only, the runs on a kept tag this Worker does
-  // not speak are ended (src/agent/unspoken-runs.ts, ADR-019.5): only the
+  // none is. In the sandbox only, the runs on any tag but the one new runs
+  // start on are ended (src/agent/sandbox-runs.ts, ADR-019.5): only the
   // sandbox's Worker has a deployment label (src/deployment-mark.ts; its
   // config is refused without one), so the real app makes no such read.
   async scheduled(controller: ScheduledController, env: Env): Promise<void> {
     const now = new Date(controller.scheduledTime);
     if (controller.cron === HOST_READ_CRON) {
-      const [hosts, check, sweep, calls, unspoken] = await Promise.allSettled([
+      const [hosts, check, sweep, calls, others] = await Promise.allSettled([
         readWaitingHosts({ db: env.DB, fetcher: fetch, now }),
         runNextImageCheck(env.DB, () => new Date(), checkInRunObject(env.RUN), { id: env.CF_VERSION_METADATA?.id, tag: env.CF_VERSION_METADATA?.tag }),
         endStrandedContainerRuns(env.DB, (open) => env.RUN.getByName(runObjectName(open.userId, open.runId)).endStrandedContainerRun(open.id)),
         checkDueCalls(env.DB, () => readProviderPlugins(env, env.DB), now),
-        DEPLOYMENT_LABEL ? endUnspokenRuns(env.DB, ACCEPTED_SEAMS, (run) => env.RUN.getByName(runObjectName(run.userId, run.runId)).abandon(run, UNSPOKEN_RUN_ENDED)) : undefined,
+        DEPLOYMENT_LABEL ? endOtherImageRuns(env.DB, (run) => env.RUN.getByName(runObjectName(run.userId, run.runId)).abandon(run, SANDBOX_RUN_ENDED)) : undefined,
       ]);
       if (hosts.status === "fulfilled" && hosts.value) console.log(`host read: ${JSON.stringify(hosts.value)}`);
       if (check.status === "fulfilled" && check.value) console.log(`image check: ${JSON.stringify(check.value)}`);
       if (sweep.status === "fulfilled" && sweep.value && (sweep.value.ended.length || sweep.value.failed.length)) console.log(`container run sweep: ${JSON.stringify(sweep.value)}`);
       if (calls.status === "fulfilled" && calls.value.checked) console.log(`call checks: ${JSON.stringify(calls.value)}`);
-      if (unspoken.status === "fulfilled" && unspoken.value && (unspoken.value.ended.length || unspoken.value.failed.length)) console.log(`unspoken runs: ${JSON.stringify(unspoken.value)}`);
+      if (others.status === "fulfilled" && others.value && (others.value.ended.length || others.value.failed.length)) console.log(`other image runs: ${JSON.stringify(others.value)}`);
       // Each runs whatever the others did; a failure still fails the tick.
-      const failed = [hosts, check, sweep, calls, unspoken].find((r) => r.status === "rejected");
+      const failed = [hosts, check, sweep, calls, others].find((r) => r.status === "rejected");
       if (failed) throw failed.reason;
       return;
     }
