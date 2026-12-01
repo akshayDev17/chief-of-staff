@@ -13,3 +13,10 @@ every reply an image sends back, one directory per seam version
 A version's directory is never edited once an image speaking it has been
 released: a Worker release must keep reading the previous image, so a change
 is a new version, added beside the old one. Every value is made up.
+
+- `v1/`: M3's seam. `/v1/run` answers with the step's reply when the step ends.
+- `v2/` (T27): `info.json` names the image's Chrome version. A run request
+  names its `step`, and `/v1/run` answers `run-accepted.reply.json` at once,
+  or `run-busy.reply.json` when a step is already running. The step's reply,
+  one of the `run-*.reply.json` shapes, then reaches the shell on
+  sessions.cos (`POST /v1/steps/<step>/reply`, `shell/src/objects/steps.ts`).

@@ -77,7 +77,9 @@ async def poll_wait(client: httpx.AsyncClient, call_id: str, wait_seconds: float
     return response.json()
 
 
-async def _held_result(client: httpx.AsyncClient, call_id: str) -> dict[str, Any] | None:
+async def held_result(client: httpx.AsyncClient, call_id: str) -> dict[str, Any] | None:
+    """A held record's result, if it closes while the hold lasts; None when
+    the hold ends first, or its result went to another step."""
     while True:
         polled = await poll_wait(client, call_id, POLL_SECONDS)
         if polled is None:
@@ -98,7 +100,7 @@ async def _wait(client: httpx.AsyncClient, context: ToolContext, name: str, args
         return {"status": "refused", "reason": str(e)}
     if wait["state"] != "open" or hold:
         # Closed already, or held: its result, if it comes in the hold time.
-        return await _held_result(client, call_id)
+        return await held_result(client, call_id)
     return None
 
 

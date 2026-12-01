@@ -26,6 +26,10 @@ export const ADMIN_PATH = `${BASE_PATH}/admin`;
 export const PRICE_TABLE_PATH = `${BASE_PATH}/admin/price-table`;
 export const STORAGE_CHECK_PATH = `${BASE_PATH}/admin/checks/run-storage`;
 export const REPLY_CONTROL_PATH = `${BASE_PATH}/admin/runs`;
+// The remote view of a browser run's Chrome (src/objects/remote-view.ts).
+export const REMOTE_VIEW_PATH = `${REPLY_CONTROL_PATH}/view`;
+export const REMOTE_VIEW_SOCKET_PATH = `${REMOTE_VIEW_PATH}/socket`;
+export const REMOTE_VIEW_DONE_PATH = `${REMOTE_VIEW_PATH}/done`;
 export const USAGE_CHECK_PATH = `${BASE_PATH}/admin/checks/usage`;
 export const PROVIDERS_PATH = `${BASE_PATH}/models/setup/providers`;
 export const BUDGETS_PATH = `${BASE_PATH}/models/setup/budgets`;

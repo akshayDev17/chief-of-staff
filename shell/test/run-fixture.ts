@@ -17,7 +17,7 @@ export type Agent = (body: Record<string, unknown>, run: Run, path: string) => u
 // The image's reply fields every reply carries.
 export const said = { seam: 1, prompts: "prompts-v1" };
 
-export async function runWith(agent: Agent, start: Partial<RunStart> = {}, opts: { userId?: string; runId?: string; tag?: string; container?: { infoTag?: string; notReadyFor?: number } } = {}) {
+export async function runWith(agent: Agent, start: Partial<RunStart> = {}, opts: { userId?: string; runId?: string; tag?: string; container?: Parameters<typeof fakeContainer>[2] } = {}) {
   const userId = opts.userId ?? USER;
   const tag = opts.tag ?? start.imageTag ?? TAG;
   const runId = opts.runId ?? crypto.randomUUID();
@@ -47,6 +47,39 @@ export async function settle(stub: DurableObjectStub<Run>, done: (record: RunRec
   }
 }
 
+// Waits until step `n` runs on in its container, accepted by a seam 2 image.
+export async function stepRunning(stub: DurableObjectStub<Run>, n = 1, ms = 4000): Promise<RunStepRecord[]> {
+  const deadline = Date.now() + ms;
+  for (;;) {
+    const steps = await stub.steps();
+    const step = steps[n - 1];
+    if (step && step.seam !== null && step.endedAt === null && steps.length === n) return steps;
+    if (Date.now() > deadline) throw new Error(`step ${n} is not running: ${JSON.stringify(steps)}`);
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
+// Waits until the run's Chrome can be shown: its step accepted, in its container.
+export async function viewOpen(stub: DurableObjectStub<Run>, ms = 4000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while ((await stub.viewNow()) !== "open") {
+    if (Date.now() > deadline) throw new Error(`the run's browser is not open: ${JSON.stringify(await stub.steps())}`);
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
+// A seam 2 image that holds its answer to /v1/run until `accept()`: its
+// container has started, and the step is not accepted yet.
+export function acceptsLater(): { agent: Agent; accept: () => void } {
+  let accepted = false;
+  const agent: Agent = async (body, _run, path) => {
+    if (path !== "/v1/run") return {};
+    while (!accepted) await new Promise((r) => setTimeout(r, 5));
+    return { seam: 2, outcome: "accepted", step: body.step };
+  };
+  return { agent, accept: () => void (accepted = true) };
+}
+
 export const parked = (stub: DurableObjectStub<Run>, steps = 1) => settle(stub, (r, s) => r.state === "parked" && s.length >= steps);
 export const finished = (stub: DurableObjectStub<Run>) => settle(stub, (r) => r.state === "finished");
 // The run ended because a step failed.
@@ -66,6 +99,11 @@ export const openWaitIn = (run: Run, wait: { callId: string; invocationId?: stri
   call(run, "POST", "/v1/waits", { invocationId: "e-1", ...wait });
 
 export const pollWaitIn = (run: Run, callId: string, waitSeconds = 0) => call(run, "GET", `/v1/waits/${encodeURIComponent(callId)}?waitSeconds=${waitSeconds}`);
+
+// Seam 2's step routes (src/objects/steps.ts), as the image sends them.
+export const holdIn = (run: Run, step: number, waitSeconds = 0) => call(run, "GET", `/v1/steps/${step}/hold?waitSeconds=${waitSeconds}`);
+export const replyIn = (run: Run, step: number, reply: unknown) => call(run, "POST", `/v1/steps/${step}/reply`, reply);
+export const settingsIn = (run: Run, waitSeconds = 0) => call(run, "GET", `/v1/browser/settings?waitSeconds=${waitSeconds}`);
 
 export const effectIn = (run: Run, key: string, outcome?: unknown) =>
   outcome === undefined ? call(run, "POST", `/v1/effects/${encodeURIComponent(key)}`) : call(run, "PUT", `/v1/effects/${encodeURIComponent(key)}`, { outcome });

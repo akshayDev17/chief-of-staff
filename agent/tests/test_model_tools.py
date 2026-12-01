@@ -19,7 +19,7 @@ from cos_agent.seam import Info, RunRequest
 
 from fakes import FakeSessionStore
 
-INFO = Info(image="agent-v0.2.0-1", prompts="prompts-v2", adk="2.15.0")
+INFO = Info(image="agent-v0.2.0-1", prompts="prompts-v2", adk="2.15.0", chrome="159.0.8154.6")
 ASKED: list[dict] = []
 
 
@@ -68,11 +68,11 @@ def test_a_call_with_the_agents_tools_goes_through_litellm_and_the_run_parks_on_
     try:
         model = LiteLlm(model="openai/match", api_base=f"http://127.0.0.1:{server.server_address[1]}/v1", api_key=NO_KEY, **NO_RETRIES, **NO_MCP)
         store = FakeSessionStore()
-        start = RunRequest.model_validate({"seam": 1, "run": {"id": "run-1", "user": "user-1", "type": "proof"}, "start": {"text": 'A form asks: "Notice period?" Facts: "Speaks French".'}})
+        start = RunRequest.model_validate({"seam": 2, "step": 1, "run": {"id": "run-1", "user": "user-1", "type": "proof"}, "start": {"text": 'A form asks: "Notice period?" Facts: "Speaks French".'}})
 
         async def go():
             async with store.client() as client:
-                return await run_step(start, client, INFO, {"proof": lambda c: make_proof_agent(c, model)})
+                return await run_step(start, client, INFO, {"proof": lambda c, _: make_proof_agent(c, model)})
 
         reply = asyncio.run(go())
     finally:
@@ -113,11 +113,11 @@ def test_a_refusal_from_models_cos_through_litellm_ends_the_step_with_models_cos
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
             model = LiteLlm(model="openai/match", api_base=f"http://127.0.0.1:{server.server_address[1]}/v1", api_key=NO_KEY, **NO_RETRIES, **NO_MCP)
-            start = RunRequest.model_validate({"seam": 1, "run": {"id": "run-1", "user": "user-1", "type": "proof"}, "start": {"text": 'A form asks: "Notice period?"'}})
+            start = RunRequest.model_validate({"seam": 2, "step": 1, "run": {"id": "run-1", "user": "user-1", "type": "proof"}, "start": {"text": 'A form asks: "Notice period?"'}})
 
             async def go():
                 async with FakeSessionStore().client() as client:
-                    return await run_step(start, client, INFO, {"proof": lambda c: make_proof_agent(c, model)})
+                    return await run_step(start, client, INFO, {"proof": lambda c, _: make_proof_agent(c, model)})
 
             reply = asyncio.run(go())
         finally:

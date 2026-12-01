@@ -15,6 +15,13 @@ dependencies = [
     "fastapi==0.165.0",
     "uvicorn==0.54.0",
     "httpx==0.28.1",
+    # The actor browser (design-v3 3.3; T27): Playwright drives the one
+    # Chromium build its release pins (the image installs it with
+    # `playwright install`), so the Chrome version moves only with this pin.
+    "playwright==1.65.2",
+    # uvicorn's WebSocket server, for the remote view (/v1/view). ADK already
+    # brings this version; it is named here because the server needs it.
+    "websockets==15.0.1",
 ]
 
 [dependency-groups]

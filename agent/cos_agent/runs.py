@@ -1,7 +1,11 @@
 """One step of a run: start it, or deliver the result it waits on, and say
 what happened (design-v3 2.4, 2.6).
 
-  run_step(request, client, info, run_types?) -> RunReply
+  run_step(request, client, info, run_types?, browser?) -> RunReply
+
+Each run type's agent is made for the step with the client its tools reach
+the five names with and the step's browser (browser.py), which starts Chrome
+only if the agent asks it for a page.
 
 The run's ADK session is its record: it is read from and written to
 sessions.cos as the step goes, so a step that dies loses only itself, and a
@@ -21,6 +25,7 @@ sends nothing until it ends. Only the finished events are stored
 run's record and its outcome are the same either way.
 """
 
+import logging
 import re
 from collections.abc import Callable
 
@@ -33,26 +38,35 @@ from google.adk.events import Event
 from google.adk.runners import Runner
 from google.genai import types
 
+from .agents.browser_check import make_browser_check_agent
 from .agents.proof import make_proof_agent, make_proof_email_agent
 from .agents.usage_check import make_usage_check_agent
+from .browser import ActorBrowser
 from .seam import Failure, Info, RunReply, RunRequest, Waiting
 from .sessions import CosSessionService
+
+log = logging.getLogger(__name__)
 
 APP_NAME = "chief_of_staff"
 
 RUN_CONFIG = RunConfig(streaming_mode=StreamingMode.SSE)
 
+AgentFactory = Callable[[httpx.AsyncClient, ActorBrowser], BaseAgent]
+
 # Each kind of run this image can do, and the factory of its root agent,
-# given the client its tools reach the five names with.
-RUN_TYPES: dict[str, Callable[[httpx.AsyncClient], BaseAgent]] = {
+# given the client its tools reach the five names with and the step's browser.
+RUN_TYPES: dict[str, AgentFactory] = {
     # M3's proof runs (the shell's reply control): one real model call, then
     # a question for the run's user; the same holding its container open for
     # the answer first, as a browser run will; and a wait for an email.
-    "proof": lambda client: make_proof_agent(client),
-    "proof_hot": lambda client: make_proof_agent(client, hold=True),
-    "proof_email": lambda client: make_proof_email_agent(client),
+    "proof": lambda client, _: make_proof_agent(client),
+    "proof_hot": lambda client, _: make_proof_agent(client, hold=True),
+    "proof_email": lambda client, _: make_proof_email_agent(client),
     # M3 step 12: one model call of each kind, and each reply's usage.
-    "usage_check": lambda client: make_usage_check_agent(client),
+    "usage_check": lambda client, _: make_usage_check_agent(client),
+    # T27: the container's Chrome on a page the container serves, held for
+    # the user in the remote view.
+    "browser_check": lambda client, browser: make_browser_check_agent(client, browser),
 }
 
 
@@ -110,25 +124,27 @@ async def run_step(
     request: RunRequest,
     client: httpx.AsyncClient,
     info: Info,
-    run_types: dict[str, Callable[[httpx.AsyncClient], BaseAgent]] = RUN_TYPES,
+    run_types: dict[str, AgentFactory] = RUN_TYPES,
+    browser: ActorBrowser | None = None,
 ) -> RunReply:
     run = request.run
     make_agent = run_types.get(run.type)
     if make_agent is None:
         return failed(info, "bad_request", f"this image has no run type {run.type!r}")
     try:
-        return await _step(request, client, info, make_agent)
+        return await _step(request, client, info, make_agent(client, browser or ActorBrowser(client)))
     except openai.APIError as e:
         # models.cos's own words: why the shell refused or failed the call.
         return failed(info, "model_refused", models_cos_words(str(getattr(e, "message", e)))[:500])
     except Exception as e:
+        log.exception("step %s of run %s failed", request.step, run.id)
         return failed(info, "agent_error", f"{type(e).__name__}: {e}"[:500])
 
 
-async def _step(request: RunRequest, client: httpx.AsyncClient, info: Info, make_agent: Callable[[httpx.AsyncClient], BaseAgent]) -> RunReply:
+async def _step(request: RunRequest, client: httpx.AsyncClient, info: Info, agent: BaseAgent) -> RunReply:
     run = request.run
     sessions = CosSessionService(client)
-    app = App(name=APP_NAME, root_agent=make_agent(client), resumability_config=ResumabilityConfig(is_resumable=True))
+    app = App(name=APP_NAME, root_agent=agent, resumability_config=ResumabilityConfig(is_resumable=True))
     runner = Runner(app=app, session_service=sessions)
 
     session = await sessions.get_session(app_name=APP_NAME, user_id=run.user, session_id=run.id)

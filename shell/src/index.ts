@@ -19,6 +19,7 @@ import type { Owner } from "./objects/owner";
 import { runObjectName, type Run } from "./objects/run";
 import { handleStorageCheck } from "./objects/storage-check";
 import { handleReplyControl } from "./objects/reply-control";
+import { handleRemoteView, isRemoteViewPath } from "./objects/remote-view";
 import { takeRoutedMail } from "./mail/routed";
 import { checkInRunObject, runNextImageCheck } from "./agent/image-checks";
 import { HOST_READ_CRON } from "./crons";
@@ -242,6 +243,13 @@ async function answerAppRequest(request: Request, env: Env): Promise<Response> {
     const user = await userFromAccess(env.DB, claims, new Date());
     if (!user) return accessDenied();
     return handleReplyControl(request, env, { userId: user.id });
+  }
+  // Owner only, behind the Access check above, its WebSocket included: the
+  // remote view of the signed-in user's own browser run (T27).
+  if (isRemoteViewPath(url.pathname)) {
+    const user = await userFromAccess(env.DB, claims, new Date());
+    if (!user) return accessDenied();
+    return handleRemoteView(request, env, { userId: user.id });
   }
   // Owner only, behind the Access check above: M3 step 12, a usage check
   // run for the signed-in user, its calls on their own OpenRouter key (T118).

@@ -45,7 +45,7 @@ describe("the current image", () => {
 describe("a live image check", () => {
   const ask = (tag: string) => env.DB.prepare("INSERT INTO agent_image_checks (tag, requested_at, requested_by) VALUES (?, ?, ?)").bind(tag, NOW.toISOString(), BY).run();
   const rows = async () => (await env.DB.prepare("SELECT tag, started_at, done_at, worker_version, worker_tag, ok, result FROM agent_image_checks ORDER BY id").all()).results;
-  const passed = (tag: string): ImageCheck => ({ tag, seam: 1, prompts: "prompts-v1", adk: "2.15.0", readyMs: 1500, ok: true, names: {}, internet: {} });
+  const passed = (tag: string): ImageCheck => ({ tag, seam: 1, prompts: "prompts-v1", adk: "2.15.0", chrome: null, readyMs: 1500, ok: true, names: {}, internet: {} });
 
   it("runs the oldest pending one and records it with the Worker version that ran it", async () => {
     await ask("agent-v0.1.0-1");

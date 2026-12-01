@@ -20,11 +20,17 @@
 //   M6 step 10, by the route T117 chooses (src/mail/routed.ts is one source,
 //   built and not set up).
 //
+// - "Browser check" (T27): the agent's own Chrome opens a page its container
+//   serves, and holds it for the user for the hold time. Open the remote
+//   view from the run's page to use it (remote-view.ts), then press Done. It
+//   makes no model call and reaches nothing outside its container.
+//
 // Every run here is the signed-in user's own, through their own Chief; ids
 // in a form are checked against that user's runs. A proof run costs one or
 // two model calls on the user's own OpenRouter key, through M2's pipeline,
 // and one basic container for each step (seconds; the holding run up to the
-// hold time).
+// hold time). The browser check costs no model call and one standard-1
+// container, for up to two hold times.
 //
 // The LinkedIn card (T26, linkedin.ts): the user's LinkedIn switch, every
 // open stop with its direct action ("I solved it in the remote view" after a
@@ -42,13 +48,13 @@ import { getUserFile } from "../files";
 import { readMailExpect } from "../mail/match";
 import { instanceType } from "../meter/prices";
 import { readBlockedNotice } from "../models/tasks";
-import { REPLY_CONTROL_PATH, TASK_MODELS_PATH } from "../paths";
+import { REMOTE_VIEW_PATH, REPLY_CONTROL_PATH, TASK_MODELS_PATH } from "../paths";
 import { CONTROLS_CSS, esc, PAGE_CSS } from "../prices/page";
 import { TITLE_ROW_STYLE } from "../providers/page-style";
 import type { ProvidersEnv } from "../providers/index";
-import type { Chief, LinkedInRecord, RunListing } from "./chief";
+import type { Chief, KeptBrowserSettings, LinkedInRecord, RunListing } from "./chief";
 import { alertTitle, countName, EVENT_NAMES, localTime, summarizeLearning, type LinkedInEvent, type LinkedInState, type PageCounts, type Sitting } from "./linkedin";
-import { isOver, MIN_WAIT_TIMEOUT_SECONDS, RUN_STEPS, runObjectName, type Run, type RunMove, type RunRecord, type RunStepRecord } from "./run";
+import { isOver, MIN_WAIT_TIMEOUT_SECONDS, RUN_STEPS, runObjectName, type Run, type RunMove, type RunRecord, type RunStepRecord, type ViewNow } from "./run";
 import type { AppliedStep } from "./storage";
 import { HOLD_SECONDS, LONGEST_WAIT_SECONDS, WAIT_POLICIES, type WaitRecord } from "./waits";
 
@@ -62,7 +68,10 @@ export interface ReplyControlEnv extends Pick<ProvidersEnv, "VAULT_KEY"> {
 }
 
 // The proof runs' types, as the agent image names them (agent/cos_agent/runs.py).
-export const PROOF_TYPES = { ask: "proof", hot: "proof_hot", email: "proof_email" } as const;
+export const PROOF_TYPES = { ask: "proof", hot: "proof_hot", email: "proof_email", browser: "browser_check" } as const;
+export const BROWSER_START_TEXT = "Check the browser.";
+// What the run's page and the remote view say until a step's browser can be shown.
+export const VIEW_STARTING = "Browser starting…";
 
 export const DEFAULT_QUESTION = "Notice period?";
 export const DEFAULT_FACTS = ["Used SQL daily for 4 years", "Speaks French"];
@@ -98,18 +107,23 @@ export interface RunView {
   // _sql_schema_migrations rows), against RUN_STEPS: a release that adds a
   // step shows here as the version moving up one.
   storageSteps: AppliedStep[];
+  // The user's browser locale and time zone (chief.ts), or null before
+  // their first remote view.
+  browserSettings: KeptBrowserSettings | null;
+  // Whether the run's Chrome can be shown in the remote view now.
+  viewNow: ViewNow;
 }
 
-class Refused extends Error {}
+export class Refused extends Error {}
 
 const proofText = (question: string, facts: string[]): string => `A form asks: "${question}" Facts: ${facts.map((f) => `"${f}"`).join("; ")}.`;
 
 const readAddresses = async (db: D1Database, userId: string): Promise<string[]> =>
   (await db.prepare("SELECT address FROM app_mail_addresses WHERE user_id = ? ORDER BY added_at, address").bind(userId).all<{ address: string }>()).results.map((r) => r.address);
 
-const runStubFor = (env: ReplyControlEnv, userId: string, runId: string) => env.RUN.getByName(runObjectName(userId, runId));
+export const runStubFor = (env: ReplyControlEnv, userId: string, runId: string) => env.RUN.getByName(runObjectName(userId, runId));
 
-async function ownRun(env: ReplyControlEnv, userId: string, runId: string): Promise<void> {
+export async function ownRun(env: ReplyControlEnv, userId: string, runId: string): Promise<void> {
   if (!RUN_ID.test(runId) || !(await env.CHIEF.getByName(userId).runs(userId)).some((r) => r.runId === runId)) throw new Refused("That is not one of your runs.");
 }
 
@@ -117,7 +131,7 @@ export async function readRunView(env: ReplyControlEnv, userId: string, runId: s
   const stub = runStubFor(env, userId, runId);
   const record = await stub.record();
   if (!record) throw new Refused("That run holds nothing yet.");
-  const [waits, steps, moves, storageSteps, calls] = await Promise.all([
+  const [waits, steps, moves, storageSteps, calls, browserSettings, viewNow] = await Promise.all([
     stub.waits(),
     stub.steps(),
     stub.moves(),
@@ -126,8 +140,10 @@ export async function readRunView(env: ReplyControlEnv, userId: string, runId: s
       .bind(userId, runId)
       .all<ModelCallRow>()
       .then((r) => r.results),
+    record.browser ? env.CHIEF.getByName(userId).browserSettings(userId) : Promise.resolve(null),
+    stub.viewNow(),
   ]);
-  return { record, waits, steps, moves, calls, storageSteps };
+  return { record, waits, steps, moves, calls, storageSteps, browserSettings, viewNow };
 }
 
 // "Storage step 4 of 4, the last applied at …": the object's own storage
@@ -175,6 +191,9 @@ async function startProof(env: ReplyControlEnv, userId: string, form: FormData):
       }
       return (await startAgentRun(env, { userId, type: PROOF_TYPES.email, text: EMAIL_START_TEXT, mail, ...timeout })).runId;
     }
+    if (kind === "browser") {
+      return (await startAgentRun(env, { userId, type: PROOF_TYPES.browser, text: BROWSER_START_TEXT, browser: true })).runId;
+    }
   } catch (error) {
     if (error instanceof NoImageReleased) throw new Refused("No agent image is released yet, so no run can start.");
     throw error;
@@ -209,6 +228,22 @@ async function deliverRunAgain(env: ReplyControlEnv, userId: string, form: FormD
   return runId;
 }
 
+// A new single-use link to the run's Chrome (view.ts): the remote view's page
+// opens with it. With no browser open, back to the run's page, which says so;
+// with one still starting, back to the run's page, whose remote view card
+// says that.
+async function viewLink(env: ReplyControlEnv, userId: string, form: FormData): Promise<string> {
+  const runId = textField(form.get("run"));
+  await ownRun(env, userId, runId);
+  try {
+    const token = await runStubFor(env, userId, runId).mintViewLink(userId);
+    return `${REMOTE_VIEW_PATH}?run=${encodeURIComponent(runId)}&t=${encodeURIComponent(token)}`;
+  } catch (error) {
+    const starting = (error instanceof Error ? error.message : String(error)).includes("browser is starting");
+    return `${REPLY_CONTROL_PATH}?run=${encodeURIComponent(runId)}${starting ? "" : "&said=no-browser"}`;
+  }
+}
+
 async function addAddress(db: D1Database, userId: string, form: FormData, now: Date): Promise<void> {
   const address = textField(form.get("address")).toLowerCase();
   if (!ADDRESS.test(address)) throw new Refused("That is not an email address.");
@@ -236,7 +271,7 @@ const duration = (seconds: number): string => {
   return `${Math.round(seconds / 60)} minute${seconds === 60 ? "" : "s"}`;
 };
 
-const TYPE_NAMES: Record<string, string> = { proof: "Asks you", proof_hot: "Asks you, holding the container", proof_email: "Waits for an email" };
+const TYPE_NAMES: Record<string, string> = { proof: "Asks you", proof_hot: "Asks you, holding the container", proof_email: "Waits for an email", browser_check: "Browser check" };
 const typeName = (type: string): string => esc(TYPE_NAMES[type] ?? type);
 
 const NEXT_STEPS: Record<string, string> = {
@@ -261,6 +296,13 @@ export function containerStart(s: RunStepRecord): string {
   if (seconds !== null) return seconds;
   if (s.size === null) return "–";
   return s.endedAt === null ? "starting" : "never answered";
+}
+
+// The versions a step met, as its image reported them on /v1/info: "–"
+// before the image answered, and for a step from before the run kept them.
+export function stepVersions(s: RunStepRecord): string {
+  if (s.seam === null) return "–";
+  return `seam ${s.seam} · ADK ${esc(s.adk ?? "–")} · Chrome ${esc(s.chrome ?? "–")}`;
 }
 
 export function containerMemory(s: RunStepRecord): string {
@@ -343,6 +385,7 @@ const SAID: Record<string, string> = {
   already: "That question was already answered, so this answer changed nothing.",
   ended: "The run finished before this was answered, so the answer changed nothing.",
   again: "Delivering again now.",
+  "no-browser": "This run has no browser open now, so there is nothing to show.",
 };
 
 function renderStartForms(addresses: string[]): string {
@@ -370,7 +413,38 @@ function renderStartForms(addresses: string[]): string {
 </fieldset>
 </form>`
     : `<p class="small muted">A run that waits for an email needs your app mail address first (below).</p>`;
-  return `<section class="card"><h2>Start a proof run</h2><div class="starts">${ask}${email}</div></section>`;
+  const browser = `<form method="post" class="stack">
+<input type="hidden" name="action" value="start"><input type="hidden" name="kind" value="browser">
+<fieldset><legend>Browser check</legend>
+<p class="small">The agent's own Chrome opens a test page and holds it for you for ${hold}. Open the remote view from the run to use it, then press Done.</p>
+<details class="more"><summary>What it uses</summary><p class="small muted">No model call. A standard-1 container (1/2 vCPU, 4 GiB) for up to ${duration(2 * HOLD_SECONDS)}, at most about $0.074 an hour beyond Cloudflare's included amounts. The page is served by the container itself; nothing leaves it.</p></details>
+<div><button type="submit" class="btn">Start</button></div>
+</fieldset>
+</form>`;
+  return `<section class="card"><h2>Start a proof run</h2><div class="starts">${ask}${email}${browser}</div></section>`;
+}
+
+// A browser run with a step in its container: the way into its Chrome. Until
+// the image has accepted the step the action is shown disabled; the page's
+// refresh while a step is under way turns it live.
+function renderViewCard(record: RunRecord, waits: WaitRecord[], kept: KeptBrowserSettings | null, now: ViewNow): string {
+  if (now === "none") return "";
+  const open = now === "open";
+  const held = waits.find((w) => w.state === "open" && w.name === "ask_owner" && w.holdUntil !== null && Date.parse(w.holdUntil) > Date.now());
+  // A first sitting's Chrome starts once the view gives it the user's locale and time zone.
+  const what = !open ? VIEW_STARTING : held ? `It waits for you: “${esc(String(held.args.question ?? ""))}”` : kept ? "Its browser is open." : "Its browser starts when you open the remote view.";
+  return `<section class="card"><h2>Remote view</h2><p>${what}</p>
+<form method="post"><input type="hidden" name="action" value="view-link"><input type="hidden" name="run" value="${esc(record.runId)}"><button type="submit" class="btn"${open ? "" : " disabled"}>Open the remote view</button></form>
+<p class="small muted">Each link works once and ends within minutes.</p></section>`;
+}
+
+// Where a browser run's locale and time zone come from.
+function browserLine(record: RunRecord, kept: KeptBrowserSettings | null): string {
+  if (!record.browser) return "";
+  const where = kept
+    ? `locale <span class="mono">${esc(kept.locale)}</span> and time zone <span class="mono">${esc(kept.timeZone)}</span>, taken from your browser at ${when(kept.takenAt)}`
+    : "your locale and time zone, taken from your browser when you first open the remote view";
+  return `<p class="small">It drives Chrome at standard-1, with ${where}.</p>`;
 }
 
 function renderAddresses(addresses: string[]): string {
@@ -625,7 +699,7 @@ function renderAnswerForm(runId: string, w: WaitRecord): string {
 }
 
 function renderRun(view: RunView, addresses: string[], sitting = ""): string {
-  const { record, waits, steps, moves, calls, storageSteps } = view;
+  const { record, waits, steps, moves, calls, storageSteps, browserSettings, viewNow } = view;
   const runId = record.runId;
   const open = waits.filter((w) => w.state === "open");
   const lastStep = steps.at(-1);
@@ -644,8 +718,11 @@ function renderRun(view: RunView, addresses: string[], sitting = ""): string {
           : waits.some((w) => w.state !== "open" && !w.deliveredAt && w.nextDeliveryAt)
             ? banner("Parked: what it waited on came, and it resumes in a new container next.", "ok")
             : banner("Parked: what it waited on came, but could not be delivered to it.", "warn");
+  const viewCard = renderViewCard(record, waits, browserSettings, viewNow);
   const asks = open
     .map((w) => {
+      // A browser run's held question is answered in its remote view (Done).
+      if (w.name === "ask_owner" && viewCard && w.holdUntil !== null) return "";
       if (w.name === "ask_owner") return `<section class="card"><h2>It asks you</h2>${renderAnswerForm(runId, w)}<p class="small muted">If no answer comes by ${when(w.timeoutAt)}, ${nextStep(w.nextStep)}.</p></section>`;
       if (w.name === "await_email" && w.mail) {
         return `<section class="card"><h2>It waits for an email</h2><p>Send a mail with a ${esc(w.mail.kind)} to ${addresses.map((a) => `<span class="mono">${esc(a)}</span>`).join(" or ") || "your app mail address"} from ${esc(w.mail.expects.from.join(", "))}${w.mail.expects.subject ? `, its subject holding “${esc(w.mail.expects.subject)}”` : ""}.</p><p class="small muted">If none comes by ${when(w.timeoutAt)}, ${nextStep(w.nextStep)}.</p></section>`;
@@ -671,7 +748,7 @@ function renderRun(view: RunView, addresses: string[], sitting = ""): string {
   const stepRows = steps
     .map(
       (s, i) =>
-        `<tr><td data-l="Step">${i + 1}. ${s.kind === "start" ? "start" : `resume <span class="mono">${esc(s.callId ?? "")}</span>`}</td><td data-l="Image tag" class="mono nowrap">${esc(s.imageTag)}</td><td data-l="Prompts" class="mono nowrap">${esc(s.prompts ?? "–")}</td><td data-l="Started">${when(s.startedAt)}</td><td data-l="Ended">${when(s.endedAt)}</td><td data-l="Container start"${s.refusal === null ? ' class="nowrap"' : ""}>${containerStart(s)}</td><td data-l="Memory" class="nowrap">${containerMemory(s)}</td><td data-l="Outcome">${esc(s.outcome ?? "in its container")}</td><td data-l="Detail">${esc(s.detail ?? "–")}</td></tr>`,
+        `<tr><td data-l="Step">${i + 1}. ${s.kind === "start" ? "start" : `resume <span class="mono">${esc(s.callId ?? "")}</span>`}</td><td data-l="Image tag" class="mono nowrap">${esc(s.imageTag)}</td><td data-l="Prompts" class="mono nowrap">${esc(s.prompts ?? "–")}</td><td data-l="Versions met" class="mono">${stepVersions(s)}</td><td data-l="Started">${when(s.startedAt)}</td><td data-l="Ended">${when(s.endedAt)}</td><td data-l="Container start"${s.refusal === null ? ' class="nowrap"' : ""}>${containerStart(s)}</td><td data-l="Memory" class="nowrap">${containerMemory(s)}</td><td data-l="Outcome">${esc(s.outcome ?? "in its container")}</td><td data-l="Detail">${esc(s.detail ?? "–")}</td></tr>`,
     )
     .join("");
   const stepOf = (at: string): string => {
@@ -688,10 +765,10 @@ function renderRun(view: RunView, addresses: string[], sitting = ""): string {
     rows ? `<div class="tbl-wrap"><table class="stackable"><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>` : `<p class="small muted">${none}</p>`;
   return `<p><a href="${REPLY_CONTROL_PATH}">All runs</a></p>
 <h2>${typeName(record.type)} <span class="small muted mono">${esc(runId)}</span></h2>
-${status}${stuck}${asks}${sitting}
-<section class="card"><h2>Record</h2><p class="small">Started on image tag <span class="mono">${esc(record.imageTag)}</span>, prompts <span class="mono">${esc(record.promptVersion ?? "not yet reported")}</span>, at ${when(record.createdAt)}. It resumes on this tag whatever tag new runs start on.</p><p class="small">${storageVersion(storageSteps)}</p>
+${status}${stuck}${viewCard}${asks}${sitting}
+<section class="card"><h2>Record</h2><p class="small">Started on image tag <span class="mono">${esc(record.imageTag)}</span>, prompts <span class="mono">${esc(record.promptVersion ?? "not yet reported")}</span>, at ${when(record.createdAt)}. It resumes on this tag whatever tag new runs start on.</p>${browserLine(record, browserSettings)}<p class="small">${storageVersion(storageSteps)}</p>
 <h2>What it waited on</h2>${table(["Tool", "What", "Opened", "Gives up", "State", "Result"], waitRows, "Nothing yet.")}
-<h2>Its steps, each in its own container</h2><p class="small muted">Container start: from the start request to the image's first answer, timed by the Worker. Memory: the instance type the step asked for, at Cloudflare's published size. Cloudflare's container API reports neither to the Worker.</p>${table(["Step", "Image tag", "Prompts", "Started", "Ended", "Container start", "Memory", "Outcome", "Detail"], stepRows, "None yet.")}
+<h2>Its steps, each in its own container</h2><p class="small muted">Versions met: the seam, ADK and Chrome versions the step's image reported. Container start: from the start request to the image's first answer, timed by the Worker. Memory: the instance type the step asked for, at Cloudflare's published size. Cloudflare's container API reports neither to the Worker.</p>${table(["Step", "Image tag", "Prompts", "Versions met", "Started", "Ended", "Container start", "Memory", "Outcome", "Detail"], stepRows, "None yet.")}
 <h2>Its model calls</h2><p class="small muted">From the usage ledger. A resumed step replays the earlier calls from the run's record; it does not make them again.</p>${table(["At", "In step", "Task", "Model", "Status", "Input tokens", "Output tokens", "Cost"], callRows, "None yet.")}
 <h2>Its moves</h2><p class="small mono">${moves.map((m) => `${when(m.at)}: ${esc(m.from ?? "–")} → ${esc(m.to)}`).join("<br>")}</p>
 <details class="more"><summary>The whole record</summary><pre>${esc(JSON.stringify(view, null, 2))}</pre></details></section>`;
@@ -747,7 +824,7 @@ export async function handleReplyControl(request: Request, env: ReplyControlEnv,
       const view = await readRunView(env, userId, runId);
       // "Started" and "Answered" say what is under way, and go once it is
       // done; "already" and "ended" stay, since they are about the answer just sent.
-      const aboutAnswer = said === "already" || said === "ended";
+      const aboutAnswer = said === "already" || said === "ended" || said === "no-browser";
       const notice = SAID[said] && (aboutAnswer || underWay(view)) ? banner(SAID[said]!, aboutAnswer ? "warn" : "ok") : "";
       const [addresses, sitting] = await Promise.all([readAddresses(env.DB, userId), renderSittingOf(env, userId, runId, now())]);
       return html(page("Run", `${notice}${renderRun(view, addresses, sitting)}`, underWay(view)));
@@ -785,6 +862,7 @@ export async function handleReplyControl(request: Request, env: ReplyControlEnv,
       return back(`?run=${encodeURIComponent(runId)}&said=${said}`);
     }
     if (action === "deliver-again") return back(`?run=${encodeURIComponent(await deliverRunAgain(env, userId, form))}&said=again`);
+    if (action === "view-link") return new Response(null, { status: 303, headers: { location: `${url.origin}${await viewLink(env, userId, form)}` } });
     if (action === "add-address") {
       await addAddress(env.DB, userId, form, now());
       return back("");

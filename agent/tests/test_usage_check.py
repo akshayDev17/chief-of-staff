@@ -17,7 +17,7 @@ from cos_agent.seam import Info, RunRequest
 
 from fakes import FakeSessionStore
 
-INFO = Info(image="agent-v0.1.0-1", prompts="prompts-v1", adk="2.15.0")
+INFO = Info(image="agent-v0.1.0-1", prompts="prompts-v1", adk="2.15.0", chrome="159.0.8154.6")
 USAGE = {"prompt_tokens": 194, "completion_tokens": 2, "total_tokens": 196, "cost": 0.95, "prompt_tokens_details": {"cached_tokens": 0, "cache_write_tokens": 100}}
 
 
@@ -195,11 +195,11 @@ def test_the_stream_reader_keeps_the_id_the_last_usage_and_a_mid_stream_error():
 
 def test_a_usage_check_run_finishes_with_its_report_as_its_last_words():
     store, cos = FakeSessionStore(), FakeModelsCos()
-    request = RunRequest.model_validate({"seam": 1, "run": {"id": "run-5", "user": "user-1", "type": "usage_check"}, "start": {"text": "extract"}})
+    request = RunRequest.model_validate({"seam": 2, "step": 1, "run": {"id": "run-5", "user": "user-1", "type": "usage_check"}, "start": {"text": "extract"}})
 
     async def go():
         async with store.client() as sessions, cos.client() as models:
-            agent = {"usage_check": lambda client: make_usage_check_agent(models, StreamingConnector(model="openai/extract"))}
+            agent = {"usage_check": lambda client, _: make_usage_check_agent(models, StreamingConnector(model="openai/extract"))}
             return await run_step(request, sessions, INFO, agent)
 
     reply = asyncio.run(go())

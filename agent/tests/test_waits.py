@@ -18,12 +18,12 @@ from cos_agent.waits import ask_owner_tool, await_acceptance_tool, await_email_t
 
 from fakes import FakeSessionStore, ScriptedLlm
 
-INFO = Info(image="agent-v0.2.0-1", prompts="prompts-v2", adk="2.15.0")
+INFO = Info(image="agent-v0.2.0-1", prompts="prompts-v2", adk="2.15.0", chrome="159.0.8154.6")
 QUESTION = 'A form asks: "Notice period?" Facts: "Used SQL daily for 4 years"; "Speaks French".'
 
 
 def request(run_type: str, body: dict, run_id: str = "run-1") -> RunRequest:
-    return RunRequest.model_validate({"seam": 1, "run": {"id": run_id, "user": "user-1", "type": run_type}, **body})
+    return RunRequest.model_validate({"seam": 2, "step": 1, "run": {"id": run_id, "user": "user-1", "type": run_type}, **body})
 
 
 def step(store: FakeSessionStore, req: RunRequest, run_types: dict):
@@ -40,7 +40,7 @@ def resume_of(reply, response: dict, run_type: str = "proof") -> RunRequest:
 
 
 def proof(llm, hold=False):
-    return {"proof": lambda client: make_proof_agent(client, llm, hold=hold)}
+    return {"proof": lambda client, _:make_proof_agent(client, llm, hold=hold)}
 
 
 def model_calls(llm: ScriptedLlm) -> int:
@@ -97,7 +97,7 @@ def test_held_ask_owner_takes_an_answer_that_comes_in_the_hold_and_the_run_goes_
         return real_handle(req)
 
     store.handle = answer_during_hold
-    reply = step(store, request("proof_hot", {"start": {"text": QUESTION}}), {"proof_hot": lambda client: make_proof_agent(client, llm, hold=True)})
+    reply = step(store, request("proof_hot", {"start": {"text": QUESTION}}), {"proof_hot": lambda client, _:make_proof_agent(client, llm, hold=True)})
     assert (reply.outcome, reply.text) == ("finished", "one month")
     assert next(iter(store.waits.values()))["hold"] is True
     assert any(r.startswith("GET sessions.cos/v1/waits/") for r in store.requests)
@@ -115,7 +115,7 @@ def test_held_ask_owner_unanswered_in_the_hold_parks_the_run_cold():
 def test_await_email_opens_with_the_kind_and_finishes_with_the_code_the_mail_delivers():
     store = FakeSessionStore()
     first = ScriptedLlm(model="scripted", script=[{"call": "await_email", "args": {"kind": "code"}}], seen=[])
-    agents = lambda llm: {"proof_email": lambda client: make_proof_email_agent(client, llm)}  # noqa: E731
+    agents = lambda llm: {"proof_email": lambda client, _:make_proof_email_agent(client, llm)}  # noqa: E731
     parked = step(store, request("proof_email", {"start": {"text": "Wait for the email."}}), agents(first))
     assert (parked.outcome, parked.waiting.name, parked.waiting.args) == ("waiting", "await_email", {"kind": "code"})
     assert store.waits[parked.waiting.call_id]["args"] == {"kind": "code"}
@@ -127,7 +127,7 @@ def test_await_email_opens_with_the_kind_and_finishes_with_the_code_the_mail_del
 
 def test_an_email_proof_run_that_hears_nothing_takes_its_next_step_and_asks_the_user_for_the_code():
     store = FakeSessionStore()
-    agents = lambda llm: {"proof_email": lambda client: make_proof_email_agent(client, llm)}  # noqa: E731
+    agents = lambda llm: {"proof_email": lambda client, _:make_proof_email_agent(client, llm)}  # noqa: E731
     first = ScriptedLlm(model="scripted", script=[{"call": "await_email", "args": {"kind": "code"}}], seen=[])
     parked = step(store, request("proof_email", {"start": {"text": "Wait for the email."}}), agents(first))
     second = ScriptedLlm(model="scripted", script=[{"call": "ask_owner", "args": {"question": "What is the verification code?"}}], seen=[])
@@ -143,7 +143,7 @@ def test_a_wait_the_shell_refuses_is_answered_at_once_and_the_model_hears_why():
     store = FakeSessionStore()
     store.refuse_waits = "this run expects no mail: the senders a run may hear from are set when it starts"
     llm = ScriptedLlm(model="scripted", script=[{"call": "await_email", "args": {"kind": "code"}}, "none"], seen=[])
-    reply = step(store, request("proof_email", {"start": {"text": "Wait."}}), {"proof_email": lambda client: make_proof_email_agent(client, llm)})
+    reply = step(store, request("proof_email", {"start": {"text": "Wait."}}), {"proof_email": lambda client, _:make_proof_email_agent(client, llm)})
     assert (reply.outcome, reply.text) == ("finished", "none")
     seen = [p.function_response for c in llm.seen[1].contents for p in c.parts if p.function_response]
     assert seen[-1].response["status"] == "refused"
@@ -181,8 +181,8 @@ def test_the_four_tools_are_long_running_with_flat_arguments_the_model_fills():
     assert all("Do not call this tool again" in d.description for d in declared.values())
 
 
-def test_the_image_serves_the_three_proof_runs_and_the_usage_check():
-    assert set(RUN_TYPES) == {"proof", "proof_hot", "proof_email", "usage_check"}
+def test_the_image_serves_the_three_proof_runs_the_usage_check_and_the_browser_check():
+    assert set(RUN_TYPES) == {"proof", "proof_hot", "proof_email", "usage_check", "browser_check"}
 
 
 def test_an_effect_is_acted_on_once_and_a_claim_with_no_outcome_reads_unconfirmed():

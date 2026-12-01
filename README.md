@@ -366,7 +366,11 @@ runs between steps or releases. Workers Paid includes 25 GiB-hours of memory,
 375 vCPU-minutes and 200 GB-hours of disk a month, about 25 hours of `basic`;
 beyond that a `basic` container costs at most about $0.028 an hour
 ($0.0000025 per GiB-second of memory, $0.000020 per vCPU-second of CPU while
-working, $0.00000007 per GB-second of disk). A live check runs a container
+working, $0.00000007 per GB-second of disk). Runs with Chrome (T27) use
+`standard-1` (1/2 vCPU, 4 GiB, 8 GB disk): at most about $0.074 an hour
+beyond the included amounts, which cover about 6 hours of it a month
+(memory, 25 GiB-hours / 4 GiB). Starting one needs the owner's recorded go
+for that size (standing rule 6). A live check runs a container
 for a few seconds, and a release runs three, well inside the included hours.
 Images in the registry are not billed (50 GB per account). With the internet
 switched off, a container's traffic goes only to the five names, inside
@@ -379,7 +383,9 @@ run from Admin · Runs is one or two model calls on the user's own OpenRouter
 key, through the model proxy and its budget stop, and a few seconds of
 `basic` per step; the one that holds its container for the answer holds it
 at most the hold time (L17, 10 minutes: about half a cent at the rates
-above). No mail source is set up in M3, so mail costs nothing here. The one
+above). The browser check makes no model call and holds one `standard-1`
+container for up to two hold times (about 2.5 cents at most beyond the
+included amounts). No mail source is set up in M3, so mail costs nothing here. The one
 built, Cloudflare Email Routing, is "Available on Free and Paid plans"
 (developers.cloudflare.com/email-routing/, read 2026-11-29) if T117 chooses
 it; its pages do not say how the Worker's email handler is billed, and

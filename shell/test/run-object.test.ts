@@ -89,6 +89,7 @@ describe("a Run object's record", () => {
       mail: null,
       waitTimeoutSeconds: null,
       browser: false,
+      site: "none",
       createdAt: at(0).toISOString(),
       updatedAt: at(0).toISOString(),
     });

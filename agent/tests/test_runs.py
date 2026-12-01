@@ -13,11 +13,11 @@ from cos_agent.seam import Info, RunRequest
 
 from fakes import FakeSessionStore, ScriptedLlm, refused_by_models_cos
 
-INFO = Info(image="agent-v0.1.0-1", prompts="prompts-v1", adk="2.15.0")
+INFO = Info(image="agent-v0.1.0-1", prompts="prompts-v1", adk="2.15.0", chrome="159.0.8154.6")
 
 
 def start(run_type="proof", text="Which fact answers it?", run_id="run-1"):
-    return RunRequest.model_validate({"seam": 1, "run": {"id": run_id, "user": "user-1", "type": run_type}, "start": {"text": text}})
+    return RunRequest.model_validate({"seam": 2, "step": 1, "run": {"id": run_id, "user": "user-1", "type": run_type}, "start": {"text": text}})
 
 
 def step(store, request, run_types):
@@ -29,7 +29,7 @@ def step(store, request, run_types):
 
 
 def proof(llm):
-    return {"proof": lambda client: make_proof_agent(client, llm)}
+    return {"proof": lambda client, _:make_proof_agent(client, llm)}
 
 
 def test_a_proof_run_finishes_with_the_models_answer_and_keeps_its_record_in_sessions_cos():
@@ -63,7 +63,7 @@ def ask_owner(question: str) -> dict:
 
 
 def waiting_agent(llm):
-    return lambda client: LlmAgent(name="waits", model=llm, instruction="Ask, then finish.", tools=[LongRunningFunctionTool(ask_owner)])
+    return lambda client, _:LlmAgent(name="waits", model=llm, instruction="Ask, then finish.", tools=[LongRunningFunctionTool(ask_owner)])
 
 
 def test_a_step_parks_on_a_long_running_call_and_a_fresh_container_resumes_it_from_the_record():
@@ -80,7 +80,8 @@ def test_a_step_parks_on_a_long_running_call_and_a_fresh_container_resumes_it_fr
     second = ScriptedLlm(model="scripted", script=["Done: one month."])
     resume = RunRequest.model_validate(
         {
-            "seam": 1,
+            "seam": 2,
+            "step": 2,
             "run": {"id": "run-1", "user": "user-1", "type": "waits"},
             "resume": {
                 "invocation_id": parked.waiting.invocation_id,
@@ -112,7 +113,7 @@ def test_a_request_the_image_cannot_serve_fails_as_a_bad_request():
     assert "already started" in again.error.message
 
     resume = RunRequest.model_validate(
-        {"seam": 1, "run": {"id": "never", "user": "user-1", "type": "proof"}, "resume": {"invocation_id": "i", "call_id": "c", "name": "ask_owner", "response": {}}}
+        {"seam": 2, "step": 1, "run": {"id": "never", "user": "user-1", "type": "proof"}, "resume": {"invocation_id": "i", "call_id": "c", "name": "ask_owner", "response": {}}}
     )
     assert step(store, resume, proof(llm)).error.kind == "bad_request"
 

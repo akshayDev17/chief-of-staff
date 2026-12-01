@@ -1,0 +1,9 @@
+{
+  "seam": 2,
+  "image": "agent-v0.2.0-1",
+  "prompts": "prompts-v1",
+  "outcome": "finished",
+  "text": "Used SQL daily for 4 years",
+  "waiting": null,
+  "error": null
+}

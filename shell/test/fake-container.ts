@@ -12,10 +12,13 @@ export const IMAGE_MAP = {
   "agent-v0.1.0-2": "registry.cloudflare.com/acct/chief-of-staff-agent@sha256:bbb",
 };
 
+// A seam 2 image's Chrome, as its /v1/info names it.
+export const CHROME = "159.0.8154.6";
+
 export function fakeContainer(
   images: Record<string, string>,
   answer: (path: string, body: unknown) => unknown | Promise<unknown>,
-  opts: { infoTag?: string; notReadyFor?: number } = {},
+  opts: { infoTag?: string; notReadyFor?: number; seam?: 1 | 2; view?: (request: Request) => Response | Promise<Response> } = {},
 ) {
   const calls: Call[] = [];
   let running = false;
@@ -43,12 +46,19 @@ export function fakeContainer(
     },
     getTcpPort(port: number) {
       return {
-        fetch: async (url: string, init?: RequestInit) => {
+        fetch: async (input: string | Request, init?: RequestInit) => {
           if (!running) throw new Error("container is not running");
+          const url = typeof input === "string" ? input : input.url;
           const path = new URL(url).pathname;
+          if (path === "/v1/view" && typeof input !== "string") {
+            calls.push(["view", port, url]);
+            return opts.view ? opts.view(input) : new Response("no view", { status: 404 });
+          }
           if (path === "/v1/info") {
             if (probes++ < (opts.notReadyFor ?? 0)) throw new Error("connection refused");
-            return Response.json({ seam: 1, image: opts.infoTag ?? Object.keys(images).find((t) => images[t] === (started as { image: string }).image), prompts: "prompts-v1", adk: "2.15.0" });
+            const seam = opts.seam ?? 1;
+            const image = opts.infoTag ?? Object.keys(images).find((t) => images[t] === (started as { image: string }).image);
+            return Response.json({ seam, image, prompts: "prompts-v1", adk: "2.15.0", ...(seam >= 2 ? { chrome: CHROME } : {}) });
           }
           calls.push(["post", port, path, JSON.parse(String(init?.body))]);
           return Response.json(await answer(path, JSON.parse(String(init?.body))));

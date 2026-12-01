@@ -80,13 +80,13 @@ try {
   if (sandboxed.containers[0].images["agent-v0.1.0-1"].image !== `registry.cloudflare.com/${ACCOUNT}/chief-of-staff-sandbox-agent@sha256:${"a".repeat(64)}`) fail(`the sandbox's map pins ${sandboxed.containers[0].images["agent-v0.1.0-1"].image}`);
 
   rmSync(join(dir, "wrangler.release.json"));
-  const refused = run(["release-config", "wrangler.release.json"], [...kept, row("agent-v0.2.0-3", "c", 2)]);
-  if (refused.status === 0 || !refused.stderr.includes("agent-v0.2.0-3 (seam 2)")) fail(`a kept tag in seam 2 did not stop the release: ${refused.stderr}`);
+  const refused = run(["release-config", "wrangler.release.json"], [...kept, row("agent-v0.3.0-1", "c", 3)]);
+  if (refused.status === 0 || !refused.stderr.includes("agent-v0.3.0-1 (seam 3)")) fail(`a kept tag in seam 3 did not stop the release: ${refused.stderr}`);
   if (existsSync(join(dir, "wrangler.release.json"))) fail("it wrote a release config anyway");
 
   const by = "https://github.com/owner/chief-of-staff/actions/runs/1";
-  const unspoken = run(["record", "agent-v0.2.0-3", `sha256:${"c".repeat(64)}`, "2", "prompts-v1", "a".repeat(40), by], []);
-  if (unspoken.status === 0 || !unspoken.stderr.includes("release the Worker that speaks it first")) fail(`an image in seam 2 was recorded: ${unspoken.stderr}`);
+  const unspoken = run(["record", "agent-v0.3.0-1", `sha256:${"c".repeat(64)}`, "3", "prompts-v1", "a".repeat(40), by], []);
+  if (unspoken.status === 0 || !unspoken.stderr.includes("release the Worker that speaks it first")) fail(`an image in seam 3 was recorded: ${unspoken.stderr}`);
   if (existsSync(sqlLog)) fail("it ran SQL for an image it refused");
 
   // Recording, on a real SQLite database holding migration 0018: a second
