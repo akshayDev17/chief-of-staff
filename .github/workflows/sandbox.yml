@@ -11,7 +11,9 @@ name: Deploy to the sandbox
 # Run by hand only, on the branch to walk (Actions, "Deploy to the sandbox",
 # Run workflow, or `gh workflow run sandbox.yml --ref <branch>`). It deploys
 # that branch's shell Worker and agent image both, in the release order:
-# the branch's D1 migrations on the sandbox's database, then its image
+# the sandbox's database rebuilt for the branch (emptied in place, the
+# branch's own migrations applied, the owner's own rows put back;
+# ADR-020.5), then its image
 # recorded as kept there, then the Worker with that image in its map, then
 # the image checked live on that Worker version, then new runs pointed at it.
 # One sandbox, so one branch at a time: the last run wins (ADR-019.5). Its
@@ -154,15 +156,23 @@ jobs:
           test -n "$digest"
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
 
-      # The branch's migrations, on the sandbox's database only.
-      - name: Apply the branch's migrations to the sandbox's database
+      # The sandbox's database, rebuilt for the branch (T122, ADR-020.5):
+      # emptied in place, the branch's own migrations folder applied to it,
+      # and the owner's own rows the walks rely on put back
+      # (scripts/sandbox-rebuild.mjs). Refused unless SHELL_CONFIG binds the
+      # sandbox's own database. The Time Travel bookmark it records is the
+      # undo; it prints no row.
+      - name: Rebuild the sandbox's database for the branch
         id: migrations
         run: |
-          plan="$(node scripts/release-migrations.mjs)"
-          echo "$plan"
-          echo "pending=$(node -e 'console.log(JSON.parse(process.argv[1]).pending.join(", ") || "none")' "$plan")" >> "$GITHUB_OUTPUT"
-          database="$(jq -r '.d1_databases[] | select(.binding == "DB") | .database_name' "$SHELL_CONFIG")"
-          npx wrangler d1 migrations apply "$database" --remote --config "$SHELL_CONFIG"
+          result="$(node scripts/sandbox-rebuild.mjs --remote)"
+          echo "$result"
+          {
+            echo "bookmark=$(jq -r .bookmark <<<"$result")"
+            echo "applied=$(jq -r '.migrations | length' <<<"$result")"
+            echo "last=$(jq -r '.migrations[-1] // "none"' <<<"$result")"
+            echo "carried=$(jq -r '[.carried | to_entries[] | select(.value > 0) | "\(.key) \(.value)"] | join(", ") | if . == "" then "none" else . end' <<<"$result")"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Record the image as kept, and write the release config
         id: images
@@ -241,12 +251,17 @@ jobs:
         env:
           WORKER_TAG: ${{ steps.tags.outputs.worker }}
           TAG: ${{ steps.tags.outputs.image }}
-          PENDING: ${{ steps.migrations.outputs.pending }}
+          APPLIED: ${{ steps.migrations.outputs.applied }}
+          LAST: ${{ steps.migrations.outputs.last }}
+          CARRIED: ${{ steps.migrations.outputs.carried }}
+          BOOKMARK: ${{ steps.migrations.outputs.bookmark }}
         run: |
           {
             echo "Sandbox: \`${GITHUB_REF_NAME}\` at ${GITHUB_SHA}."
             echo
-            echo "Worker version \`${WORKER_TAG}\`, agent image \`${TAG}\`; migrations applied to the sandbox's database: ${PENDING}."
+            echo "Worker version \`${WORKER_TAG}\`, agent image \`${TAG}\`."
+            echo
+            echo "The sandbox's database, rebuilt for this branch: its ${APPLIED} migrations applied to it emptied (the last \`${LAST}\`); rows carried: ${CARRIED}. Before the rebuild: Time Travel bookmark \`${BOOKMARK}\`."
             echo
             echo "Walk it at https://akshayprabhakant.com/sandbox/chief-of-staff (the sandbox's own sign-in)."
           } >> "$GITHUB_STEP_SUMMARY"

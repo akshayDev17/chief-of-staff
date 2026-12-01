@@ -7,7 +7,7 @@
 
 ## Status
 
-Accepted (2026-12-01). Amended by [020.4](020.4-pr-acceptance-checklist.md).
+Accepted (2026-12-01). Amended by [020.4](020.4-pr-acceptance-checklist.md) and [020.5](020.5-sandbox-clean-database.md).
 
 ## Owner's words
 
