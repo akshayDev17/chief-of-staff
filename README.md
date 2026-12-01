@@ -413,7 +413,8 @@ Every HTML page the sandbox serves is marked as the sandbox's, so it is
 never mistaken for the real app (`shell/src/deployment-mark.ts`). The label
 is `define.COS_DEPLOYMENT_LABEL`, written into the Worker when it is built:
 empty in `shell/wrangler.jsonc`, `"Sandbox"` in `shell/wrangler.sandbox.jsonc`.
-The sandbox's config is refused without one.
+The sandbox's config is refused without one, and so is a `wrangler.jsonc`
+whose label is not empty: the sandbox's run sweep (below) keys on the label.
 
 The sandbox starts with no OpenRouter or NodeMaven account connected, and has
 no `CF_ANALYTICS_TOKEN`, so its Admin · Users says Cloudflare's figures could
